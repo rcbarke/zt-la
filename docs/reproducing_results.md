@@ -10,7 +10,7 @@ End-to-end replication instructions for *Closing the Loop: Trustworthy Link Adap
 
 | Resource | Minimum | Recommended |
 |---|---|---|
-| GPU | 1× NVIDIA GPU, ≥16 GB VRAM, CUDA 12+ | 1× RTX 6000 Ada or H100 |
+| GPU | 1× NVIDIA GPU, ≥16 GB VRAM, CUDA 12+ | 1× RTX 4090 or later |
 | CPU | 8 cores | 16 cores |
 | RAM | 32 GB | 64 GB |
 | Disk | 200 GB | 500 GB SSD |
@@ -20,7 +20,7 @@ End-to-end replication instructions for *Closing the Loop: Trustworthy Link Adap
 
 | Resource | Requirement |
 |---|---|
-| Host | NVIDIA-supported SRK reference platform (e.g., Grace Hopper or x86 + RTX-class GPU) |
+| Host | NVIDIA-supported SRK reference platform (e.g., Jetson AGX Orin, DGX Spark) |
 | Container runtime | Docker + NVIDIA Container Toolkit |
 | SRK release | Pinned version recorded in `third_party/sionna-rk` submodule |
 | Fronthaul | RFSim (default) or supported SDR |
