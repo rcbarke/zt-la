@@ -230,7 +230,7 @@ core contributors.
 | `dataset/`, `dataset/wheatley_csi/` | Ryan Barker (`@rcbarke`) | Caroline Scott (`@caroline-scott`) | Wheatley-CSI schema, generation, splits, manifests |
 | `src/verifier/` | Ryan Barker (`@rcbarke`) | Julia Boone (`@jcboone`) | Anomaly-detector training, calibration, ablations |
 | `src/ppo_zt_la/` | Ryan Barker (`@rcbarke`) | Basir (`@alirezalab134`) | PPO actor-critic, environment, reward shaping |
-| `src/channel/`, `src/link_adaptation/` | Ryan Barker (`@rcbarke`) | Tolunay Seyfi (`@tseyfi`) | Alireza Ebrahimi Dorcheh (`@alirezalab134`) | Sionna PHY/SYS/RT wrappers, OLLA, SALAD wrap, BLER curves |
+| `src/channel/`, `src/link_adaptation/` | Ryan Barker (`@rcbarke`) | Tolunay Seyfi (`@tseyfi`), Alireza Ebrahimi Dorcheh (`@alirezalab134`) | Sionna PHY/SYS/RT wrappers, OLLA, SALAD wrap, BLER curves |
 | `src/srk_integration/` | Ryan Barker (`@rcbarke`) | Tolunay Seyfi (`@tseyfi`), Alireza Ebrahimi Dorcheh (`@alirezalab134`) | MAC injector patch, CUDA-channel hooks, FlexRIC xApp |
 | `src/metrics/rue.py` | Ryan Barker (`@rcbarke`) | Joseph Boccuzzi (`@jboccuzzi`, NVIDIA) | Windowed RUE_sched / RUE_good / RUE_waste extension |
 | `src/harness/`, `src/metrics/` (other) | All core contributors | — | Joint ownership; any core contributor may merge |
