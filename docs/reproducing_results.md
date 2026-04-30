@@ -1,0 +1,304 @@
+# Reproducing Results
+
+End-to-end replication instructions for *Closing the Loop: Trustworthy Link Adaptation under Adversarial CSI for URLLC Zero-Trust RAN*. Following these steps regenerates every figure and table in the paper from scratch on a single workstation, with optional online runs on an SRK-equipped host.
+
+---
+
+## 1. Hardware and Software Requirements
+
+### 1.1 Offline pipeline (Sionna + Sionna RT + verifier + PPO training)
+
+| Resource | Minimum | Recommended |
+|---|---|---|
+| GPU | 1× NVIDIA GPU, ≥16 GB VRAM, CUDA 12+ | 1× RTX 6000 Ada or H100 |
+| CPU | 8 cores | 16 cores |
+| RAM | 32 GB | 64 GB |
+| Disk | 200 GB | 500 GB SSD |
+| OS | Ubuntu 22.04 | Ubuntu 22.04 |
+
+### 1.2 Online SRK pipeline (optional)
+
+| Resource | Requirement |
+|---|---|
+| Host | NVIDIA-supported SRK reference platform (e.g., Grace Hopper or x86 + RTX-class GPU) |
+| Container runtime | Docker + NVIDIA Container Toolkit |
+| SRK release | Pinned version recorded in `third_party/sionna-rk` submodule |
+| Fronthaul | RFSim (default) or supported SDR |
+
+### 1.3 Software stack
+
+- Python 3.11
+- CUDA 12.x
+- Sionna (pinned via `third_party/sionna`)
+- Sionna RT (pinned via `third_party/sionna`)
+- SALAD reference implementation (`third_party/salad`)
+- PyTorch 2.x, stable-baselines3 (PPO), Gymnasium
+
+Exact versions live in `requirements.txt` and `environment.yml`.
+
+---
+
+## 2. One-Time Setup
+
+```bash
+git clone --recurse-submodules https://github.com/rcbarke/closing-the-loop.git
+cd closing-the-loop
+
+# Create environment
+conda env create -f environment.yml
+conda activate ctl
+
+# Editable install of the ctl package
+pip install -e .
+
+# Optional: pre-commit hooks for development
+pre-commit install
+
+# Build helper script wraps environment validation
+bash scripts/00_build_environment.sh
+```
+
+The build script verifies CUDA, Sionna, Sionna RT, PyTorch, and SALAD imports and prints a green check per dependency.
+
+---
+
+## 3. Stage-by-Stage Replication
+
+The numbered scripts in `scripts/` correspond to the research questions in §VI of the paper. Run them in order.
+
+### 3.1 Stage 1 — Generate the Wheatley-CSI dataset
+
+```bash
+python scripts/01_generate_wheatley_csi.py \
+    --channels configs/channels/awgn.yaml \
+               configs/channels/tdl_c_nlos.yaml \
+               configs/channels/tdl_d_los.yaml \
+               configs/channels/cdl_a.yaml \
+    --attacks  configs/attacks/over_report.yaml \
+               configs/attacks/under_report.yaml \
+               configs/attacks/oscillatory.yaml \
+               configs/attacks/targeted_tail.yaml \
+    --strength-sweep 0:15:1   # 0 to 15 dB equivalent CQI/SINR offset
+    --output dataset/wheatley_csi/manifests/v1/
+```
+
+| Output | Contents |
+|---|---|
+| `dataset/wheatley_csi/manifests/v1/manifest.json` | Trace index with checksums |
+| `dataset/wheatley_csi/manifests/v1/<scenario>/*.parquet` | Trace records — see schema below |
+
+**Schema per record** (defined in `dataset/wheatley_csi/schema.py`):
+
+- Channel-grounded SINR `x_t`
+- Reported CSI / CSR / CQI / RI / PMI `x̂_t`
+- SRS / DMRS-derived gNB evidence (when available)
+- HARQ ACK/NACK trace
+- BLER outcome
+- OLLA offset and SALAD state
+- Scheduler action (MCS, rank, precoder, allocation)
+- Attack label (class + strength) and binary anomaly label
+- Deadline outcome
+- RUE_sched / RUE_good / RUE_waste
+
+**Expected runtime:** ≈8–24 hours on a single RTX 6000 Ada for the full sweep. Subsets run in minutes — pass `--strength-sweep 5` and a single channel for a smoke test.
+
+### 3.2 Stage 2 — Attack-impact baselines (RQ1, Fig. 3a)
+
+Reproduces the BLER / outage / MCS-stability curves under no defense:
+
+```bash
+python scripts/02_run_attack_impact.py \
+    --baselines nominal_olla salad \
+    --dataset   dataset/wheatley_csi/manifests/v1/ \
+    --output    results/rq1/
+```
+
+Outputs go to `results/rq1/`. Figures regenerate later via `scripts/10_make_paper_figures.py`.
+
+### 3.3 Stage 3 — Train the verifier (RQ2)
+
+```bash
+# Train each ablation
+python scripts/03_train_verifier.py --config configs/verifier/reported_only.yaml
+python scripts/03_train_verifier.py --config configs/verifier/harq_only.yaml
+python scripts/03_train_verifier.py --config configs/verifier/srs_dmrs_only.yaml
+python scripts/03_train_verifier.py --config configs/verifier/fused.yaml
+
+# Calibrate trust score and threshold
+python -m ctl.verifier.calibrate --checkpoint results/checkpoints/verifier/fused.pt
+```
+
+Checkpoints land in `results/checkpoints/verifier/`.
+
+### 3.4 Stage 4 — Detection evaluation (RQ2)
+
+```bash
+python scripts/04_eval_detection.py \
+    --checkpoints results/checkpoints/verifier/ \
+    --dataset     dataset/wheatley_csi/manifests/v1/ \
+    --output      results/rq2/
+```
+
+Reports FAR / FRR, ROC, PR, calibration error, detection delay, and stratified results per channel / mobility / traffic / unseen-attack-intensity. **No single-number average accuracy is reported**, by design (see `metrics.md` §3.3).
+
+### 3.5 Stage 5 — Train PPO-ZT-LA (RQ3)
+
+```bash
+python scripts/05_train_ppo_zt_la.py \
+    --config       configs/ppo/default.yaml \
+    --verifier-ckpt results/checkpoints/verifier/fused.pt \
+    --output       results/checkpoints/ppo/
+```
+
+The Gymnasium environment (`src/ppo_zt_la/env.py`) wraps the LA loop and verifier. The reward (`src/ppo_zt_la/reward.py`) penalizes BLER violations, outage, deadline misses, MCS oscillation, and RUE waste, while rewarding goodput-weighted RUE.
+
+**Expected runtime:** ≈4–8 hours on a single GPU for the default config.
+
+### 3.6 Stage 6 — Resilient LA evaluation (RQ3, Fig. 3b–3c)
+
+```bash
+python scripts/06_eval_resilient_la.py \
+    --baselines    nominal_olla salad hard_guard ppo_zt_la \
+    --verifier-ckpt results/checkpoints/verifier/fused.pt \
+    --ppo-ckpt     results/checkpoints/ppo/best.pt \
+    --dataset      dataset/wheatley_csi/manifests/v1/ \
+    --output       results/rq3/
+```
+
+Reports throughput–BLER tradeoffs, MCS / rank stability under oscillatory tampering, and URLLC tail metrics across all four defenses.
+
+### 3.7 Stage 7 — RUE evaluation (RQ4, Fig. 3d)
+
+```bash
+python scripts/07_eval_rue.py \
+    --baselines  nominal_olla salad hard_guard ppo_zt_la \
+    --dataset    dataset/wheatley_csi/manifests/v1/ \
+    --output     results/rq4/
+```
+
+Reports RUE_sched, RUE_good, RUE_waste, and ΔRUE_good per attack class and per defense.
+
+### 3.8 Stage 8 — Timing and compute (RQ5)
+
+```bash
+python scripts/08_eval_timing_compute.py \
+    --verifier-ckpt results/checkpoints/verifier/fused.pt \
+    --ppo-ckpt      results/checkpoints/ppo/best.pt \
+    --output        results/rq5/
+```
+
+Reports verifier inference time, PPO actor inference time, scheduler decision latency, GPU/CPU utilization, and end-to-end slot-level control delay. A defense is considered viable only if its reliability gain fits within the SRK / Aerial-style timing envelope.
+
+### 3.9 Stage 9 — Online SRK run (optional)
+
+Online evaluation requires SRK hardware and is restricted to SISO single-UE-per-O-DU runs over AWGN, TDL-C, and TDL-D channels. See `srk_notes.md` for why.
+
+```bash
+bash scripts/09_run_srk_online.sh \
+    --srk-config   configs/srk/default.yaml \
+    --channel      tdl_c_nlos \
+    --traffic      urllc_low_rate_udp \
+    --attack       over_report \
+    --strength     10 \
+    --defense      ppo_zt_la \
+    --output       results/srk/
+```
+
+Pre-flight checks:
+
+1. SRK container is running and reachable.
+2. CIR translator (`src/channel/cir_translator.py`) has produced an SRK-compatible CIR matching the offline channel seed.
+3. The MAC injector patch (`src/srk_integration/mac_injector_patch/`) is applied to the SRK build.
+4. FlexRIC xApp (optional) is connected for online telemetry.
+
+See `srk_notes.md` for the full constraint set.
+
+### 3.10 Stage 10 — Paper figures and tables
+
+```bash
+python scripts/10_make_paper_figures.py --output results/figures/ --tables results/tables/
+```
+
+Regenerates Figure 3 (a–d) and the supporting tables.
+
+---
+
+## 4. Smoke Test (≈30 minutes)
+
+For reviewers who want to verify the pipeline runs end-to-end without committing the full sweep:
+
+```bash
+bash scripts/00_build_environment.sh
+python scripts/01_generate_wheatley_csi.py --smoke
+python scripts/02_run_attack_impact.py --smoke
+python scripts/03_train_verifier.py --config configs/verifier/fused.yaml --smoke
+python scripts/04_eval_detection.py --smoke
+python scripts/05_train_ppo_zt_la.py --config configs/ppo/default.yaml --smoke
+python scripts/06_eval_resilient_la.py --smoke
+python scripts/10_make_paper_figures.py --smoke --output results/smoke/
+```
+
+The `--smoke` flag uses one channel, one attack class at a single strength, and a small training budget. Numerical results will not match the paper, but every code path executes.
+
+---
+
+## 5. Determinism and Statistical Reporting
+
+All experiments seed channel, attack, and traffic generators independently. Seeds are recorded per-run in `results/<rq>/seeds.json`. To reproduce a specific trial:
+
+```bash
+python scripts/02_run_attack_impact.py \
+    --channel-seed 42 --attack-seed 1337 --traffic-seed 99
+```
+
+For aggregate metrics, confidence intervals are computed over repeated seeds. Tail metrics (p95 / p99 deadline-miss, worst-window BLER) are reported as distributions, not means.
+
+---
+
+## 6. Where Things Live After a Run
+
+```
+results/
+├── rq1/                  # Attack-impact curves
+├── rq2/                  # Detection metrics + ablation outputs
+├── rq3/                  # Throughput-BLER, MCS stability
+├── rq4/                  # RUE family
+├── rq5/                  # Timing / compute
+├── srk/                  # Optional online runs
+├── checkpoints/
+│   ├── verifier/         # Trained anomaly detectors
+│   └── ppo/              # PPO actor-critic weights
+├── figures/              # Regenerated paper figures
+├── tables/               # Regenerated paper tables
+└── logs/                 # Training and evaluation logs
+```
+
+`results/` is `.gitignore`d except for manifests; checkpoints and figures are not committed.
+
+---
+
+## 7. Released Artifacts
+
+When the camera-ready version is published:
+
+- **Wheatley-CSI dataset manifests** (with checksums) → `dataset/wheatley_csi/manifests/`
+- **Verifier and PPO checkpoints** → released alongside the manifest as a separate archive
+- **Evaluation logs sufficient to regenerate every paper figure** → `results/logs/v1/`
+
+If the artifacts repo lags the code repo, the manifest carries the commit hash that produced it; `git checkout <hash>` plus the dataset replay reproduces every reported number.
+
+---
+
+## 8. Troubleshooting
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| `ImportError: sionna_rt` | Submodule not initialized | `git submodule update --init --recursive` |
+| RFSim process death during online run | UDP traffic rate exceeds RFSim transport budget | Confirm `urllc_low_rate_udp` profile is selected; see `srk_notes.md` §4.3 |
+| Online CIR loader rejects file | Sionna RT vs SRK format mismatch | Re-run `cir_translator.py` against the same channel seed |
+| PPO training loss diverges | Reward weights misconfigured | Compare against `configs/ppo/default.yaml` defaults |
+| Verifier shows zero FAR but high FRR | Threshold over-conservative | Re-run `ctl.verifier.calibrate` |
+| GPU OOM during dataset generation | Batch size too high for available VRAM | Lower `batch_size` in channel config |
+| Figures look different from paper | Different seeds / smoke run | Use the seed file from the released manifest |
+
+For other issues, open a GitHub issue and tag with the relevant RQ.

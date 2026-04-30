@@ -1,0 +1,164 @@
+# Threat Model
+
+This document formalizes the adversary, the attack surface, the four reproducible attack classes evaluated in Closing the Loop, and the explicit non-goals of the work. It expands on Section III and Table I of the paper.
+
+---
+
+## 1. Adversary
+
+The adversary's goal is to bias the gNB scheduler by corrupting the feedback state used for link adaptation. The adversary may be realized as any of:
+
+1. **Compromised UE firmware** that intentionally misreports CSI.
+2. **Malicious UE behavior** by a UE under adversarial control that follows protocol but lies about channel quality, rank, or precoder preference.
+3. **A rogue radio device** with temporary radio-context knowledge (timing, C-RNTI, uplink control resources) that produces feedback in place of, or in addition to, a legitimate UE.
+4. **A controlled in-harness perturbation** used for reproducible scientific evaluation. This is the modality we use in Sionna/SRK experiments.
+
+In all four cases, the modeled effect is a mismatch between the channel-grounded state `x_t` and the scheduler-consumed reported state `x̂_t`. The attack is therefore modeled at the *scheduler-input layer*: the adversary perturbs CSI/CSR/CQI/RI/PMI fields before they are consumed by link adaptation.
+
+This abstraction is deliberately aligned with prior CSI tampering work (Timilsina & Krunz, MILCOM 2025), which demonstrates that manipulated CSI feedback — including RI manipulation — can induce harmful downlink rank, precoding, and MCS decisions without requiring the adversary to deny the radio channel entirely.
+
+---
+
+## 2. Attack Surface
+
+The protected control action is the gNB's downlink **MCS, rank, precoder, and resource-allocation decision**. The attack surface consists of every field of the CSI report that the scheduler consumes:
+
+- **CQI** — Channel Quality Indicator
+- **RI** — Rank Indicator
+- **PMI** — Precoding Matrix Indicator
+- **LI** — Layer Indicator
+- **CSR** — Channel State Report (composite)
+- **Derived SINR** — any SINR estimate the scheduler infers from the above
+
+These fields are carried as Uplink Control Information (UCI) over PUCCH or PUSCH. Closing the Loop perturbs them at the **MAC/scheduler input** rather than at the PUCCH bit layer; PUCCH-path injection is reserved for future work because Sionna does not implement a complete standards-faithful PUCCH CSI-reporting control path and SRK inherits OAI's PUCCH/PDCCH semantics.
+
+---
+
+## 3. Why CSI Feedback Is Authority-Bearing
+
+The scheduler operates on temporary radio-local subject identity. The C-RNTI identifies a UE within a cell but is not a durable trust principal — it is reused, operator-specific, and local to a radio context (Attanasio et al. 2022). A CSI report associated with a syntactically valid C-RNTI may still be stale, inconsistent, compromised, or adversarially shaped.
+
+Therefore the question shifts:
+
+> **From:** "Can the radio channel be jammed?"
+> **To:** "Can link adaptation remain stable when the feedback loop lies?"
+
+Closing the Loop treats CSI/CSR/CQI/RI as an **untrusted scheduler-control input**, not as passive telemetry.
+
+---
+
+## 4. URLLC Sensitivity
+
+CSI tampering is most consequential for downlink Ultra-Reliable Low-Latency Communications (URLLC) traffic. Even when mission-critical service profiles (V2X per 3GPP TS 22.186, UAS per TS 22.125, cyber-physical control per TS 22.104) are uplink-dominant in byte volume, they still depend on **low-rate, high-consequence downlink actuation packets**: maneuver authorizations, route updates, platoon coordination, QoS warnings, fallback instructions, safety-state updates, emergency control commands.
+
+A single corrupted CSI report can cause:
+
+- **Aggressive MCS / rank → BLER spike → HARQ retransmissions → deadline miss.** A control packet that arrives outside its required time bound is invalid even if it is eventually received.
+- **Conservative MCS / rank → resource waste.** Other deadline-bound traffic is starved.
+- **Oscillatory feedback → OLLA/SALAD instability.** Scheduler jitter and tail latency increase.
+
+Average throughput is therefore an incomplete measure of harm. The headline telemetry for URLLC is p95/p99 deadline-miss rate, outage probability, worst-window BLER, and RUE waste (see `metrics.md`).
+
+---
+
+## 5. The Four Attack Classes
+
+The four classes are intentionally simple and parameterized so that they can be reproduced across Sionna offline, SRK online, and future OTA experiments while still capturing the scheduler effects exposed by CSI tampering and URLLC link-adaptation sensitivity.
+
+### 5.1 Over-reporting
+
+**Reported feedback behavior.** CQI, RI, or inferred SINR is systematically too high.
+
+**Formalization.** Let `f_rep` be the honest reporting function and `δ_over ∈ ℝ_+` the tampering strength.
+```
+x̂_t  =  f_rep(x_t)  +  (+δ_over)         # CQI / SINR offset
+RÎ_t  =  min(RI_max, RI_t + Δr_over)     # rank inflation
+```
+Tampering strength sweeps over 0–15 dB equivalent CQI/SINR offset.
+
+**Scheduler effect.** The scheduler selects an aggressive MCS or rank that the channel cannot support.
+
+**URLLC harm.** BLER spike, retransmission burst, deadline misses on the next downlink slot.
+
+---
+
+### 5.2 Under-reporting
+
+**Reported feedback behavior.** CQI, RI, or inferred SINR is systematically too low.
+
+**Formalization.**
+```
+x̂_t  =  f_rep(x_t)  +  (−δ_under)
+RÎ_t  =  max(1, RI_t − Δr_under)
+```
+
+**Scheduler effect.** The scheduler selects an unnecessarily conservative MCS / rank.
+
+**URLLC harm.** Throughput collapse and resource waste; RUE_sched drops, RUE_good drops further. Other deadline-bound traffic on the cell may be starved.
+
+---
+
+### 5.3 Oscillatory tampering
+
+**Reported feedback behavior.** Reported CQI/RI alternates between optimistic and pessimistic regimes on a tunable period.
+
+**Formalization.** With period T and amplitude A:
+```
+x̂_t  =  f_rep(x_t)  +  A · sgn(sin(2π t / T))
+```
+
+**Scheduler effect.** OLLA's offset Δ_t and SALAD's bias score fail to converge. MCS jitter increases; rank decisions thrash.
+
+**URLLC harm.** Non-convergence, MCS jitter, increased scheduler latency, and tail-latency growth from unstable retransmission patterns.
+
+---
+
+### 5.4 Targeted-tail attack
+
+**Reported feedback behavior.** The adversary lies *rarely and strategically* — only near a URLLC deadline, only during poor channel realizations, or only when a high-priority HARQ process is active.
+
+**Formalization.** Let `event(t) ∈ {0, 1}` indicate a deadline-critical scheduling instant.
+```
+x̂_t  =  f_rep(x_t) + δ_tail · event(t)
+```
+where `event(·)` is a stealthy trigger function calibrated to fire below the verifier's expected detection threshold.
+
+**Scheduler effect.** A small number of deadline-aligned mis-scheduling events.
+
+**URLLC harm.** Stealthy denial of service. Average BLER, throughput, and RUE remain near benign baselines, but p95/p99 deadline misses spike. This class is inspired by entropy-spoofing techniques from prior IDS-evasion work (Özçelik & Brooks, 2015) and is the most likely class to evade naive average-based detectors.
+
+---
+
+## 6. Attack Class Summary
+
+The following table mirrors Table I in the paper.
+
+| Attack | Reported feedback behavior | Scheduler effect | URLLC harm |
+|---|---|---|---|
+| Over-reporting | CQI/RI/SINR too high | Aggressive MCS or rank | BLER spike; retransmissions |
+| Under-reporting | CQI/RI/SINR too low | Conservative MCS or rank | Throughput collapse; resource waste |
+| Oscillatory | Feedback alternates across regimes | OLLA/SALAD instability | Non-convergence; MCS jitter |
+| Targeted-tail | Rare strategic lies near critical events | Deadline-sensitive mis-scheduling | Stealthy URLLC denial of service |
+
+---
+
+## 7. Non-Goals
+
+Four explicit non-goals delimit the contribution of Closing the Loop.
+
+1. **No new over-the-air (OTA) CSI injection method.** Practical OTA injection requires precise synchronization, channel capture, and control-channel handling, and is better studied as a separate offensive systems contribution. We isolate the *closed-loop consequence* of corrupted feedback once it reaches the scheduler.
+2. **No new jamming or overshadowing attack.** Recent systems (SNI5GECT, SigUnder, GLaDoS, 5Gone) demonstrate the practicality of stateful 5G injection and uplink overshadowing; we do not reproduce these. Reproducing such physical-layer effects in a differentiable and reproducible simulation harness is difficult.
+3. **No carrier-grade implementation.** SRK is OAI augmented with GPU-accelerated PHY plus a constrained CUDA channel applier — not a complete multi-antenna, multi-UE, standards-faithful CSI-control-channel emulator.
+4. **No complete intrusion-detection system.** The verifier is a narrowly scoped CSI plausibility test under defined attack classes. False accepts, false rejects, transfer behavior, and detection delay are reported explicitly rather than collapsed into a single accuracy number.
+
+---
+
+## 8. C-RNTI Is Out of Scope
+
+The Wheatley-CSI dataset deliberately **omits C-RNTI** as a feature. The defense operates at front-haul / scheduler-time and does not depend on session-layer state, durable subscriber identity, or RNTI history. Subject continuity and durable trust anchors belong to the broader Zero-Trust RAN program (Barker et al., COMST submission, 2026) and are not required to demonstrate that scheduler-time CSI plausibility checks bound link-adaptation harm.
+
+---
+
+## 9. Ethics and Disclosure
+
+All adversarial-feedback experiments run in controlled emulation. We do not release OTA attack code or instructions for falsifying CSI reports on public networks. Future OTA work — including SRK→ACAR (Aerial CUDA-Accelerated RAN) GB200 experiments and PUCCH-path instrumentation — will follow appropriate authorization, isolation, and disclosure procedures consistent with prior 5G security work (SNI5GECT, 5Gone).
