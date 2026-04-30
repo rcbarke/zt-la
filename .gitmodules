@@ -1,0 +1,12 @@
+[submodule "third_party/salad"]
+	path = third_party/salad
+	url = https://github.com/NVlabs/salad
+[submodule "third_party/sionna"]
+	path = third_party/sionna
+	url = https://github.com/NVlabs/sionna
+[submodule "third_party/sionna-rk"]
+	path = third_party/sionna-rk
+	url = https://github.com/NVlabs/sionna-rk
+[submodule "third_party/aerial-cuda-accelerated-ran"]
+	path = third_party/aerial-cuda-accelerated-ran
+	url = https://github.com/NVIDIA/aerial-cuda-accelerated-ran
