@@ -216,6 +216,43 @@ python scripts/10_make_paper_figures.py
 
 ---
 
+## Contributors and Module Ownership
+
+This repository is a multi-author effort. Module ownership follows the scope
+delineation proposed in April 2026: each subsystem has a primary lead and a
+secondary collaborator. The lead authors all changes and reviews PRs; the
+secondary collaborator co-designs and is the second reviewer. Evaluation,
+metrics, and the experimental harness are jointly owned and reviewed by all
+core contributors.
+
+| Module | Primary | Secondary | Notes |
+|---|---|---|---|
+| `dataset/`, `dataset/wheatley_csi/` | Ryan Barker (`@rcbarke`) | Caroline Scott (`@caroline-scott`) | Wheatley-CSI schema, generation, splits, manifests |
+| `src/verifier/` | Ryan Barker (`@rcbarke`) | Julia Boone (`@jcboone`) | Anomaly-detector training, calibration, ablations |
+| `src/ppo_zt_la/` | Ryan Barker (`@rcbarke`) | Basir (`@alirezalab134`) | PPO actor-critic, environment, reward shaping |
+| `src/channel/`, `src/link_adaptation/` | Ryan Barker (`@rcbarke`) | Tolunay Seyfi (`@tseyfi`) | Alireza Ebrahimi Dorcheh (`@alirezalab134`) | Sionna PHY/SYS/RT wrappers, OLLA, SALAD wrap, BLER curves |
+| `src/srk_integration/` | Ryan Barker (`@rcbarke`) | Tolunay Seyfi (`@tseyfi`) | Alireza Ebrahimi Dorcheh (`@alirezalab134`) | MAC injector patch, CUDA-channel hooks, FlexRIC xApp |
+| `src/metrics/rue.py` | Ryan Barker (`@rcbarke`) | Joseph Boccuzzi (`@jboccuzzi`, NVIDIA) | Windowed RUE_sched / RUE_good / RUE_waste extension |
+| `src/harness/`, `src/metrics/` (other) | All core contributors | — | Joint ownership; any core contributor may merge |
+| `scripts/`, `notebooks/` | All core contributors | — | Reproducibility surface; PRs require one reviewer outside the author |
+| `docs/threat_model.md` | Ryan Barker (`@rcbarke`) | (R. R. Brooks, prospective co-author) | Threat model, attack-class formalization, IDS-evasion framing |
+| `docs/architecture.md`, `docs/metrics.md`, `docs/srk_notes.md` | Ryan Barker (`@rcbarke`) | Module primaries above | Each doc is reviewed by the primary of the module(s) it describes |
+
+**Advisor sign-off.** Fatemeh Afghah (`@fafghah`) has final review authority on
+all submissions and releases tied to this repository.
+
+**Prospective co-author.** Once the implementation lands, R. R. Brooks
+(Clemson) is invited as a co-author and prospective reviewer of the threat
+model and IDS-evasion components, given the direct intellectual lineage of
+those sections to his DDoS-history and entropy-spoofing work.
+
+**External collaboration.** Ryan to present the RUE / spectral-
+efficiency telemetry to Joseph Boccuzzi. Joe is the original author of the underlying 6G RUE
+formulation. Implementation of the windowed extension and its integration
+into the link-adaptation loop is located in this repo.
+
+---
+
 ## Citation
 
 If you use this code or the Wheatley-CSI dataset, please cite the INFOCOM 2026 paper (see `CITATION.cff`).
