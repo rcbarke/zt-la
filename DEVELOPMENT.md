@@ -102,5 +102,3 @@ The total honest estimate is roughly 5–6 working days for one developer, plus 
 #### What this leaves to Phase 3 and beyond
 
 Phase 3 only needs to drive `scripts/01_generate_wheatley_csi.py` over the full Hydra sweep — the harness, attacks, traces, and metrics will all already exist. The verifier (Phase 5) and PPO controller (Phase 7) consume Wheatley-CSI traces, so Phase 2 freezing the trace schema is one of the highest-leverage decisions in the project; I'd put extra eyes on `WheatleyCSIRecord` before writing it. SRK integration (Phase 9) reuses the same `LinkAdapter.select_mcs` interface and the same `AttackOperator.apply` contract — Phase 2's scheduler-input-injection abstraction is intentionally identical to what the SRK MAC injector hook will plug into, so we can validate online behavior against offline traces without rewriting the controllers.
-
-Want me to kick off Sprint 0 (BLER tables + SALAD vendoring + extended sanity check) so we have something concrete to iterate against, or would you prefer to refine the trace schema and the `LinkAdapter` interface contract first since those decisions ripple furthest?
