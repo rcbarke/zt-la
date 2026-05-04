@@ -1,13 +1,16 @@
-# Development Strategy:
+# Development Strategy
 We will separate this project into the following modular phases:
 
 1. Environment Setup (Completed)
 2. Sionna + Sionna RT Adversarial CSI pipeline development (ILLA, OLLA, SALAD, and all offline channel models) (in progress)
 3. Wheatley-CSI Dataset Generation
-4. Zero-Trust CSI Verifier AD Training
-5. Zero-Trust CSI Verifier AD Evaluation (Offline)
-6. PPO-ZT-LA Training
-7. PPO-ZT-LA Evalution (Online, Sionna-RK)
+4. Attack Success Rate Analysis
+5. Zero-Trust CSI Verifier AD Training
+6. Zero-Trust CSI Verifier AD Evaluation (Offline)
+7. PPO-ZT-LA Training
+8. PPO-ZT-LA Evalution (Offline)
+9. Online Sionna-RK standup (requires DGX Spark or Jetson Orin)
+10. Figure Generator for Paper
 
 Our .zip repo already has a modular code design which stubs all required software architecture. It is paramount to remain organized throughout this project, and iteratively test each piece as we develop in an Agile framework.
 
