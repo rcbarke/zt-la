@@ -1,0 +1,61 @@
+# =============================================================================
+# Closing the Loop — pre-commit hooks
+# =============================================================================
+# Install with: pre-commit install
+# Run on all files: pre-commit run --all-files
+#
+# Kept deliberately lightweight during early iteration. Mypy is run in CI
+# rather than as a pre-commit hook because cross-module type-checking is
+# slow and noisy when individual stages are still stubs.
+# -----------------------------------------------------------------------------
+
+repos:
+  # --- Standard hygiene -----------------------------------------------------
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+        args: [--allow-multiple-documents]
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=2048]   # 2 MB cap (datasets are tracked via manifests)
+      - id: mixed-line-ending
+      - id: debug-statements
+
+  # --- Ruff: lint + format (replaces flake8 + isort + black for code) -------
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.5.7
+    hooks:
+      - id: ruff
+        args: [--fix, --exit-non-zero-on-fix]
+      - id: ruff-format
+
+  # --- Black: keeps formatting consistent in case ruff-format is bypassed ---
+  - repo: https://github.com/psf/black
+    rev: 24.8.0
+    hooks:
+      - id: black
+        language_version: python3.11
+
+  # --- nbstripout: prevent committing notebook outputs ----------------------
+  # Notebooks under notebooks/ are exploratory; their outputs (cell counts,
+  # large plots, dataset previews) bloat git history. Strip on commit.
+  - repo: https://github.com/kynan/nbstripout
+    rev: 0.7.1
+    hooks:
+      - id: nbstripout
+        files: \.ipynb$
+
+# -----------------------------------------------------------------------------
+# Files / dirs the project should never lint
+# -----------------------------------------------------------------------------
+exclude: |
+  (?x)^(
+      third_party/.*
+    | results/.*
+    | wheatley-csi/.*
+    | \.venv/.*
+  )$

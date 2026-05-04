@@ -1,0 +1,48 @@
+# =============================================================================
+# Closing the Loop — conda alternative to the venv path
+# =============================================================================
+# The primary install path is `bash scripts/00_build_environment.sh`, which
+# uses python -m venv to create a venv named `wheatley-csi`.
+#
+# This conda file is provided as an alternative for users who prefer conda
+# environment management (DGX Spark, Jetson Thor, lab clusters, etc.).
+# Sionna 2.0.x is pip-only — there is no conda channel for it — so conda
+# here only manages the interpreter and a few system-friendly packages;
+# pip installs everything else from `requirements.txt`.
+#
+# Usage:
+#     conda env create -f environment.yml
+#     conda activate wheatley-csi
+#     pip install -e ".[dev]"
+#     python scripts/sanity_check.py
+# -----------------------------------------------------------------------------
+name: wheatley-csi
+
+channels:
+  - conda-forge
+  - nodefaults
+
+dependencies:
+  - python=3.11
+  - pip>=24.0
+
+  # System-level helpers that are easier to install via conda than pip on
+  # heterogeneous hosts (LLVM is needed by Dr.Jit / Mitsuba on CPU-only
+  # machines; ignored when CUDA is available).
+  - llvm-openmp
+  - llvmdev=17        # provides libLLVM.so for Dr.Jit on CPU
+  - pandoc            # for `make html` documentation builds
+
+  # Everything else through pip from requirements.txt
+  - pip:
+      - --requirement=requirements.txt
+      - -e .[dev,notebooks]
+
+# After environment creation, GPU users should overwrite the CPU torch wheel
+# that pip pulls by default, e.g.:
+#     pip install --force-reinstall \
+#         --index-url https://download.pytorch.org/whl/cu124 \
+#         "torch>=2.9" torchvision torchaudio
+#
+# The 00_build_environment.sh script does this automatically for the venv
+# path; the conda path leaves it to the user to keep this file portable.

@@ -1,0 +1,209 @@
+# =============================================================================
+# Closing the Loop — Python project configuration
+# =============================================================================
+
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+# -----------------------------------------------------------------------------
+# Project metadata
+# -----------------------------------------------------------------------------
+[project]
+name = "closing-the-loop"
+description = "Trustworthy 5G NR link adaptation under adversarial CSI feedback (INFOCOM 2026)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+authors = [
+    { name = "Ryan Barker", email = "rcbarke@clemson.edu" },
+    { name = "Julia Boone", email = "jcboone@clemson.edu" },
+    { name = "Alireza Ebrahimi Dorcheh", email = "alireze@clemson.edu" },
+    { name = "Tolunay Seyfi", email = "tseyfi@clemson.edu" },
+    { name = "Caroline Scott", email = "cas9@clemson.edu" },
+    { name = "Joseph Boccuzzi", email = "jboccuzzi@nvidia.com" },
+    { name = "Fatemeh Afghah", email = "fafghah@clemson.edu" },
+]
+keywords = [
+    "5g", "6g", "open-ran", "zero-trust",
+    "link-adaptation", "olla", "salad", "csi-tampering",
+    "urllc", "ppo", "sionna", "ai-ran",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Telecommunications Industry",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Security",
+]
+
+# Version sourced from src/ctl/_version.py (single source of truth)
+dynamic = ["version", "dependencies"]
+
+[project.urls]
+Homepage     = "https://github.com/rcbarke/closing-the-loop"
+Issues       = "https://github.com/rcbarke/closing-the-loop/issues"
+Paper        = "https://github.com/rcbarke/closing-the-loop/tree/main/docs/paper"
+
+# -----------------------------------------------------------------------------
+# Optional dependency groups
+# -----------------------------------------------------------------------------
+[project.optional-dependencies]
+# Linting, formatting, type-checking, pre-commit
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "pytest-xdist>=3.5",
+    "ruff>=0.5",
+    "black>=24.0",
+    "mypy>=1.10",
+    "pre-commit>=3.7",
+    "nbstripout>=0.7",
+]
+
+# Notebook-specific extras (already pinned in requirements.txt; mirrored here
+# so `pip install -e ".[notebooks]"` works standalone)
+notebooks = [
+    "ipython>=8.20",
+    "jupyterlab>=4.0",
+    "ipywidgets>=8.1",
+]
+
+# Optional Sionna RT preview backend (replaces pythreejs with VisPy; useful
+# when running scene previews outside of Jupyter)
+viz = [
+    "sionna-vispy>=1.2.0",
+]
+
+# Convenience meta-extra
+all = [
+    "closing-the-loop[dev,notebooks,viz]",
+]
+
+# -----------------------------------------------------------------------------
+# Setuptools — src-layout package discovery
+# -----------------------------------------------------------------------------
+# Each top-level subdirectory of `src/` is exposed as an importable package.
+# This matches the directory layout already established in the repository and
+# in the README's stage-to-section map. After `pip install -e .`:
+#     import ctl, channel, feedback, attacks, link_adaptation
+#     import verifier, ppo_zt_la, metrics, harness, srk_integration
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = [
+    "ctl*",
+    "channel*",
+    "feedback*",
+    "attacks*",
+    "link_adaptation*",
+    "verifier*",
+    "ppo_zt_la*",
+    "metrics*",
+    "harness*",
+    "srk_integration*",
+]
+
+[tool.setuptools.dynamic]
+version      = { attr = "ctl._version.__version__" }
+dependencies = { file = ["requirements.txt"] }
+
+# -----------------------------------------------------------------------------
+# Ruff — fast linter, replaces flake8/isort/pyupgrade
+# -----------------------------------------------------------------------------
+[tool.ruff]
+line-length    = 100
+target-version = "py311"
+src            = ["src", "scripts", "tests"]
+extend-exclude = ["third_party", "results", ".venv", "wheatley-csi"]
+
+[tool.ruff.lint]
+select = [
+    "E", "F", "W",   # pycodestyle / pyflakes
+    "I",             # isort
+    "B",             # flake8-bugbear
+    "UP",            # pyupgrade
+    "SIM",           # flake8-simplify
+    "RUF",           # ruff-specific
+    "NPY",           # numpy-specific
+    "PERF",          # perflint
+]
+ignore = [
+    "E501",   # line length is enforced by black
+    "B008",   # function call in default argument (common in Hydra/PyTorch)
+]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*.py"   = ["E402"]   # CLI scripts may import after sys.path tweaks
+"tests/**/*.py"  = ["B011"]   # assert in tests is fine
+"notebooks/**"   = ["E", "F", "B"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+# -----------------------------------------------------------------------------
+# Black — formatter
+# -----------------------------------------------------------------------------
+[tool.black]
+line-length    = 100
+target-version = ["py311", "py312"]
+extend-exclude = '''
+^/(
+    third_party
+  | results
+  | wheatley-csi
+  | \.venv
+)/
+'''
+
+# -----------------------------------------------------------------------------
+# Mypy — type checker (deliberately lenient; tightened per-module later)
+# -----------------------------------------------------------------------------
+[tool.mypy]
+python_version             = "3.11"
+warn_unused_configs        = true
+warn_redundant_casts       = true
+warn_unused_ignores        = true
+ignore_missing_imports     = true
+follow_imports             = "silent"
+disallow_untyped_defs      = false
+exclude = [
+    "third_party/",
+    "results/",
+    "wheatley-csi/",
+]
+
+# Tighten strictness in the verifier and PPO modules where correctness
+# is paper-relevant
+[[tool.mypy.overrides]]
+module = ["verifier.*", "ppo_zt_la.*", "metrics.*"]
+disallow_untyped_defs = true
+
+# -----------------------------------------------------------------------------
+# Pytest
+# -----------------------------------------------------------------------------
+[tool.pytest.ini_options]
+minversion         = "8.0"
+testpaths          = ["tests"]
+python_files       = ["test_*.py", "*_test.py"]
+addopts            = "-ra --strict-markers --strict-config"
+markers = [
+    "slow: tests that exceed ~5 seconds",
+    "gpu: tests that require an NVIDIA GPU",
+    "srk: tests that require an SRK / OAI testbed",
+    "integration: end-to-end pipeline tests",
+]
+filterwarnings = [
+    "ignore::DeprecationWarning:tensorboard.*",
+    "ignore::UserWarning:torch.*",
+]
+
+[tool.pytest.ini_options.coverage]
+fail_under = 60   # Phase 2+ target; Phase 1 has only the env smoke test

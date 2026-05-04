@@ -1,0 +1,95 @@
+# =============================================================================
+# Closing the Loop — git ignore rules
+# =============================================================================
+
+# --- Python --------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+*.egg
+.eggs/
+build/
+dist/
+develop-eggs/
+.installed.cfg
+pip-wheel-metadata/
+share/python-wheels/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.tox/
+.nox/
+
+# --- Virtual environments ---------------------------------------------------
+.venv/
+venv/
+env/
+ENV/
+wheatley-csi/                    # the named venv created by 00_build_environment.sh
+**/wheatley-csi/
+
+# --- IDE / editor -----------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# --- Jupyter ----------------------------------------------------------------
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# --- TensorBoard / experiment logs ------------------------------------------
+runs/
+tb_logs/
+lightning_logs/
+wandb/
+mlruns/
+
+# --- Closing the Loop artifacts ---------------------------------------------
+# Results: keep manifest READMEs, ignore generated artifacts
+results/figures/*
+!results/figures/README.md
+!results/figures/.gitkeep
+results/tables/*
+!results/tables/README.md
+!results/tables/.gitkeep
+results/checkpoints/*
+!results/checkpoints/README.md
+!results/checkpoints/.gitkeep
+results/logs/*
+!results/logs/README.md
+!results/logs/.gitkeep
+
+# Wheatley-CSI dataset shards: too large for git; published via manifest
+dataset/wheatley_csi/shards/
+dataset/wheatley_csi/cache/
+*.h5
+*.hdf5
+*.parquet
+!dataset/manifests/*.parquet     # manifests themselves are tracked
+
+# Local config overrides
+configs/local/
+*.local.yaml
+
+# --- SRK / OAI build artifacts ----------------------------------------------
+src/srk_integration/mac_injector_patch/build/
+src/srk_integration/cuda_channel_hooks/build/
+src/srk_integration/flexric_xapp/build/
+*.deb
+*.rpm
+
+# --- Misc -------------------------------------------------------------------
+*.log
+*.tmp
+*.bak
+.env
+.env.local
