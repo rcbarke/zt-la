@@ -205,5 +205,16 @@ filterwarnings = [
     "ignore::UserWarning:torch.*",
 ]
 
-[tool.pytest.ini_options.coverage]
+[tool.coverage.report]
 fail_under = 60   # Phase 2+ target; Phase 1 has only the env smoke test
+show_missing = true
+skip_empty = true
+
+[tool.coverage.run]
+source = ["src"]
+branch = true
+omit = [
+    "*/third_party/*",
+    "*/tests/*",
+    "*/_version.py",
+]

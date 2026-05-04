@@ -391,6 +391,74 @@ def _stage_ctl_import() -> str:
 
 
 # ---------------------------------------------------------------------------
+# Stage 7 — third-party vendoring (SALAD)
+# ---------------------------------------------------------------------------
+def _stage_third_party_salad() -> str:
+    """Confirm SALAD is vendored and our adapters can read its artifacts.
+
+    Three checks:
+
+    1. ``third_party/salad/`` exists on disk and our path-injection
+       helper is happy with it.
+    2. SALAD's own ``algos.{ILLA, OLLA, SALAD}`` and ``utils.Sigmoid``
+       import cleanly (catches missing numpy/pandas in the venv, or
+       a partial vendor copy).
+    3. The Closing-the-Loop ``link_adaptation.bler_curves`` module
+       loads SALAD's sigmoid table, evaluates the pinned reference
+       waypoint, and matches the analytic ``BLER==0.5`` value bit-for-bit.
+
+    Failure here blocks Phase 2 Sprint 2 (SALAD adapter), so we surface
+    it loudly.
+    """
+    from ctl._third_party import import_salad, salad_root
+
+    root = salad_root()
+    if not root.is_dir():
+        raise RuntimeError(
+            f"third_party/salad/ submodule not initialized at {root}. "
+            "Run `git submodule update --init --recursive` "
+            "(or `bash scripts/infra/sync_third_party.sh`)."
+        )
+
+    # 1. Path injection + module imports.
+    salad_algos, salad_utils = import_salad()
+    for name in ("ILLA", "OLLA", "SALAD", "LinkAdaptation"):
+        if not hasattr(salad_algos, name):
+            raise RuntimeError(f"SALAD algos.{name} missing — partial vendor copy?")
+    for name in ("Sigmoid", "OLLASINREstimator", "StudentSINREstimator"):
+        if not hasattr(salad_utils, name):
+            raise RuntimeError(f"SALAD utils.{name} missing — partial vendor copy?")
+
+    # 2. Round-trip the pinned reference waypoint through our wrapper.
+    from link_adaptation.bler_curves import (
+        get_salad_sigmoid_params,
+        salad_bler_db,
+        salad_known_reference_point,
+    )
+
+    ref = salad_known_reference_point()
+    params = get_salad_sigmoid_params(
+        category=ref["category"],
+        table_index=ref["table_index"],
+        cbs=ref["cbs"],
+    )
+    bler_at_center = float(salad_bler_db(ref["sigmoid_center_db"], params, mcs=ref["mcs"]))
+    if abs(bler_at_center - 0.5) > 1e-12:
+        raise RuntimeError(
+            f"SALAD sigmoid round-trip failed: BLER(center)={bler_at_center!r}, "
+            "expected 0.5. Check sigmoid_center_db pinning in "
+            "link_adaptation.bler_curves.salad_known_reference_point."
+        )
+
+    n_mcs = int(params.mcs_index.size)
+    return (
+        f"third_party/salad OK ({n_mcs} MCS rows for "
+        f"{ref['category']}/table={ref['table_index']}/cbs={ref['cbs']}); "
+        f"sigmoid round-trip exact"
+    )
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 def main() -> int:
@@ -401,28 +469,32 @@ def main() -> int:
     print(f"  python  : {sys.version.split()[0]}  ({sys.executable})", file=sys.stderr)
     print(f"  platform: {platform.platform()}", file=sys.stderr)
 
-    _hdr("1/6 imports")
+    _hdr("1/7 imports")
     if not _run("imports", _stage_imports):
         return 1
 
-    _hdr("2/6 torch device")
+    _hdr("2/7 torch device")
     if not _run("torch device", _stage_torch_device):
         return 1
 
-    _hdr("3/6 Sionna PHY (16-QAM AWGN)")
+    _hdr("3/7 Sionna PHY (16-QAM AWGN)")
     if not _run("Sionna PHY", _stage_sionna_phy):
         return 1
 
-    _hdr("4/6 Sionna SYS (PHY abstraction + ILLA/OLLA)")
+    _hdr("4/7 Sionna SYS (PHY abstraction + ILLA/OLLA)")
     if not _run("Sionna SYS", _stage_sionna_sys):
         return 1
 
-    _hdr("5/6 Sionna RT (path solver)")
+    _hdr("5/7 Sionna RT (path solver)")
     if not _run("Sionna RT", _stage_sionna_rt):
         return 1
 
-    _hdr("6/6 closing-the-loop package")
+    _hdr("6/7 closing-the-loop package")
     if not _run("ctl import", _stage_ctl_import):
+        return 1
+
+    _hdr("7/7 third-party SALAD")
+    if not _run("third-party SALAD", _stage_third_party_salad):
         return 1
 
     # Summary table
@@ -436,7 +508,8 @@ def main() -> int:
     print(f"  {'total':>27} {total * 1e3:>7.0f} ms", file=sys.stderr)
     print(
         f"\n{_C['green']}{_C['bold']}All stages passed.{_C['reset']} "
-        "Phase 1 environment is ready.\n",
+        "Phase 1 environment is ready, and Phase 2 Sprint 0 "
+        "(SALAD vendoring + BLER tables) is healthy.\n",
         file=sys.stderr,
     )
     return 0

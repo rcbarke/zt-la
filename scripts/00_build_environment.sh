@@ -10,13 +10,18 @@
 # package so that `import ctl, channel, attacks, ...` works everywhere.
 #
 # Usage:
-#     bash scripts/00_build_environment.sh                       # default
-#     bash scripts/00_build_environment.sh --install-system-deps # apt prereqs
-#     bash scripts/00_build_environment.sh --rebuild             # wipe & recreate
-#     bash scripts/00_build_environment.sh --cpu-only            # skip CUDA wheel
-#     bash scripts/00_build_environment.sh --cuda 128            # force cu128
-#     bash scripts/00_build_environment.sh --no-pre-commit       # skip hooks
-#     bash scripts/00_build_environment.sh --with-submodules
+#     bash scripts/00_build_environment.sh                        # default
+#     bash scripts/00_build_environment.sh --install-system-deps  # apt prereqs
+#     bash scripts/00_build_environment.sh --rebuild              # wipe & recreate
+#     bash scripts/00_build_environment.sh --cpu-only             # skip CUDA wheel
+#     bash scripts/00_build_environment.sh --cuda 128             # force cu128
+#     bash scripts/00_build_environment.sh --no-pre-commit        # skip hooks
+#     bash scripts/00_build_environment.sh --bypass-submodules    # skip third_party/ init
+#
+# Submodule init under third_party/ runs by default. Pass
+# --bypass-submodules to opt out (CI jobs that don't exercise the
+# link-adaptation stack); --with-submodules is retained as a no-op for
+# backward compatibility.
 #
 # After successful completion:
 #     source wheatley-csi/bin/activate
@@ -50,7 +55,7 @@ REBUILD=0
 CPU_ONLY=0
 CUDA_TAG=""              # empty = auto-detect via nvidia-smi (default cu126)
 INSTALL_PRECOMMIT=1
-INIT_SUBMODULES=0
+INIT_SUBMODULES=1        # default ON; toggled off by --bypass-submodules
 INSTALL_SYS_DEPS=0
 INSTALL_DEV=1
 
@@ -64,7 +69,8 @@ Options:
   --cpu-only             Force CPU-only PyTorch wheel (skip CUDA detection)
   --cuda <tag>           Force CUDA wheel tag (126, 128, or 130)
   --no-pre-commit        Skip pre-commit hook installation
-  --with-submodules      git submodule update --init --recursive
+  --with-submodules      git submodule update --init --recursive (default; flag retained for back-compat)
+  --bypass-submodules    Skip git submodule init (third_party/ stays empty)
   --no-dev               Skip the [dev] extra (CI / production install)
   -h, --help             Show this help and exit
 EOF
@@ -78,6 +84,7 @@ while [[ $# -gt 0 ]]; do
         --cuda)            CUDA_TAG="$2"; shift 2 ;;
         --no-pre-commit)   INSTALL_PRECOMMIT=0; shift ;;
         --with-submodules) INIT_SUBMODULES=1; shift ;;
+        --bypass-submodules) INIT_SUBMODULES=0; shift ;;
         --no-dev)          INSTALL_DEV=0; shift ;;
         -h|--help)         print_help; exit 0 ;;
         *)                 echo "Unknown option: $1"; print_help; exit 1 ;;
@@ -277,8 +284,12 @@ fi
 log_ok "closing-the-loop installed editable"
 
 # -----------------------------------------------------------------------------
-# Step 8 — optional: git submodule init for third_party/
+# Step 8 — git submodule init for third_party/
 # -----------------------------------------------------------------------------
+# Default behavior; suppressed via --bypass-submodules. third_party/salad
+# is required for Phase 2 Sprint 0+ (BLER tables, SALAD adapter); the other
+# submodules (sionna, sionna-rk, aerial-cuda-accelerated-ran) are
+# reference-only but populated together for consistency.
 if [[ "${INIT_SUBMODULES}" -eq 1 ]]; then
     log_step "Initializing git submodules under third_party/"
     if [[ -d "${REPO_ROOT}/.git" ]]; then
@@ -287,6 +298,9 @@ if [[ "${INIT_SUBMODULES}" -eq 1 ]]; then
     else
         log_warn "Not a git repository — skipping submodule init"
     fi
+else
+    log_step "Skipping submodule init (--bypass-submodules)"
+    log_warn "third_party/salad/ will be empty; Phase 2+ link-adaptation tests will fail"
 fi
 
 # -----------------------------------------------------------------------------
