@@ -1,6 +1,6 @@
 """Phase 1 environment tests.
 
-These mirror ``scripts/sanity_check.py`` but as pytest cases so that CI and
+These mirror ``scripts/infra/*`` but as pytest cases so that CI and
 ``pytest tests/unit/test_environment.py`` both gate on a working install.
 The CLI script remains the canonical interactive smoke test; this module is
 the automation surface.
