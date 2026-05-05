@@ -1,7 +1,73 @@
-"""Stage 7 — Telemetry & KPIs (§VI).
+"""Stage 7 -- Telemetry & KPIs (Sec. VI).
 
 BLER / outage / deadline-miss accounting, MCS/rank stability,
 windowed RUE family from Eqs. 5-7, detection metrics (FA/FR, ROC,
 PR, detection delay), and runtime / compute timing. Populated
 incrementally alongside the stages it instruments.
+
+Phase 2 Sprint 5 wires the four metric modules used by the offline
+runner's smoke test:
+
+* :mod:`metrics.bler_outage` -- empirical BLER, sliding-window BLER,
+  worst-window BLER, BLER cliff events, outage probability.
+* :mod:`metrics.stability`   -- MCS variance, MCS oscillation rate,
+  rank oscillation rate, recovery time.
+* :mod:`metrics.rue`         -- :class:`RUEParams`, ``rue_sched``,
+  ``rue_good``, ``rue_waste``, ``delta_rue_good`` (Eqs. 5-7).
+* :mod:`metrics.deadline`    -- mean deadline-miss rate, per-bin
+  distribution, percentile reporting.
+
+Phase 5 will add :mod:`metrics.detection` (verifier ROC/PR/calibration)
+and Phase 7 will add :mod:`metrics.timing` (verifier+PPO inference
+overhead).
 """
+
+from __future__ import annotations
+
+from metrics.bler_outage import (
+    bler_cliff_events,
+    bler_target_deviation,
+    empirical_bler,
+    outage_probability,
+    sliding_window_bler,
+    worst_window_bler,
+)
+from metrics.deadline import (
+    deadline_miss_distribution,
+    deadline_miss_percentile,
+    deadline_miss_rate,
+)
+from metrics.rue import (
+    RUEParams,
+    delta_rue_good,
+    rue_good,
+    rue_sched,
+    rue_waste,
+)
+from metrics.stability import (
+    mcs_oscillation_rate,
+    mcs_variance,
+    rank_oscillation_rate,
+    recovery_time_slots,
+)
+
+__all__ = [
+    "RUEParams",
+    "bler_cliff_events",
+    "bler_target_deviation",
+    "deadline_miss_distribution",
+    "deadline_miss_percentile",
+    "deadline_miss_rate",
+    "delta_rue_good",
+    "empirical_bler",
+    "mcs_oscillation_rate",
+    "mcs_variance",
+    "outage_probability",
+    "rank_oscillation_rate",
+    "recovery_time_slots",
+    "rue_good",
+    "rue_sched",
+    "rue_waste",
+    "sliding_window_bler",
+    "worst_window_bler",
+]

@@ -1,0 +1,517 @@
+"""Wheatley-CSI per-slot trace schema (Phase 2 Sprint 5).
+
+This module defines :class:`WheatleyCSIRecord`, the per-slot record
+schema that the offline harness emits and that Phase 3+ training and
+evaluation code consumes. It also provides the HDF5 read/write helpers
+that the Sprint 5 offline runner uses for trace persistence.
+
+Design choices
+--------------
+The schema is **per-slot** (one record per scheduling slot). The user
+explicitly chose this over pre-windowed records because the verifier
+in Phase 5 reads sliding windows whose size is not known at dataset-
+generation time, and because per-slot storage is the lowest-loss
+representation of the simulation. Windowing happens at training time.
+
+Categorical columns (``attack_label_id``, ``channel_id``,
+``baseline_id``) are stored as small unsigned integers backed by a
+**sidecar registry**: a JSON-serializable mapping persisted alongside
+the trace as an HDF5 root attribute. Integer-on-disk gives fast loads
+and one-hot embedding in the verifier; the registry preserves the
+human-readable label for inspection and debugging.
+
+HDF5 layout
+-----------
+Each record field becomes a 1-D HDF5 dataset of length ``N_slots``,
+all under the root group. The root group also carries:
+
+* ``schema_version``       : str, e.g. ``"1.0"``
+* ``attack_label_registry``: JSON-encoded ``{int_id: str_label}``
+* ``channel_registry``     : JSON-encoded ``{int_id: str_name}``
+* ``baseline_registry``    : JSON-encoded ``{int_id: str_name}``
+* ``run_metadata``         : JSON-encoded free-form metadata
+                             (seeds, channel/baseline/attack names,
+                             OLLA params, etc.)
+
+This is intentionally simple. Each field is independently readable
+and indexable by slot, and a downstream training script that only
+wants ``mcs`` and ``bler_predicted`` does not need to deserialize
+the full record. Compound HDF5 dtypes were considered and rejected
+because partial-column reads matter for training loaders.
+
+References
+----------
+* ``docs/metrics.md`` -- the metrics this schema is structured to feed.
+* ``docs/architecture.md`` -- the (x_t, x_hat_t, x_gNB_t) state split.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+__all__ = [
+    "ATTACK_LABEL_REGISTRY",
+    "BASELINE_REGISTRY",
+    "CHANNEL_REGISTRY",
+    "DTYPE_MAP",
+    "SCHEMA_VERSION",
+    "WheatleyCSIRecord",
+    "load_trace_hdf5",
+    "record_to_dict",
+    "records_from_columns",
+    "records_to_columns",
+    "save_trace_hdf5",
+]
+
+
+#: Schema version string. Bump on incompatible changes; readers should
+#: validate before parsing.
+SCHEMA_VERSION: str = "1.0"
+
+
+#: Default attack-label integer enum. Mirrors :mod:`attacks` and the
+#: table in ``docs/threat_model.md`` Sec. 6. Persisted as the
+#: ``attack_label_registry`` HDF5 attribute on every trace.
+ATTACK_LABEL_REGISTRY: dict[int, str] = {
+    0: "null",
+    1: "over_report",
+    2: "under_report",
+    3: "oscillatory",
+    4: "targeted_tail",
+}
+
+
+#: Default channel-name integer enum. Aligns with the four channels
+#: enumerated in ``docs/threat_model.md`` Table I.
+CHANNEL_REGISTRY: dict[int, str] = {
+    0: "awgn",
+    1: "tdl_c",
+    2: "tdl_d",
+    3: "cdl_a",
+}
+
+
+#: Default link-adaptation baseline integer enum. Sprint 5 wires
+#: OLLA and SALAD; ``hard_guard_olla`` / ``ppo_zt_la`` will be added
+#: in later sprints.
+BASELINE_REGISTRY: dict[int, str] = {
+    0: "olla",
+    1: "salad",
+    2: "hard_guard_olla",
+    3: "ppo_zt_la",
+}
+
+
+# ---------------------------------------------------------------------------
+# Per-slot record dataclass
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class WheatleyCSIRecord:
+    """One slot's worth of Wheatley-CSI dataset row.
+
+    The fields are organized into seven blocks mirroring the
+    architecture document's state separation:
+
+    1. **Slot identity / control plane** -- slot index plus the
+       seed/registry IDs needed to stratify analysis.
+    2. **Channel-grounded state ``x_t``** -- the truthful SINR the
+       harness's PHY abstraction simulated.
+    3. **Honest reported state ``f_rep(x_t)``** -- the UE's truthful
+       (but quantized + noisy) report. Logged so the verifier can
+       compare it against the attacked report at the same slot.
+    4. **Attacked reported state ``x_hat_t``** -- what the scheduler
+       actually consumed.
+    5. **gNB-observable evidence and outcome** -- HARQ feedback and
+       BLER outcome at the chosen MCS.
+    6. **Scheduler action and stability state** -- MCS, RUE inputs,
+       OLLA/SALAD internal state.
+    7. **URLLC deadline tracking** -- whether a deadline-bound packet
+       was scheduled and whether it was met.
+
+    All fields use plain Python scalar types (``int``, ``float``,
+    ``bool``) for trivial HDF5 round-tripping. Strings are stored
+    only as registry keys (integer IDs) -- see the module-level
+    ``*_REGISTRY`` mappings.
+    """
+
+    # -- Block 1: Slot identity / control plane ------------------------
+    slot_idx: int
+    """Zero-based slot index within the run."""
+
+    seed: int
+    """Run seed (channel/HARQ). Same for honest and attacked legs of
+    a paired experiment."""
+
+    channel_id: int
+    """Index into :data:`CHANNEL_REGISTRY`."""
+
+    baseline_id: int
+    """Index into :data:`BASELINE_REGISTRY`."""
+
+    attack_label_id: int
+    """Index into :data:`ATTACK_LABEL_REGISTRY`. ``0`` (``"null"``)
+    on the control leg of a paired experiment; non-zero on the
+    treatment leg."""
+
+    is_attacked: bool
+    """Ground-truth tampering label for this specific slot. ``True``
+    iff the attack operator returned a non-honest report. Distinct
+    from ``attack_label_id != 0`` because stateful operators
+    (oscillatory, targeted_tail) do not fire on every slot."""
+
+    # -- Block 2: Channel-grounded state x_t ---------------------------
+    sinr_true_db: float
+    """``x_t`` -- the channel-grounded effective SINR (dB)."""
+
+    # -- Block 3: Honest reported state f_rep(x_t) ---------------------
+    sinr_measured_db_honest: float
+    """``x_t`` plus measurement noise (dB). Identical in both legs of
+    a paired run because the reporter RNG seeds match."""
+
+    cqi_honest: int
+    """Honest CQI quantization output (0..15)."""
+
+    sinr_reconstructed_db_honest: float
+    """gNB-side inverse of ``cqi_honest`` (dB)."""
+
+    spectral_efficiency_honest: float
+    """Bits/RE associated with ``cqi_honest``."""
+
+    # -- Block 4: Attacked reported state x_hat_t ----------------------
+    cqi_attacked: int
+    """CQI after the attack operator. Equal to ``cqi_honest`` on
+    null legs and on slots where a stateful operator did not fire."""
+
+    sinr_reconstructed_db_attacked: float
+    """``x_hat_t`` -- what the link-adaptation controller consumed
+    this slot (dB)."""
+
+    spectral_efficiency_attacked: float
+    """Bits/RE associated with ``cqi_attacked``."""
+
+    # -- Block 5: gNB-observable evidence + outcome --------------------
+    harq_feedback: int
+    """Last-slot HARQ outcome handed to the controller this slot.
+    Sionna convention: ``-1`` missing, ``0`` NACK, ``1`` ACK."""
+
+    bler_predicted: float
+    """Predicted BLER at the *true* SINR for the chosen MCS. This
+    is the outcome distribution from which the next slot's
+    ``harq_feedback`` is drawn."""
+
+    decoded: bool
+    """``True`` iff the transport block was successfully decoded
+    this slot. Drives the HARQ feedback inserted on the *next*
+    slot. Per the empirical-BLER convention in
+    ``docs/metrics.md`` Sec. 2.1, an undecoded slot counts as a
+    block error toward sliding-window BLER."""
+
+    # -- Block 6: Scheduler action and stability state -----------------
+    mcs: int
+    """MCS index (5G NR table) selected by the controller."""
+
+    rank: int
+    """Transmission rank. Sprint 5 fixes at 1 (single-UE SISO);
+    Sprint 6+ widens for MIMO."""
+
+    num_allocated_re: int
+    """Number of allocated resource elements this slot. ``0`` means
+    not scheduled."""
+
+    num_prb: int
+    """``N_PRB,t`` for the RUE family (Eq. 5)."""
+
+    num_data_symbols: int
+    """``N_data,t`` for the RUE family (Eq. 5)."""
+
+    code_rate: float
+    """``R_code(u_t)`` for the RUE family (Eq. 5). Looked up from
+    the MCS table in :mod:`feedback.sinr_estimator`."""
+
+    is_dl_slot: bool
+    """``1_DL(t)`` for the RUE family (Eq. 5)."""
+
+    olla_offset_db: float
+    """OLLA's current ``Delta_t`` (dB). Encoded as ``0.0`` on
+    non-OLLA baselines (NaN would prevent HDF5 gzip round-trip
+    for compactness)."""
+
+    salad_sinr_estimate_db: float
+    """SALAD's current student-SINR estimate (dB). Encoded as ``0.0``
+    on non-SALAD baselines."""
+
+    # -- Block 7: URLLC deadline tracking ------------------------------
+    urllc_packet_present: bool
+    """Whether a URLLC deadline-bound packet was scheduled this
+    slot. Drives :mod:`metrics.deadline`."""
+
+    urllc_deadline_met: bool
+    """Whether the URLLC packet (if present) was successfully
+    delivered within its deadline. ``False`` if no packet was
+    scheduled (vacuously)."""
+
+
+# ---------------------------------------------------------------------------
+# Field dtype catalog
+# ---------------------------------------------------------------------------
+
+#: HDF5 dtype per :class:`WheatleyCSIRecord` field.
+#:
+#: Centralized so the writer and reader agree exactly on storage
+#: types. Boolean fields use ``np.bool_`` rather than uint8 so HDF5
+#: surfaces them as actual booleans on read.
+DTYPE_MAP: dict[str, np.dtype] = {
+    "slot_idx": np.dtype(np.int64),
+    "seed": np.dtype(np.int64),
+    "channel_id": np.dtype(np.int32),
+    "baseline_id": np.dtype(np.int32),
+    "attack_label_id": np.dtype(np.int32),
+    "is_attacked": np.dtype(np.bool_),
+    "sinr_true_db": np.dtype(np.float64),
+    "sinr_measured_db_honest": np.dtype(np.float64),
+    "cqi_honest": np.dtype(np.int32),
+    "sinr_reconstructed_db_honest": np.dtype(np.float64),
+    "spectral_efficiency_honest": np.dtype(np.float64),
+    "cqi_attacked": np.dtype(np.int32),
+    "sinr_reconstructed_db_attacked": np.dtype(np.float64),
+    "spectral_efficiency_attacked": np.dtype(np.float64),
+    "harq_feedback": np.dtype(np.int32),
+    "bler_predicted": np.dtype(np.float64),
+    "decoded": np.dtype(np.bool_),
+    "mcs": np.dtype(np.int32),
+    "rank": np.dtype(np.int32),
+    "num_allocated_re": np.dtype(np.int64),
+    "num_prb": np.dtype(np.int32),
+    "num_data_symbols": np.dtype(np.int32),
+    "code_rate": np.dtype(np.float64),
+    "is_dl_slot": np.dtype(np.bool_),
+    "olla_offset_db": np.dtype(np.float64),
+    "salad_sinr_estimate_db": np.dtype(np.float64),
+    "urllc_packet_present": np.dtype(np.bool_),
+    "urllc_deadline_met": np.dtype(np.bool_),
+}
+
+
+# ---------------------------------------------------------------------------
+# Record <-> column-array conversion
+# ---------------------------------------------------------------------------
+
+
+def records_to_columns(
+    records: list[WheatleyCSIRecord],
+) -> dict[str, np.ndarray]:
+    """Convert a list of records to a dict of 1-D numpy arrays.
+
+    This is the canonical "pivot" used by both the HDF5 writer and
+    the Phase 5 verifier dataloader. Empty input returns a dict of
+    empty arrays so downstream code can index without a None check.
+    """
+    if not records:
+        return {name: np.empty((0,), dtype=dtype) for name, dtype in DTYPE_MAP.items()}
+
+    columns: dict[str, np.ndarray] = {}
+    n = len(records)
+    for field_def in fields(WheatleyCSIRecord):
+        name = field_def.name
+        dtype = DTYPE_MAP[name]
+        arr = np.empty(n, dtype=dtype)
+        for i, rec in enumerate(records):
+            arr[i] = getattr(rec, name)
+        columns[name] = arr
+    return columns
+
+
+def records_from_columns(
+    columns: dict[str, np.ndarray],
+) -> list[WheatleyCSIRecord]:
+    """Inverse of :func:`records_to_columns`.
+
+    Used by tests that round-trip a trace through HDF5 and assert
+    field-by-field equality. The caller is responsible for ensuring
+    every required field is present.
+    """
+    field_names = [f.name for f in fields(WheatleyCSIRecord)]
+    missing = [name for name in field_names if name not in columns]
+    if missing:
+        raise KeyError(f"records_from_columns missing fields: {missing}")
+
+    n_rows_set = {len(columns[name]) for name in field_names}
+    if len(n_rows_set) != 1:
+        raise ValueError(f"records_from_columns: column lengths disagree: {n_rows_set}")
+    n = n_rows_set.pop()
+
+    records: list[WheatleyCSIRecord] = []
+    for i in range(n):
+        kwargs: dict[str, Any] = {}
+        for name in field_names:
+            val = columns[name][i]
+            # numpy scalar types do not satisfy isinstance() checks
+            # against Python primitives in all cases; coerce to the
+            # native Python type the dataclass expects.
+            dtype = DTYPE_MAP[name]
+            if dtype == np.bool_:
+                kwargs[name] = bool(val)
+            elif np.issubdtype(dtype, np.integer):
+                kwargs[name] = int(val)
+            else:
+                kwargs[name] = float(val)
+        records.append(WheatleyCSIRecord(**kwargs))
+    return records
+
+
+# ---------------------------------------------------------------------------
+# HDF5 read / write
+# ---------------------------------------------------------------------------
+
+
+def save_trace_hdf5(
+    path: str | Path,
+    records: list[WheatleyCSIRecord],
+    *,
+    run_metadata: dict[str, Any] | None = None,
+    attack_label_registry: dict[int, str] | None = None,
+    channel_registry: dict[int, str] | None = None,
+    baseline_registry: dict[int, str] | None = None,
+    compression: str | None = "gzip",
+) -> None:
+    """Write a list of records to a single HDF5 file.
+
+    Parameters
+    ----------
+    path
+        Destination path. Parent directories are created as needed.
+    records
+        List of :class:`WheatleyCSIRecord`. May be empty.
+    run_metadata
+        Optional free-form metadata dict (must be JSON-serializable).
+    attack_label_registry, channel_registry, baseline_registry
+        Override the module-level defaults if the caller used a
+        non-default mapping. Persisted verbatim as JSON in the HDF5
+        root attributes so reads are self-describing.
+    compression
+        ``h5py`` compression filter name; ``None`` disables. Default
+        ``"gzip"`` because traces are highly repetitive (AWGN runs
+        in particular). Use ``None`` in tests where speed matters.
+
+    Notes
+    -----
+    The implementation imports h5py lazily so the rest of this
+    module is import-cheap on hosts without h5py.
+    """
+    import h5py  # local import, see Notes
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    columns = records_to_columns(records)
+    metadata = run_metadata or {}
+
+    with h5py.File(path, "w") as f:
+        # Root-level provenance + registries
+        f.attrs["schema_version"] = SCHEMA_VERSION
+        f.attrs["attack_label_registry"] = json.dumps(
+            _stringify_keys(attack_label_registry or ATTACK_LABEL_REGISTRY)
+        )
+        f.attrs["channel_registry"] = json.dumps(
+            _stringify_keys(channel_registry or CHANNEL_REGISTRY)
+        )
+        f.attrs["baseline_registry"] = json.dumps(
+            _stringify_keys(baseline_registry or BASELINE_REGISTRY)
+        )
+        f.attrs["run_metadata"] = json.dumps(metadata)
+        f.attrs["n_records"] = len(records)
+
+        # One dataset per field. Compression is per-dataset; gzip
+        # gives ~5x on AWGN runs and ~2x on TDL/CDL (empirical on
+        # the Sprint 5 smoke fixtures).
+        for name, arr in columns.items():
+            kwargs: dict[str, Any] = {"data": arr}
+            if compression is not None and len(arr) > 0:
+                kwargs["compression"] = compression
+            f.create_dataset(name, **kwargs)
+
+
+def load_trace_hdf5(
+    path: str | Path,
+) -> tuple[list[WheatleyCSIRecord], dict[str, Any]]:
+    """Read an HDF5 trace produced by :func:`save_trace_hdf5`.
+
+    Returns
+    -------
+    records
+        List of :class:`WheatleyCSIRecord`.
+    metadata
+        Dict containing ``schema_version``, ``run_metadata``, and the
+        three integer-to-label registries (``attack_label_registry``,
+        ``channel_registry``, ``baseline_registry``). Registries are
+        returned with **integer** keys (the writer stringified them
+        for JSON; the reader undoes that).
+    """
+    import h5py  # local import
+
+    path = Path(path)
+    with h5py.File(path, "r") as f:
+        schema_version = str(f.attrs.get("schema_version", "unknown"))
+        attack_registry = _intify_keys(json.loads(str(f.attrs.get("attack_label_registry", "{}"))))
+        channel_registry = _intify_keys(json.loads(str(f.attrs.get("channel_registry", "{}"))))
+        baseline_registry = _intify_keys(json.loads(str(f.attrs.get("baseline_registry", "{}"))))
+        run_metadata = json.loads(str(f.attrs.get("run_metadata", "{}")))
+
+        columns: dict[str, np.ndarray] = {}
+        for name in DTYPE_MAP:
+            if name not in f:
+                raise KeyError(
+                    f"load_trace_hdf5: required dataset '{name}' " f"missing from {path}"
+                )
+            columns[name] = np.asarray(f[name][:])
+
+    records = records_from_columns(columns)
+    metadata = {
+        "schema_version": schema_version,
+        "run_metadata": run_metadata,
+        "attack_label_registry": attack_registry,
+        "channel_registry": channel_registry,
+        "baseline_registry": baseline_registry,
+    }
+    return records, metadata
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _stringify_keys(d: dict[int, str]) -> dict[str, str]:
+    """JSON keys must be strings. We round-trip through this helper
+    so the on-disk JSON is well-formed and the in-memory dict can
+    keep its int keys.
+    """
+    return {str(k): v for k, v in d.items()}
+
+
+def _intify_keys(d: dict[str, str]) -> dict[int, str]:
+    """Inverse of :func:`_stringify_keys`."""
+    return {int(k): v for k, v in d.items()}
+
+
+# ---------------------------------------------------------------------------
+# Convenience: dataclass-as-dict for non-HDF5 consumers
+# ---------------------------------------------------------------------------
+
+
+def record_to_dict(record: WheatleyCSIRecord) -> dict[str, Any]:
+    """Convert a single record to a plain dict.
+
+    Useful for ad-hoc logging, JSON dumps, and Pandas DataFrame
+    construction without going through HDF5. Field order matches
+    :func:`dataclasses.fields` -- i.e., the dataclass declaration
+    order, which is also the on-disk dataset order.
+    """
+    return asdict(record)
