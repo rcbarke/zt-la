@@ -45,7 +45,9 @@ and get a Parquet/HDF5 trace that contains per-slot `x_t`, `x̂_t_honest`, `x̂_
 
 #### The augmented control loop
 
-The Sionna SYS-meets-RT tutorial's `step()` function is almost the loop we need, but it deliberately cheats by feeding the *true* effective SINR back to OLLA (`sinr_eff_feedback = torch.where(num_allocated_re > 0, sinr_eff_true, 0)`). That is exactly the line where the paper's `x_t` collapses into `x̂_t`. Our Phase 2 harness breaks that line apart:The diagram below shows how the Phase 2 harness extends the stock SYS+RT loop with the paper's state separation, the attack injection point, and the trace recorder that Phase 3 will consume.## Module-by-module file plan
+The Sionna SYS-meets-RT tutorial's `step()` function is almost the loop we need, but it deliberately cheats by feeding the *true* effective SINR back to OLLA (`sinr_eff_feedback = torch.where(num_allocated_re > 0, sinr_eff_true, 0)`). That is exactly the line where the paper's `x_t` collapses into `x̂_t`. Our Phase 2 harness breaks that line apart:The diagram below shows how the Phase 2 harness extends the stock SYS+RT loop with the paper's state separation, the attack injection point, and the trace recorder that Phase 3 will consume.
+
+##### Module-by-module file plan
 
 Below is what each Phase-2-relevant file should hold. I've marked the public surface so the contracts are easy to review before we write anything. Files marked **(thin adapter)** vendor third-party code through `third_party/` rather than re-implementing it.
 

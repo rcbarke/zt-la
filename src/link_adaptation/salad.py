@@ -63,7 +63,7 @@ if TYPE_CHECKING:  # pragma: no cover - type-check-only imports
 
     from link_adaptation.bler_curves import SaladSigmoidParams
 
-__all__ = ["SALADLinkAdapter", "SALADOLLAAdapter"]
+__all__ = ["SALADCQILinkAdapter", "SALADLinkAdapter", "SALADOLLAAdapter"]
 
 
 # ---------------------------------------------------------------------------
@@ -400,6 +400,244 @@ class SALADLinkAdapter:
         import torch
 
         return torch.tensor(int(mcs_5g_nr), dtype=torch.int32)
+
+
+# ---------------------------------------------------------------------------
+# SALAD-CQI adapter (Wiesmayr et al. 2025, Sec. III-A Remark)
+# ---------------------------------------------------------------------------
+
+
+class SALADCQILinkAdapter(SALADLinkAdapter):
+    """CQI-augmented SALAD variant -- the realistic TDD-with-CSI-RS mode.
+
+    Phase 3 Sprint 2 adds this baseline to give the harness a SALAD
+    deployment mode that *does* consume the reported CSI and is
+    therefore susceptible to direct CSI-feedback tampering, in
+    contrast to vanilla :class:`SALADLinkAdapter` whose MCS-layer
+    immunity is the structural property the directional-RUE
+    integration test asserts. The split -- vanilla SALAD immune at
+    the MCS layer, SALAD-CQI susceptible like OLLA -- is the
+    empirical anchor for the paper's three-way comparison
+    (OLLA / SALAD / SALAD-CQI) under adversarial feedback.
+
+    Algorithm
+    ---------
+    Per Wiesmayr et al. 2025, Sec. III-A Remark::
+
+        gamma_hat_t = gamma_rep_t + gamma_tilde_t
+
+    where ``gamma_rep_t`` is the reported (possibly tampered) SINR
+    derived from the UE's CSI/CQI report and ``gamma_tilde_t`` is
+    the learned correction maintained by SALAD's
+    :class:`StudentSINREstimator`. The student's gradient-descent
+    update is computed at the effective SINR ``gamma_hat_t``, which
+    is what ILLA inside SALAD's MCS-selection step also consumes.
+    This is the variant the SALAD paper actually uses for its
+    delayed-feedback experiments (Fig. 4b of that paper).
+
+    Implementation strategy
+    -----------------------
+    The vendored SALAD source is NOT modified. Between
+    :meth:`select_mcs` calls, the inherited ``self._student.sinr``
+    attribute holds ``gamma_tilde`` -- the learned correction. Inside
+    ``select_mcs`` we transiently shift the student by
+    ``gamma_rep`` so SALAD's internal ILLA sees the effective SINR
+    ``gamma_hat = gamma_tilde + gamma_rep``. After SALAD's update we
+    subtract ``gamma_rep`` again so the persisted state is
+    ``gamma_tilde`` as the algorithm requires. The shift / unshift
+    is wrapped in ``try/finally`` so an unexpected exception inside
+    the SALAD call cannot leak the inflated value into the next slot.
+
+    This works because the gradient with respect to ``gamma_tilde``
+    equals the gradient with respect to ``gamma_hat`` -- ``gamma_rep``
+    is a constant w.r.t. the optimization variable. Probing,
+    bias-score, integral-error, and ILLA all run against
+    ``gamma_hat`` during the call, which matches the paper's
+    semantics. The numpy global RNG is consumed by SALAD's probing
+    decision exactly once per scheduled call, identical to vanilla
+    mode, so reproducibility under a fixed ``seed`` is preserved.
+
+    None-report semantics
+    ---------------------
+    The :class:`link_adaptation.LinkAdapter` protocol allows
+    ``sinr_eff_db_reported = None`` to mean "re-use the last known
+    value". We honor that: the first ``None`` after a non-``None``
+    report continues to apply the prior offset; an unbroken sequence
+    of ``None`` calls degenerates to vanilla SALAD (offset stays at
+    its initial ``0.0``, the inherited :meth:`select_mcs` super-call
+    runs unchanged, and the result is bit-equivalent to a
+    :class:`SALADLinkAdapter` constructed with the same seed). The
+    test fixture ``test_salad_cqi_adapter.py`` covers both edges.
+
+    Trace-recorder contract
+    -----------------------
+    :attr:`sinr_estimate_db` is overridden to return ``gamma_hat``
+    (i.e. ``student.sinr + last_offset_applied``) so the harness's
+    ``salad_sinr_estimate_db`` schema column logs the *effective*
+    SINR estimate the controller actually used, rather than the bare
+    ``gamma_tilde`` learned correction. The :attr:`last_mcs`
+    property is inherited unchanged.
+
+    Parameters
+    ----------
+    sigmoid_params, bler_target, sinr_init_db, learning_rate_init,
+    rho_calibration, prob_probe, k_e, score_window,
+    bler_target_probe, seed
+        Forwarded verbatim to :class:`SALADLinkAdapter`. See that
+        class's docstring for parameter semantics.
+
+    Notes
+    -----
+    The adapter is single-UE in Sprint 2, mirroring the vanilla
+    SALAD adapter's deferred multi-UE widening (Sprint 5+ concern).
+
+    References
+    ----------
+    * Wiesmayr, Maggi, Cammerer, Hoydis, Ait Aoudia, Keller --
+      "SALAD: Self-Adaptive Link Adaptation," arXiv 2510.05784,
+      Sec. III-A Remark and Fig. 4b.
+    * Closing the Loop paper Sec. II / Sec. V for the SALAD-vs-
+      SALAD-CQI separation in the threat model.
+    """
+
+    def __init__(
+        self,
+        sigmoid_params: SaladSigmoidParams,
+        *,
+        bler_target: float = 0.1,
+        sinr_init_db: float = 10.0,
+        learning_rate_init: float = 1.0,
+        rho_calibration: float = 0.25,
+        prob_probe: float = 0.15,
+        k_e: float = 0.02,
+        score_window: int = 15,
+        bler_target_probe: float = 0.95,
+        seed: int | None = None,
+    ) -> None:
+        super().__init__(
+            sigmoid_params,
+            bler_target=bler_target,
+            sinr_init_db=sinr_init_db,
+            learning_rate_init=learning_rate_init,
+            rho_calibration=rho_calibration,
+            prob_probe=prob_probe,
+            k_e=k_e,
+            score_window=score_window,
+            bler_target_probe=bler_target_probe,
+            seed=seed,
+        )
+
+        # Cached offset corresponding to the most recent non-``None``
+        # report, as a float in dB. ``0.0`` means "no report has been
+        # observed yet, treat the next ``None`` as no offset". The
+        # invariant we hold across slots is::
+        #
+        #     gamma_hat = self._student.sinr + self._last_offset_applied_db
+        #
+        # i.e. ``self._student.sinr`` always holds ``gamma_tilde``
+        # outside of an in-flight :meth:`select_mcs` call.
+        self._last_offset_applied_db: float = 0.0
+
+    # ------------------------------------------------------------------
+    # Read-only state surface (overrides the vanilla SALAD adapter)
+    # ------------------------------------------------------------------
+
+    @property
+    def sinr_estimate_db(self) -> float:
+        """Effective SINR estimate ``gamma_hat = gamma_rep + gamma_tilde``.
+
+        Overrides :attr:`SALADLinkAdapter.sinr_estimate_db`, which
+        returns the bare student SINR. In CQI mode that bare value
+        is ``gamma_tilde`` (the learned correction); the trace
+        recorder consumes the *effective* SINR via the same property
+        name, so we add the cached ``gamma_rep`` here. When no
+        report has been observed (or every report has been
+        ``None``), ``self._last_offset_applied_db`` is ``0.0`` and
+        the property degenerates to the vanilla SALAD value.
+        """
+        return float(self._student.sinr) + float(self._last_offset_applied_db)
+
+    @property
+    def last_offset_applied_db(self) -> float:
+        """Most recently applied ``gamma_rep`` offset (dB).
+
+        Exposed for tests that want to assert the CQI-mode contract
+        directly without going through :attr:`sinr_estimate_db`.
+        ``0.0`` until the first non-``None`` report.
+        """
+        return float(self._last_offset_applied_db)
+
+    # ------------------------------------------------------------------
+    # LinkAdapter protocol
+    # ------------------------------------------------------------------
+
+    def select_mcs(
+        self,
+        *,
+        num_allocated_re: int | torch.Tensor,
+        sinr_eff_db_reported: float | torch.Tensor | None,
+        harq_feedback: int | torch.Tensor,
+        mcs_table_index: int = 1,
+        mcs_category: int = 0,
+    ) -> torch.Tensor:
+        """Select an MCS using ``gamma_hat = gamma_rep + gamma_tilde``.
+
+        Resolves the report into an offset, transiently shifts
+        ``self._student.sinr`` by that offset so SALAD's internal
+        ILLA / probing / bias-score logic operates on the effective
+        SINR, calls the inherited SALAD update path, then restores
+        the bare ``gamma_tilde`` student state. The
+        ``last_offset_applied_db`` cache is updated only AFTER the
+        SALAD call returns successfully, so a mid-call exception
+        does not leave the adapter in a half-shifted state.
+        """
+        del mcs_table_index, mcs_category
+
+        # Cache the last-reported scalar early so ``self._last_reported_sinr_db``
+        # mirrors :class:`SALADLinkAdapter`'s observational contract on
+        # every call -- including the unscheduled ones below.
+        reported = self._scalarize_sinr_db(sinr_eff_db_reported)
+        self._last_reported_sinr_db = reported
+        self._n_calls += 1
+
+        scheduled = self._scalarize_num_allocated_re(num_allocated_re) > 0
+        if not scheduled:
+            # State must stay quiescent on unscheduled slots: no
+            # SALAD call, no offset rotation, no RNG consumption.
+            # We deliberately do NOT update ``_last_offset_applied_db``
+            # because no MCS was selected at this slot's gamma_rep --
+            # the cache reflects the most recent *applied* offset.
+            return self._wrap_mcs(self._fill_mcs_value)
+
+        # Resolve the offset. ``None`` means re-use the last applied
+        # offset, which matches the LinkAdapter protocol's "reuse
+        # last known value" semantics. The first-ever ``None`` falls
+        # back to ``0.0`` (the constructor default), which is what
+        # vanilla SALAD would see anyway.
+        offset_db = float(self._last_offset_applied_db) if reported is None else float(reported)
+
+        is_nack_list = self._harq_to_is_nack_list(harq_feedback)
+
+        # Apply the CQI offset. For ``offset_db == 0.0`` this is a
+        # no-op so the bit-equivalence-to-vanilla test (a) is exact
+        # rather than approximate. The try/finally guarantees the
+        # offset is removed even if SALAD raises mid-call.
+        applied_offset = offset_db
+        if applied_offset != 0.0:
+            self._student.sinr = float(self._student.sinr) + applied_offset
+        try:
+            mcs_row = int(self._salad(is_nack=is_nack_list))
+        finally:
+            if applied_offset != 0.0:
+                self._student.sinr = float(self._student.sinr) - applied_offset
+
+        # Commit cache updates only after the SALAD call returned
+        # successfully so the adapter is exception-safe.
+        self._last_offset_applied_db = applied_offset
+        self._last_mcs_row = mcs_row
+        mcs_5g_nr = int(self._sigmoid_params.mcs_index[mcs_row])
+        self._last_mcs_5g_nr = mcs_5g_nr
+        return self._wrap_mcs(mcs_5g_nr)
 
 
 # ---------------------------------------------------------------------------

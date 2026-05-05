@@ -299,6 +299,24 @@ def _make_controller_factory(baseline_name: str, sigmoid_params: Any) -> Any:
             )
 
         return _salad_factory
+    if baseline_name == "salad_cqi":
+
+        def _salad_cqi_factory() -> Any:
+            # SALAD-CQI variant: consumes the reported SINR as a
+            # gamma^rep offset (Wiesmayr et al. 2025, Sec. III-A
+            # Remark; Fig. 4b). Same SALAD hyperparameters as the
+            # vanilla baseline so the directional inequalities below
+            # measure the *report-consumption* effect, not a
+            # SALAD-internal hyperparameter difference.
+            from link_adaptation.salad import SALADCQILinkAdapter
+
+            return SALADCQILinkAdapter(
+                sigmoid_params=sigmoid_params,
+                bler_target=0.1,
+                seed=int(RUN_SEED),
+            )
+
+        return _salad_cqi_factory
     raise ValueError(f"Unknown baseline: {baseline_name}")
 
 
@@ -404,16 +422,21 @@ def test_boccuzzi_rue_regression_gate(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-#: OLLA over-reporting can briefly suppress MCS below the null
-#: trajectory while ``Delta_t`` settles. With ``delta_up = 1.0 dB``
-#: per NACK and ``delta_down = delta_up * tau / (1 - tau) ~= 0.111 dB``
-#: per ACK, the offset can overshoot the steady-state compensation
-#: when the +6 dB inflation triggers a NACK burst at run start. Over
-#: 200 slots this can pull the integrated rue_sched ~0.5% below the
-#: null leg before it recovers. We allow a small relative drop so the
-#: gate measures the directional signature, not the transient
-#: overshoot. ``docs/metrics.md`` Sec. 4.2 still says "up"; full RQ4
-#: sweeps run long enough to clear the transient.
+#: Report-consumer over-reporting can briefly suppress MCS below the
+#: null trajectory while the controller settles. For OLLA, with
+#: ``delta_up = 1.0 dB`` per NACK and ``delta_down = delta_up * tau /
+#: (1 - tau) ~= 0.111 dB`` per ACK, the offset can overshoot the
+#: steady-state compensation when the +6 dB inflation triggers a NACK
+#: burst at run start. SALAD-CQI shows an analogous transient through
+#: gradient-descent on the inflated ``gamma_hat`` rather than via OLLA's
+#: asymmetric offset rule, so the same tolerance applies. Over 200
+#: slots this can pull the integrated rue_sched ~0.5% below the null
+#: leg before it recovers. We allow a small relative drop so the gate
+#: measures the directional signature, not the transient overshoot.
+#: ``docs/metrics.md`` Sec. 4.2 still says "up"; full RQ4 sweeps run
+#: long enough to clear the transient. The constant retains its
+#: ``OLLA_`` prefix because OLLA was its first user; SALAD-CQI is the
+#: Phase 3 Sprint 2 second user.
 OLLA_OVER_REPORT_RUE_SCHED_TOLERANCE: float = 0.05
 
 
@@ -469,7 +492,7 @@ def _trace_columns_identical(
 
 
 @pytest.mark.parametrize("channel_name", ["awgn", "tdl_c", "tdl_d", "cdl_a"])
-@pytest.mark.parametrize("baseline_name", ["olla", "salad"])
+@pytest.mark.parametrize("baseline_name", ["olla", "salad", "salad_cqi"])
 def test_directional_rue_signatures(channel_name: str, baseline_name: str) -> None:
     """Acceptance gate (b): the four attacks produce the directional
     RUE signatures from ``docs/metrics.md`` Sec. 4.2, plus the Phase 3
@@ -490,24 +513,44 @@ def test_directional_rue_signatures(channel_name: str, baseline_name: str) -> No
     Why the test is baseline-aware
     ------------------------------
     The signature table assumes the controller actually consumes the
-    reported CSI -- which OLLA does, but **SALAD does not by design**.
-    Per ``src/link_adaptation/salad.py`` (lines 280-296) and the
-    SALAD paper, SALAD's MCS choice is driven exclusively by
-    HARQ ACK/NACK history; the reported SINR is recorded for the
+    reported CSI -- which OLLA does, but **vanilla SALAD does not by
+    design**. Per ``src/link_adaptation/salad.py`` (lines 280-296) and
+    the SALAD paper, vanilla SALAD's MCS choice is driven exclusively
+    by HARQ ACK/NACK history; the reported SINR is recorded for the
     trace but never feeds SALAD's update step. Under any CSI-only
-    attack, SALAD's per-slot ``mcs`` is therefore bit-identical to
-    its null-leg counterpart, and so are ``code_rate`` and
+    attack, vanilla SALAD's per-slot ``mcs`` is therefore bit-identical
+    to its null-leg counterpart, and so are ``code_rate`` and
     ``decoded`` (because the HARQ RNG, seed, and true SINR are
     shared between paired legs). All RUE flavors collapse to the
     null values exactly. Asserting ``rue_waste_over > rue_waste_null``
-    against SALAD would be asserting that SALAD reads CSI -- which
-    would defeat its design and silently make it behave like OLLA.
+    against vanilla SALAD would be asserting that SALAD reads CSI --
+    which would defeat its design and silently make it behave like
+    OLLA.
+
+    Phase 3 Sprint 2: SALAD-CQI branch
+    ----------------------------------
+    The Sprint 2 ``salad_cqi`` baseline (Wiesmayr et al. 2025,
+    Sec. III-A Remark; Fig. 4b) is the SALAD variant that *does*
+    consume the reported CSI as a ``gamma^rep`` offset and feeds
+    ``gamma^rep + gamma_tilde`` into ILLA. By construction, it is
+    susceptible to direct CSI tampering exactly the way OLLA is, so
+    this test re-asserts the OLLA-style directional inequalities for
+    ``salad_cqi``. The split -- vanilla SALAD structurally immune at
+    the MCS layer, SALAD-CQI susceptible like OLLA -- is now an
+    empirically-tested property of the harness rather than an
+    inferred one, and gives the paper a clean three-way comparison.
+    The ``OLLA_OVER_REPORT_RUE_SCHED_TOLERANCE`` is shared across
+    both report-consuming baselines because both can produce a
+    finite-slot transient under an over-reporting NACK burst; the
+    underlying mechanisms differ (OLLA's asymmetric offset update vs
+    SALAD-CQI's gradient-descent on the inflated gamma_hat), but the
+    5% relative tolerance bounds both.
 
     Phase 3 Sprint 1: displaced threat surfaces
     -------------------------------------------
     The CSI-immunity finding above implies a *displaced threat
-    surface* -- if the adversary cannot reach SALAD via the CSI
-    report, where can they reach it? Sprint 1 adds three new
+    surface* -- if the adversary cannot reach vanilla SALAD via the
+    CSI report, where can they reach it? Sprint 1 adds three new
     operators that exercise the candidate paths:
 
     * ``ri_inflate`` / ``pmi_randomize`` -- perturb the rank /
@@ -518,38 +561,41 @@ def test_directional_rue_signatures(channel_name: str, baseline_name: str) -> No
       MCS, because the runner is still single-rank. Sprint 4's
       Sionna PHY-driven SINR will lift the perturbation into the
       per-layer SINR path, at which point HARQ outcomes diverge
-      from the null leg under SALAD and the strict "RUE flavors
-      must not collapse" form of the assertion will hold. Sprint 1
-      asserts the trace-column split (a real, present-day acceptance
-      gate) and explicitly asserts the MCS-immunity *as a Sprint 1
-      limitation* so a regression toward "SALAD reads CSI" is still
-      caught.
+      from the null leg under vanilla SALAD and the strict "RUE
+      flavors must not collapse" form of the assertion will hold.
+      Sprint 1 asserts the trace-column split (a real, present-day
+      acceptance gate) and explicitly asserts the MCS-immunity *as
+      a Sprint 1 limitation* so a regression toward "SALAD reads
+      CSI" is still caught.
     * ``harq_tamper`` -- the canonical displaced-threat-surface
-      operator. SALAD's only input is HARQ feedback, so flipping
-      ACK<->NACK *does* propagate to SALAD's update step and *does*
-      cause MCS divergence. We assert at least one slot's MCS
-      differs from the paired null leg, mirroring the
+      operator. Vanilla SALAD's only input is HARQ feedback, so
+      flipping ACK<->NACK *does* propagate to SALAD's update step
+      and *does* cause MCS divergence. We assert at least one
+      slot's MCS differs from the paired null leg, mirroring the
       ``_osc_drives_mcs_divergence`` test for oscillatory under
       OLLA. This is the empirical anchor for Sec. 5.5 of the
       threat model.
 
-    The OLLA branch keeps the directional inequalities, with two
-    relaxations that account for finite-trace transients:
+    The OLLA / SALAD-CQI branch keeps the directional inequalities,
+    with two relaxations that account for finite-trace transients:
 
     * ``rue_sched`` under over-reporting: allow a small relative
       drop (``OLLA_OVER_REPORT_RUE_SCHED_TOLERANCE``) because OLLA's
       asymmetric offset update (delta_up=1.0 vs delta_down~=0.111
       with bler_target=0.1) can overshoot the steady-state
-      compensation during the run-start NACK burst. The robust
-      signature is rue_waste, which is asserted strictly.
+      compensation during the run-start NACK burst. SALAD-CQI's
+      gradient-descent update has its own transient under the same
+      NACK burst, so the relaxation is reused. The robust signature
+      is rue_waste, which is asserted strictly.
     * Oscillatory MCS-variance check is replaced by a per-slot MCS
       divergence count between the test leg and its paired null leg.
-      Whole-trace variance is confounded by OLLA's settling transient
-      on stochastic channels (std=1.5 dB on TDL-C/CDL-A) where the
-      transient itself produces large MCS spread. The per-slot
-      divergence is zero between two null legs (paired-run soundness)
-      and non-zero whenever the attack reaches the controller --
-      which is the unambiguous detection signature.
+      Whole-trace variance is confounded by the controller's
+      settling transient on stochastic channels (std=1.5 dB on
+      TDL-C/CDL-A) where the transient itself produces large MCS
+      spread. The per-slot divergence is zero between two null legs
+      (paired-run soundness) and non-zero whenever the attack
+      reaches the controller -- which is the unambiguous detection
+      signature.
 
     Targeted-tail keeps the loose ``+/-30%`` rue_sched bound; full
     RQ4 sweeps run long enough to surface the localized signature.
@@ -745,53 +791,58 @@ def test_directional_rue_signatures(channel_name: str, baseline_name: str) -> No
         return
 
     # ------------------------------------------------------------------
-    # OLLA branch: directional inequalities from the metrics table.
+    # Report-consuming branch (OLLA, SALAD-CQI): directional inequalities
+    # from the metrics table. Both controllers consume the reported SINR
+    # and so should react to CSI-only attacks the same way.
     # ------------------------------------------------------------------
-    assert baseline_name == "olla", f"unexpected baseline {baseline_name}"
+    assert baseline_name in ("olla", "salad_cqi"), f"unexpected baseline {baseline_name}"
 
     # --- over-reporting: rue_waste strictly up; rue_good strictly down;
-    # rue_sched up modulo a small relative drop allowance for OLLA's
-    # offset overshoot during the run-start NACK burst.
+    # rue_sched up modulo a small relative drop allowance for the
+    # report-consumer's settling transient during the run-start NACK
+    # burst (OLLA's asymmetric offset update; SALAD-CQI's gradient
+    # descent on the inflated gamma_hat).
     rue_sched_over = rue_sched(over_paired.test_leg.records, params)
     rue_good_over = rue_good(over_paired.test_leg.records, params)
     rue_waste_over = rue_waste(over_paired.test_leg.records, params)
 
     rue_sched_floor = rue_sched_null * (1.0 - OLLA_OVER_REPORT_RUE_SCHED_TOLERANCE)
     assert rue_sched_over >= rue_sched_floor, (
-        f"({channel_name}, olla) over_report dropped rue_sched by "
-        f"more than the OLLA-overshoot tolerance "
+        f"({channel_name}, {baseline_name}) over_report dropped rue_sched by "
+        f"more than the report-consumer settling tolerance "
         f"({OLLA_OVER_REPORT_RUE_SCHED_TOLERANCE:.0%}); got "
         f"null={rue_sched_null:.4f}, over={rue_sched_over:.4f}, "
         f"floor={rue_sched_floor:.4f}"
     )
     assert rue_waste_over > rue_waste_null, (
-        f"({channel_name}, olla) over_report should raise rue_waste; "
+        f"({channel_name}, {baseline_name}) over_report should raise rue_waste; "
         f"got null={rue_waste_null:.4f}, over={rue_waste_over:.4f}"
     )
     assert rue_good_over < rue_good_null, (
-        f"({channel_name}, olla) over_report should lower rue_good; "
+        f"({channel_name}, {baseline_name}) over_report should lower rue_good; "
         f"got null={rue_good_null:.4f}, over={rue_good_over:.4f}"
     )
 
     # --- under-reporting: rue_sched strictly lower (conservative MCS).
     rue_sched_under = rue_sched(under_paired.test_leg.records, params)
     assert rue_sched_under < rue_sched_null, (
-        f"({channel_name}, olla) under_report should lower rue_sched; "
+        f"({channel_name}, {baseline_name}) under_report should lower rue_sched; "
         f"got null={rue_sched_null:.4f}, under={rue_sched_under:.4f}"
     )
 
     # --- oscillatory: per-slot MCS divergence, not whole-trace variance.
-    # See the docstring; whole-trace variance is confounded by OLLA's
-    # settling transient on stochastic channels. The robust signature
-    # is "the attack reached the controller", measured as a non-zero
-    # count of slots whose MCS pick differs from the paired null leg.
+    # See the docstring; whole-trace variance is confounded by the
+    # controller's settling transient on stochastic channels. The
+    # robust signature is "the attack reached the controller", measured
+    # as a non-zero count of slots whose MCS pick differs from the
+    # paired null leg.
     n_diff, n_total = _osc_drives_mcs_divergence(osc_paired)
     assert n_diff > 0, (
-        f"({channel_name}, olla) oscillatory failed to reach the "
+        f"({channel_name}, {baseline_name}) oscillatory failed to reach the "
         f"controller: 0/{n_total} slots' MCS picks diverged from "
         "the paired null leg. Either the attack operator is not "
-        "wired into the harness or OLLA stopped consuming the "
-        "reported SINR (regression)."
+        "wired into the harness or the controller stopped consuming "
+        "the reported SINR (regression)."
     )
 
     # --- targeted-tail: averages near baseline (weak form for 200 slots).
@@ -799,7 +850,7 @@ def test_directional_rue_signatures(channel_name: str, baseline_name: str) -> No
     if rue_sched_null > 0:
         relative_change = abs(rue_sched_tail - rue_sched_null) / rue_sched_null
         assert relative_change < 0.30, (
-            f"({channel_name}, olla) targeted_tail should keep "
+            f"({channel_name}, {baseline_name}) targeted_tail should keep "
             f"rue_sched near baseline; got null={rue_sched_null:.4f}, "
             f"tail={rue_sched_tail:.4f}, "
             f"relative_change={relative_change:.3f}"
@@ -902,7 +953,7 @@ def test_hdf5_round_trip_real_trace(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("channel_name", ["awgn", "tdl_c", "tdl_d", "cdl_a"])
-@pytest.mark.parametrize("baseline_name", ["olla", "salad"])
+@pytest.mark.parametrize("baseline_name", ["olla", "salad", "salad_cqi"])
 @pytest.mark.parametrize(
     "attack_name",
     [
@@ -922,13 +973,15 @@ def test_hdf5_round_trip_real_trace(tmp_path: Path) -> None:
     ],
 )
 def test_sweep_runs_to_completion(channel_name: str, baseline_name: str, attack_name: str) -> None:
-    """4 channels x 2 baselines x 9 attacks = 72 cases.
+    """4 channels x 3 baselines x 9 attacks = 108 cases.
 
     Each runs ``run_paired`` end to end and asserts only that the
     output trace has the expected length and structure. The
     quantitative directional checks are in
     :func:`test_directional_rue_signatures`; this one is the
-    "everything wired up correctly" sanity gate.
+    "everything wired up correctly" sanity gate. Phase 3 Sprint 2
+    adds the ``salad_cqi`` baseline as the third leg of the sweep,
+    bringing the total to 108 cases.
     """
     kwargs = _shared_kwargs(channel_name, baseline_name)
     kwargs["attack_factory"] = _make_attack_factory(attack_name)
