@@ -156,6 +156,26 @@ def _run_adapter_collect(
     additionally captured because two adapters could land on the
     same 5G NR MCS via different sigmoid rows in pathological
     configurations -- the row index is the more rigorous check.
+
+    HARQ-feedback timing convention
+    -------------------------------
+    The vendored SALAD's ``LinkAdaptation.__call__`` enforces
+    ``len(is_nack) <= len(self.mcs_unackned)`` (see
+    ``third_party/salad/algos/template.py:_check_input_consistency``):
+    HARQ feedback for a slot's transmission cannot arrive before
+    that slot has actually been transmitted. The very first
+    ``select_mcs`` call therefore must see ``harq_feedback = -1``
+    (Sionna's MISSING_HARQ sentinel, which the adapter converts
+    to an empty ``is_nack`` list); only from slot ``t = 1`` onward
+    does each call see the previous slot's outcome.
+
+    This mirrors the harness's offline runner (``_SlotState``
+    initialises ``last_harq_feedback = -1``) and the priming
+    pattern used by ``test_link_adaptation.py``'s vanilla SALAD
+    test. Treating ``harq_pattern[t]`` as the result of slot
+    ``t-1``'s transmission keeps the slot-by-slot bit-equivalence
+    check in test (a) honest: an "ACK at slot 0" would otherwise
+    be feedback for a packet that was never sent.
     """
     last_mcs: list[int] = []
     last_mcs_row: list[int] = []
@@ -164,7 +184,11 @@ def _run_adapter_collect(
     student_sinr: list[float] = []
 
     for t in range(n_slots):
-        h = harq_pattern[t % len(harq_pattern)]
+        # Slot 0 has no prior MCS in flight; pass MISSING_HARQ so
+        # SALAD's mcs_unackned queue can prime. From slot 1 onward
+        # each call sees the previous slot's outcome at index
+        # ``(t-1) % len(harq_pattern)``.
+        h = -1 if t == 0 else harq_pattern[(t - 1) % len(harq_pattern)]
         adapter.select_mcs(
             num_allocated_re=NUM_RE,
             sinr_eff_db_reported=sinr_eff_db_reported,
@@ -374,29 +398,48 @@ def test_cqi_with_constant_report_yields_gamma_rep_plus_gamma_tilde(
     )
 
     # Anti-regression: confirm the CQI adapter is NOT silently
-    # accumulating gamma_rep into student.sinr across slots. Compare
-    # the CQI-mode student trajectory against a vanilla SALAD's
-    # student trajectory with the SAME initial condition. The
-    # vanilla adapter consumes its CSI report differently (it just
-    # records it on _last_reported_sinr_db without using it), so
-    # under identical seed and HARQ pattern the gradient updates
-    # need NOT match exactly. What we DO assert is bounded drift:
-    # the CQI student must not drift by gamma_rep, which would be
-    # the failure mode of "I forgot to subtract the offset".
-    cqi_student = np.asarray(cqi_trace["student_sinr"])
-    sinr_init = 10.0
-    drift_from_init = cqi_student - sinr_init
-    # The gradient update step magnitude is bounded by SALAD's
-    # learning rate (1.0) times a sigmoid slope (<= 1.0) per call.
-    # Over 50 ACK-heavy slots, the natural drift is well below
-    # ``CONST_GAMMA_REP_DB / 2 = 2.5 dB``. If the drift exceeds
-    # ``CONST_GAMMA_REP_DB``, the offset is leaking through.
-    assert np.all(np.abs(drift_from_init) < CONST_GAMMA_REP_DB), (
-        "SALAD-CQI student.sinr appears to be drifting by close to "
-        "gamma_rep, which suggests the try/finally offset removal is "
-        "not running. abs(drift)[max] = "
-        f"{float(np.max(np.abs(drift_from_init))):.4f} dB; "
-        f"gamma_rep = {CONST_GAMMA_REP_DB} dB."
+    # accumulating gamma_rep into student.sinr across slots. The
+    # principled check is bit-equivalence of ``gamma_hat`` (the
+    # effective SINR estimate ILLA actually consumes) against a
+    # vanilla SALAD initialised at ``sinr_init_cqi + gamma_rep``.
+    # Both pipelines run SALAD's gradient on the same effective
+    # SINR with the same MCS picks; the only difference is whether
+    # the constant offset is folded into ``student.sinr`` (vanilla)
+    # or carried separately (CQI). If the try/finally offset
+    # removal regresses -- e.g., "I forgot to subtract the offset"
+    # -- the CQI persisted student state would *additionally* drift
+    # by gamma_rep per slot, breaking this equality immediately.
+    #
+    # A naive "abs(drift) < gamma_rep" bound is NOT sufficient
+    # here: with harq_pattern = [ACK]*8 + [NACK]*2 the gradient
+    # asymmetry (NACK steps are O(1.9 dB) at saturated MCS, ACK
+    # steps are O(0.1 dB)) produces a legitimate ~13 dB downward
+    # drift over 50 slots even when the offset removal is correct.
+    # The bit-equivalence below catches the offset-leak regression
+    # without depending on this gradient magnitude bound.
+    vanilla_for_drift_check = SALADLinkAdapter(
+        sigmoid_params=salad_pdsch_table1_cbs2000,
+        bler_target=0.1,
+        sinr_init_db=10.0 + CONST_GAMMA_REP_DB,
+        seed=SEED,
+    )
+    vanilla_drift_trace = _run_adapter_collect(
+        vanilla_for_drift_check,
+        n_slots=N_SLOTS,
+        sinr_eff_db_reported=None,
+        harq_pattern=harq_pattern,
+    )
+    np.testing.assert_array_equal(
+        np.asarray(cqi_trace["sinr_estimate_db"]),
+        np.asarray(vanilla_drift_trace["sinr_estimate_db"]),
+        err_msg=(
+            "SALAD-CQI's gamma_hat trajectory must equal a vanilla "
+            "SALAD's student trajectory when vanilla starts at "
+            "sinr_init_cqi + gamma_rep. A divergence here is the "
+            "structural signature of the try/finally offset removal "
+            "not running -- the offset would be leaking into the "
+            "persisted student state and compounding across slots."
+        ),
     )
 
     # Cross-check (a) compatibility: under the constant-offset run
@@ -463,12 +506,16 @@ def test_cqi_exposes_required_trace_recorder_properties(
     # Drive a couple of slots so the properties have non-default
     # values; the schema's "did this controller maintain state?"
     # check passes 0.0 sentinels through harmlessly, but we want to
-    # see that the values are actually populated.
-    for _ in range(5):
+    # see that the values are actually populated. The first call
+    # must use ``harq_feedback = -1`` (MISSING_HARQ) because no MCS
+    # has been transmitted yet -- SALAD's
+    # ``_check_input_consistency`` rejects HARQ feedback for slots
+    # whose MCS has not yet been queued in ``mcs_unackned``.
+    for i in range(5):
         cqi.select_mcs(
             num_allocated_re=NUM_RE,
             sinr_eff_db_reported=CONST_GAMMA_REP_DB,
-            harq_feedback=1,  # ACK
+            harq_feedback=-1 if i == 0 else 1,  # prime, then ACKs
         )
 
     # ``last_mcs`` must be present and an int.
@@ -575,23 +622,38 @@ def test_cqi_unscheduled_slot_does_not_advance_state(
     )
 
     # Drive one scheduled slot so the state has somewhere to drift
-    # from if the unscheduled path is buggy.
+    # from if the unscheduled path is buggy. The very first call
+    # must use ``harq_feedback = -1`` (MISSING_HARQ) -- SALAD's
+    # ``_check_input_consistency`` rejects ACK/NACK feedback before
+    # any MCS has been queued. We then run a second scheduled slot
+    # with an ACK to actually move the state off its construction
+    # default.
     cqi.select_mcs(
         num_allocated_re=NUM_RE,
         sinr_eff_db_reported=CONST_GAMMA_REP_DB,
-        harq_feedback=1,
+        harq_feedback=-1,  # priming call
+    )
+    cqi.select_mcs(
+        num_allocated_re=NUM_RE,
+        sinr_eff_db_reported=CONST_GAMMA_REP_DB,
+        harq_feedback=1,  # ACK for slot 0's transmission
     )
     student_after_scheduled = float(cqi._student.sinr)
     offset_after_scheduled = float(cqi.last_offset_applied_db)
     last_mcs_after_scheduled = int(cqi.last_mcs)
 
     # Now call with num_allocated_re=0 several times. The state
-    # captured above must not change.
+    # captured above must not change. We pass ``harq_feedback = -1``
+    # on the unscheduled calls because there is no in-flight MCS
+    # whose outcome the unscheduled slot could be reporting -- a
+    # spurious ACK here would silently exercise SALAD's update path
+    # if the quiescence guard regressed, masking the very bug this
+    # test is meant to catch.
     for _ in range(5):
         cqi.select_mcs(
             num_allocated_re=0,
             sinr_eff_db_reported=CONST_GAMMA_REP_DB,
-            harq_feedback=1,
+            harq_feedback=-1,
         )
 
     assert (

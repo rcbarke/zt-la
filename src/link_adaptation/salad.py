@@ -480,11 +480,25 @@ class SALADCQILinkAdapter(SALADLinkAdapter):
 
     Parameters
     ----------
-    sigmoid_params, bler_target, sinr_init_db, learning_rate_init,
+    sigmoid_params, bler_target, learning_rate_init,
     rho_calibration, prob_probe, k_e, score_window,
     bler_target_probe, seed
         Forwarded verbatim to :class:`SALADLinkAdapter`. See that
         class's docstring for parameter semantics.
+    sinr_init_db
+        Initial value of the *student* state, which in CQI mode is
+        the bias correction ``gamma_tilde`` (NOT the absolute SINR
+        estimate). The default is ``0.0`` because a correction
+        starts at "no a-priori bias" -- the student then learns
+        whatever offset is needed to align ILLA's MCS choice with
+        the observed HARQ outcomes. This is intentionally different
+        from :class:`SALADLinkAdapter`'s ``10.0`` default, which is
+        a sensible cold-start value for a *full* SINR estimate.
+        Using ``10.0`` here would inflate ``gamma_hat = gamma_rep +
+        gamma_tilde`` by 10 dB on the first slot and saturate ILLA
+        at the reserved MCS 28 -- whose ``code_rate`` is zero -- so
+        the run-start NACK burst would not register as ``rue_waste``
+        (see Phase 3 Sprint 2's directional-RUE smoke test).
 
     Notes
     -----
@@ -505,7 +519,7 @@ class SALADCQILinkAdapter(SALADLinkAdapter):
         sigmoid_params: SaladSigmoidParams,
         *,
         bler_target: float = 0.1,
-        sinr_init_db: float = 10.0,
+        sinr_init_db: float = 0.0,
         learning_rate_init: float = 1.0,
         rho_calibration: float = 0.25,
         prob_probe: float = 0.15,
