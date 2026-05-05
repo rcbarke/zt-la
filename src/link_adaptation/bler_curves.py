@@ -54,15 +54,12 @@ if TYPE_CHECKING:  # pragma: no cover - type-check-only imports
     from sionna.sys import PHYAbstraction
 
 __all__ = [
-    # SALAD sigmoid model
     "SALAD_BLER_TABLE_PATH",
     "SaladSigmoidParams",
-    "load_salad_bler_table",
     "get_salad_sigmoid_params",
-    "salad_bler_db",
-    # Sionna ground-truth simulator
+    "load_salad_bler_table",
     "make_phy_abstraction",
-    # Diagnostics
+    "salad_bler_db",
     "salad_known_reference_point",
 ]
 

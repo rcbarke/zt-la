@@ -1,0 +1,586 @@
+"""Self-Adaptive Link ADaptation (SALAD) adapter (Phase 2 Sprint 2).
+
+This module exposes :class:`SALADLinkAdapter`, a thin adapter over the
+vendored :class:`SALAD` algorithm at ``third_party/salad/algos/
+salad.py``. Like the ILLA and OLLA adapters, it conforms to the
+:class:`link_adaptation.LinkAdapter` protocol so the harness can swap
+between baselines without code changes.
+
+What this adapter is **not**
+----------------------------
+It is **not** a re-implementation of SALAD. SALAD's published
+behavior depends on subtle interactions between its student SINR
+estimator, the bias-score test, the integral BLER target controller,
+and the optional teacher-driven knowledge distillation. Re-implementing
+those would silently de-sync from the upstream repo on every NVlabs
+release. We import the vendored copy verbatim through the controlled
+:func:`ctl._third_party.import_salad` helper and bridge the I/O.
+
+Three impedance mismatches the adapter resolves
+-----------------------------------------------
+1. **Tensor framework.** Closing the Loop's harness produces
+   ``torch.Tensor`` objects; SALAD operates on Python scalars and
+   ``numpy.ndarray``. We accept tensors at the public API and pass
+   floats / ints to SALAD; SALAD's outputs are wrapped back into
+   tensors before returning so the caller sees a uniform contract.
+2. **HARQ-feedback convention.** Sionna SYS uses
+   ``harq_feedback in {-1, 0, 1}`` for missing/NACK/ACK; SALAD uses
+   ``is_nack in {0, 1}`` -- a strict inversion of the ACK/NACK half
+   plus no missing sentinel. We invert and drop missing slots before
+   forwarding to SALAD's per-call list.
+3. **MCS indexing.** SALAD's :class:`ILLA` returns the row index of
+   the chosen MCS within its sigmoid-fit table, which typically
+   starts at MCS=2 or MCS=3 (see ``SaladSigmoidParams.mcs_index``).
+   The harness reasons in 5G NR MCS indices, so we remap before
+   returning. The adapter exposes both flavors via :attr:`last_mcs`
+   (5G NR) and :attr:`last_mcs_row` (SALAD-internal).
+
+This adapter is **single-UE only** in Sprint 2. SALAD's per-call
+state machine (``mcs_unackned`` list, ACK/NACK history window,
+integral error) is shared across all callers of a single
+:class:`SALAD` instance, so widening to multi-UE means owning N
+estimator instances. That widening is a Sprint 5+ concern and is
+deliberately deferred.
+
+References
+----------
+* SALAD source: ``third_party/salad/algos/salad.py``,
+  ``third_party/salad/algos/template.py``, and
+  ``third_party/salad/utils/estimators.py``.
+* SALAD paper: Wiesmayr, Maggi, Cammerer, Hoydis, Ait Aoudia,
+  Keller -- "SALAD: Self-Adaptive Link Adaptation," arXiv 2510.05784.
+* Closing the Loop paper Sec. II for the SALAD framing as the
+  ACK/NACK-driven baseline that ZT-LA must protect under
+  adversarial feedback.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # pragma: no cover - type-check-only imports
+    import torch
+
+    from link_adaptation.bler_curves import SaladSigmoidParams
+
+__all__ = ["SALADLinkAdapter", "SALADOLLAAdapter"]
+
+
+# ---------------------------------------------------------------------------
+# SALAD adapter
+# ---------------------------------------------------------------------------
+
+
+class SALADLinkAdapter:
+    """Single-UE adapter around the vendored ``SALAD`` algorithm.
+
+    Parameters
+    ----------
+    sigmoid_params
+        :class:`link_adaptation.bler_curves.SaladSigmoidParams` for
+        the chosen ``(category, table_index, cbs)`` triple. SALAD
+        uses these as its **internal** model of BLER -- not the
+        ground truth -- so the harness should keep this fixed across
+        a sweep even when the channel changes.
+    bler_target
+        Long-term BLER target ``tau``. Default ``0.1`` matches both
+        Sionna SYS and the SALAD paper's nominal evaluation.
+    sinr_init_db
+        Initial student SINR estimate in dB. SALAD's
+        :class:`StudentSINREstimator` defaults to ``10`` dB which is
+        a reasonable cold-start value for sub-6 GHz. The adapter
+        forwards this verbatim.
+    learning_rate_init
+        Student learning rate at construction. SALAD's default is
+        ``1.0`` and the adapter inherits it. Knowledge distillation
+        (teacher-driven learning-rate optimization) is **disabled**
+        in Sprint 2; Sprint 5+ may enable it once the teacher's
+        offline-training cost is profiled.
+    rho_calibration, prob_probe, k_e, score_window, bler_target_probe
+        SALAD hyperparameters forwarded verbatim (see SALAD's
+        :class:`algos.salad.SALAD` docstring). Sprint 2 keeps the
+        upstream defaults so the adapter is bit-comparable to the
+        SALAD repo's "Meet SALAD" notebook.
+    seed
+        Optional integer seed pinned to ``numpy.random`` *before*
+        the SALAD instance is constructed. SALAD calls
+        ``np.random.rand()`` inside :meth:`_mcs_selection` to decide
+        whether to probe; pinning this is essential for the paired
+        experiment harness in Sprint 5 (otherwise two paired runs
+        would diverge on the very first probing decision even with
+        identical channel/attack inputs).
+
+    Notes
+    -----
+    The adapter holds two pieces of state: the SALAD instance and
+    the running ``last_mcs_row`` value. ``select_mcs`` mutates both;
+    callers that need a fresh instance for a paired run should
+    construct a new adapter rather than try to reset SALAD's
+    estimators in place (SALAD does not expose a clean reset API).
+    """
+
+    def __init__(
+        self,
+        sigmoid_params: SaladSigmoidParams,
+        *,
+        bler_target: float = 0.1,
+        sinr_init_db: float = 10.0,
+        learning_rate_init: float = 1.0,
+        rho_calibration: float = 0.25,
+        prob_probe: float = 0.15,
+        k_e: float = 0.02,
+        score_window: int = 15,
+        bler_target_probe: float = 0.95,
+        seed: int | None = None,
+    ) -> None:
+        # Deferred imports keep module load cheap and let the helper
+        # surface a clear error if third_party/salad/ is not vendored.
+        import numpy as np
+
+        from ctl._third_party import import_salad
+
+        salad_algos, salad_utils = import_salad()
+
+        # SALAD's _mcs_selection calls np.random.rand() against the
+        # legacy global numpy RNG. Pinning that global is the only way
+        # to make SALAD reproducible without modifying SALAD itself,
+        # so we deliberately use the legacy ``np.random.seed`` API.
+        if seed is not None:
+            np.random.seed(int(seed))  # noqa: NPY002 -- see comment above
+
+        # SALAD's StudentSINREstimator is the natural pairing for
+        # SALAD's MCS-selection logic (the bias-score test depends
+        # on the BLER history that the student estimator records).
+        self._student = salad_utils.StudentSINREstimator(
+            bler_sigmoid_params=sigmoid_params,
+            sinr_init=float(sinr_init_db),
+            learning_rate_init=float(learning_rate_init),
+        )
+        self._salad = salad_algos.SALAD(
+            bler_target=float(bler_target),
+            bler_sigmoid_params=sigmoid_params,
+            sinr_estimator=self._student,
+            rho_calibration=float(rho_calibration),
+            prob_probe=float(prob_probe),
+            k_e=float(k_e),
+            score_window=int(score_window),
+            bler_target_probe=float(bler_target_probe),
+        )
+
+        self._sigmoid_params = sigmoid_params
+        self._bler_target = float(bler_target)
+        self._fill_mcs_value: int = int(sigmoid_params.mcs_index[0])
+        self._last_mcs_row: int = 0
+        self._last_mcs_5g_nr: int = self._fill_mcs_value
+        # Cumulative ``is_nack`` count -- exposed for tests that
+        # want to assert HARQ inversion is happening.
+        self._n_acks_seen: int = 0
+        self._n_nacks_seen: int = 0
+        # Slots we've actually called select_mcs on (whether
+        # scheduled or not). Distinct from len(is_nack_hist) on
+        # SALAD's side, which only counts scheduled+ack'd slots.
+        self._n_calls: int = 0
+
+    # ------------------------------------------------------------------
+    # Read-only state surface
+    # ------------------------------------------------------------------
+
+    @property
+    def bler_target(self) -> float:
+        """Long-term BLER target ``tau``."""
+        return self._bler_target
+
+    @property
+    def last_mcs(self) -> int:
+        """Most recently selected MCS, in 5G NR indexing.
+
+        Equals ``sigmoid_params.mcs_index[last_mcs_row]`` -- i.e.,
+        re-mapped from SALAD's row-relative output to the 3GPP TS
+        38.214 MCS index that the Sprint 5 trace recorder logs.
+        """
+        return self._last_mcs_5g_nr
+
+    @property
+    def last_mcs_row(self) -> int:
+        """Most recently selected MCS, as a row index into the SALAD
+        sigmoid table. Useful for tests that assert behavior against
+        SALAD's internal arithmetic without going through the remap.
+        """
+        return self._last_mcs_row
+
+    @property
+    def sinr_estimate_db(self) -> float:
+        """Current student SINR estimate (dB).
+
+        Tracks paper notation ``hat{gamma}_t`` -- the learned SINR
+        derived from ACK/NACK consistency, distinct from the reported
+        ``hat{x}_t`` that the harness's verifier scores against gNB
+        evidence. Surfacing this lets the trace recorder pin SALAD's
+        view of the channel slot-by-slot for offline analysis.
+        """
+        return float(self._student.sinr)
+
+    @property
+    def integral_error(self) -> float:
+        """SALAD's integral BLER-target error ``E_t``.
+
+        Used by SALAD's feedback loop to keep long-term BLER near
+        ``bler_target`` even when probing fires.
+        """
+        return float(self._salad.integral_error)
+
+    @property
+    def is_probe_history(self) -> list[int]:
+        """List of 0/1 flags: whether SALAD probed on each prior call.
+
+        Element i is ``1`` iff SALAD chose ``bler_target_probe`` for
+        slot i (probing fired). Used by the Sprint 2 acceptance test
+        to assert that probing triggers under a deliberately probe-
+        favorable feedback sequence.
+        """
+        return list(self._salad.is_probe_hist)
+
+    @property
+    def bias_score_ratio_history(self) -> list[float]:
+        """List of bias-score ratios per call, for offline analysis."""
+        return list(self._salad.bias_score_ratio_hist)
+
+    @property
+    def n_acks_seen(self) -> int:
+        """Cumulative ACKs forwarded to SALAD."""
+        return self._n_acks_seen
+
+    @property
+    def n_nacks_seen(self) -> int:
+        """Cumulative NACKs forwarded to SALAD."""
+        return self._n_nacks_seen
+
+    # ------------------------------------------------------------------
+    # LinkAdapter protocol
+    # ------------------------------------------------------------------
+
+    def select_mcs(
+        self,
+        *,
+        num_allocated_re: int | torch.Tensor,
+        sinr_eff_db_reported: float | torch.Tensor | None,
+        harq_feedback: int | torch.Tensor,
+        mcs_table_index: int = 1,
+        mcs_category: int = 0,
+    ) -> torch.Tensor:
+        """Select an MCS via SALAD given the latest report and HARQ.
+
+        ``mcs_table_index`` and ``mcs_category`` are accepted for
+        protocol uniformity but ignored. SALAD's behavior is
+        determined by the ``sigmoid_params`` chosen at construction
+        time; switching tables mid-stream would invalidate the
+        student estimator's accumulated history. We ``del`` them so
+        static analyzers see them being consumed.
+
+        The reported SINR is **only** used as an optional bias
+        forwarded to SALAD's bias-score logic via the inherited
+        :meth:`StudentSINREstimator.__call__` interface, which itself
+        does not consume CSI reports (SALAD's design is HARQ-only).
+        We therefore record the reported value on the adapter for the
+        trace recorder's benefit but do not feed it into SALAD's
+        gradient-descent update -- that would defeat the very point
+        of SALAD's "ACK/NACK only" design and silently make the
+        adapter behave like OLLA.
+
+        Notes
+        -----
+        We track the last-known reported SINR so the trace recorder
+        can log ``hat{x}_t`` even on slots where the user is not
+        scheduled. The reported value never influences SALAD's MCS
+        choice on its own; it is purely observational at this layer.
+        """
+        del mcs_table_index, mcs_category
+
+        self._last_reported_sinr_db = self._scalarize_sinr_db(sinr_eff_db_reported)
+        self._n_calls += 1
+
+        scheduled = self._scalarize_num_allocated_re(num_allocated_re) > 0
+        if not scheduled:
+            # Not scheduled: SALAD's per-slot per-UE state must not
+            # advance, otherwise its mcs_unackned list would grow
+            # without an upstream HARQ ever resolving the entry.
+            # Return the fill MCS but keep state quiescent.
+            return self._wrap_mcs(self._fill_mcs_value)
+
+        is_nack_list = self._harq_to_is_nack_list(harq_feedback)
+
+        # SALAD's __call__ runs ILLA against the student SINR and
+        # appends its own choice to mcs_unackned. We forward all
+        # received HARQ in this slot.
+        mcs_row = int(self._salad(is_nack=is_nack_list))
+        self._last_mcs_row = mcs_row
+
+        # SALAD returns row-relative MCS; remap to 5G NR indexing
+        # for the harness's trace recorder.
+        mcs_5g_nr = int(self._sigmoid_params.mcs_index[mcs_row])
+        self._last_mcs_5g_nr = mcs_5g_nr
+
+        return self._wrap_mcs(mcs_5g_nr)
+
+    # ------------------------------------------------------------------
+    # Coercion helpers (numpy/python <-> torch)
+    # ------------------------------------------------------------------
+
+    def _harq_to_is_nack_list(self, harq_feedback: int | torch.Tensor) -> list[int]:
+        """Convert Sionna ``{-1, 0, 1}`` to SALAD's ``[is_nack, ...]``.
+
+        Inversion table:
+
+        * ``MISSING_HARQ == -1``  -> dropped (no entry appended)
+        * ``NACK == 0``           -> ``is_nack = 1``
+        * ``ACK  == 1``           -> ``is_nack = 0``
+
+        We support tensor inputs by flattening; OLLA-style batch
+        shapes are not used here since this adapter is single-UE.
+        """
+        import torch
+
+        if isinstance(harq_feedback, torch.Tensor):
+            harq_iter = [int(v) for v in harq_feedback.flatten().tolist()]
+        else:
+            harq_iter = [int(harq_feedback)]
+
+        is_nack: list[int] = []
+        for h in harq_iter:
+            if h == -1:
+                continue
+            if h == 0:
+                is_nack.append(1)
+                self._n_nacks_seen += 1
+            elif h == 1:
+                is_nack.append(0)
+                self._n_acks_seen += 1
+            else:
+                raise ValueError(
+                    f"harq_feedback entry {h} is not -1, 0, or 1. "
+                    "SALADLinkAdapter expects Sionna's HARQ convention."
+                )
+        return is_nack
+
+    @staticmethod
+    def _scalarize_num_allocated_re(num_allocated_re: int | torch.Tensor) -> int:
+        import torch
+
+        if isinstance(num_allocated_re, torch.Tensor):
+            if num_allocated_re.numel() != 1:
+                raise ValueError(
+                    "SALADLinkAdapter is single-UE in Sprint 2; "
+                    f"got num_allocated_re of shape {tuple(num_allocated_re.shape)}."
+                )
+            return int(num_allocated_re.item())
+        return int(num_allocated_re)
+
+    @staticmethod
+    def _scalarize_sinr_db(
+        sinr_eff_db_reported: float | torch.Tensor | None,
+    ) -> float | None:
+        if sinr_eff_db_reported is None:
+            return None
+
+        import torch
+
+        if isinstance(sinr_eff_db_reported, torch.Tensor):
+            if sinr_eff_db_reported.numel() != 1:
+                raise ValueError(
+                    "SALADLinkAdapter is single-UE in Sprint 2; "
+                    f"got sinr_eff_db_reported of shape "
+                    f"{tuple(sinr_eff_db_reported.shape)}."
+                )
+            return float(sinr_eff_db_reported.item())
+        return float(sinr_eff_db_reported)
+
+    @staticmethod
+    def _wrap_mcs(mcs_5g_nr: int) -> torch.Tensor:
+        """Return a 0-dim ``int32`` tensor matching ILLA/OLLA shape."""
+        import torch
+
+        return torch.tensor(int(mcs_5g_nr), dtype=torch.int32)
+
+
+# ---------------------------------------------------------------------------
+# OLLA-via-SALAD adapter (alternative baseline)
+# ---------------------------------------------------------------------------
+
+
+class SALADOLLAAdapter:
+    """OLLA driven by the vendored SALAD ``OLLA`` + ``OLLASINREstimator``.
+
+    Why a second OLLA?
+    ------------------
+    Sprint 2 already wraps Sionna SYS's OLLA as the primary baseline
+    via :class:`OLLALinkAdapter`. We additionally expose an OLLA
+    instance built from the SALAD repo's :class:`algos.olla.OLLA`
+    + :class:`utils.estimators.OLLASINREstimator` because:
+
+    1. The SALAD paper benchmarks against this OLLA implementation
+       specifically. Having both available keeps our results
+       directly comparable to SALAD's published baselines.
+    2. It gives the Sprint 2 acceptance test a second, independent
+       check of the ``Delta_up / Delta_down = (1 - tau) / tau``
+       invariant. If both Sionna's and SALAD's OLLA agree on this
+       ratio, the test is cross-validated rather than tautological.
+
+    For dataset generation (Phase 3 onwards) the harness uses
+    :class:`OLLALinkAdapter`; ``SALADOLLAAdapter`` exists as a
+    second-opinion baseline for sanity comparisons.
+
+    Parameters
+    ----------
+    sigmoid_params
+        :class:`SaladSigmoidParams` (same configuration as the
+        SALAD adapter; the OLLA sigmoid model is identical to
+        SALAD's).
+    bler_target
+        BLER target ``tau``.
+    delta_nack
+        SINR-offset increment in dB applied on each NACK. SALAD's
+        ``OLLASINREstimator`` derives ``delta_ack`` automatically as
+        ``delta_nack * tau / (1 - tau)``. Default ``1.0`` matches
+        Sionna's ``delta_up`` so the two OLLAs are step-for-step
+        comparable.
+    sinr_offset_init
+        Initial offset in dB. Default ``0`` matches both Sionna SYS
+        and the SALAD repo.
+    """
+
+    def __init__(
+        self,
+        sigmoid_params: SaladSigmoidParams,
+        *,
+        bler_target: float = 0.1,
+        delta_nack: float = 1.0,
+        sinr_offset_init: float = 0.0,
+    ) -> None:
+        from ctl._third_party import import_salad
+
+        salad_algos, salad_utils = import_salad()
+
+        self._estimator = salad_utils.OLLASINREstimator(
+            bler_target=float(bler_target),
+            delta_nack=float(delta_nack),
+            sinr_offset_init=float(sinr_offset_init),
+        )
+        self._olla = salad_algos.OLLA(
+            bler_target=float(bler_target),
+            bler_sigmoid_params=sigmoid_params,
+            sinr_estimator=self._estimator,
+        )
+
+        self._sigmoid_params = sigmoid_params
+        self._bler_target = float(bler_target)
+        self._fill_mcs_value: int = int(sigmoid_params.mcs_index[0])
+        self._last_mcs_row: int = 0
+        self._last_mcs_5g_nr: int = self._fill_mcs_value
+
+    # ------------------------------------------------------------------
+    # Read-only state surface
+    # ------------------------------------------------------------------
+
+    @property
+    def bler_target(self) -> float:
+        """Long-term BLER target ``tau``."""
+        return self._bler_target
+
+    @property
+    def delta_nack(self) -> float:
+        """Increment applied to the offset on NACK (dB)."""
+        return float(self._estimator.delta_nack)
+
+    @property
+    def delta_ack(self) -> float:
+        """Decrement applied to the offset on ACK (dB).
+
+        Computed by SALAD as ``delta_nack * tau / (1 - tau)`` -- the
+        Sampath-Wei-Sehgal 1997 invariant. Read-only.
+        """
+        return float(self._estimator.delta_ack)
+
+    @property
+    def offset_db(self) -> float:
+        """Current SINR offset ``Delta_t`` (dB), single-UE."""
+        return float(self._estimator.sinr_offset)
+
+    @property
+    def last_mcs(self) -> int:
+        """Most recently selected MCS, in 5G NR indexing."""
+        return self._last_mcs_5g_nr
+
+    # ------------------------------------------------------------------
+    # LinkAdapter protocol
+    # ------------------------------------------------------------------
+
+    def select_mcs(
+        self,
+        *,
+        num_allocated_re: int | torch.Tensor,
+        sinr_eff_db_reported: float | torch.Tensor | None,
+        harq_feedback: int | torch.Tensor,
+        mcs_table_index: int = 1,
+        mcs_category: int = 0,
+    ) -> torch.Tensor:
+        """OLLA's MCS choice given the latest report and HARQ.
+
+        ``mcs_table_index`` and ``mcs_category`` are accepted for
+        protocol uniformity. SALAD's vendored OLLA pins them at
+        construction via ``sigmoid_params``; we ``del`` here so
+        static analyzers see them as consumed.
+        """
+        del mcs_table_index, mcs_category
+
+        scheduled = SALADLinkAdapter._scalarize_num_allocated_re(num_allocated_re) > 0
+        sinr_db = SALADLinkAdapter._scalarize_sinr_db(sinr_eff_db_reported)
+        is_nack_list = self._harq_to_is_nack_list(harq_feedback)
+
+        # Update the SINR estimator with this slot's CQI report and
+        # any received HARQ. Unlike SALAD, OLLA explicitly consumes
+        # the reported SINR (this is the paper's ``hat{x}_t`` plus
+        # the offset ``Delta_t``).
+        self._estimator(is_nack=is_nack_list, sinr_report=sinr_db)
+
+        if not scheduled:
+            return SALADLinkAdapter._wrap_mcs(self._fill_mcs_value)
+
+        # SALAD's OLLA appends to mcs_unackned per scheduled call.
+        mcs_row = int(self._olla(is_nack=is_nack_list))
+        self._last_mcs_row = mcs_row
+        mcs_5g_nr = int(self._sigmoid_params.mcs_index[mcs_row])
+        self._last_mcs_5g_nr = mcs_5g_nr
+        return SALADLinkAdapter._wrap_mcs(mcs_5g_nr)
+
+    # ------------------------------------------------------------------
+    # Internal HARQ inversion
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _harq_to_is_nack_list(harq_feedback: int | torch.Tensor) -> list[int]:
+        """Convert Sionna ``{-1, 0, 1}`` to SALAD's ``is_nack`` list.
+
+        Mirrors :meth:`SALADLinkAdapter._harq_to_is_nack_list` minus
+        the cumulative-counter side effect, which is SALAD-only state.
+        """
+        import torch
+
+        if isinstance(harq_feedback, torch.Tensor):
+            harq_iter = [int(v) for v in harq_feedback.flatten().tolist()]
+        else:
+            harq_iter = [int(harq_feedback)]
+
+        is_nack: list[int] = []
+        for h in harq_iter:
+            if h == -1:
+                continue
+            if h == 0:
+                is_nack.append(1)
+            elif h == 1:
+                is_nack.append(0)
+            else:
+                raise ValueError(
+                    f"harq_feedback entry {h} is not -1, 0, or 1. "
+                    "SALADOLLAAdapter expects Sionna's HARQ convention."
+                )
+        return is_nack
