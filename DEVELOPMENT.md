@@ -3,7 +3,7 @@ We will separate this project into the following modular phases, which are mappe
 
 1. Environment Setup (Completed)
 2. Sionna + Sionna RT Adversarial CSI pipeline development (ILLA, OLLA, SALAD, and all offline channel models) (Completed)
-3. Wheatley-CSI Dataset Generation (in progress, involves harness + dataset expansion)
+3. Wheatley-CSI Dataset Generation (in progress, involves harness + dataset expansion: resume at P3S4)
 4. Attack Success Rate Analysis
 5. Zero-Trust CSI Verifier AD Training
 6. Zero-Trust CSI Verifier AD Evaluation (Offline)
