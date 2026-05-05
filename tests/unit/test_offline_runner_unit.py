@@ -111,9 +111,10 @@ class _MockController:
         harq_feedback: int,
         mcs_table_index: int = 1,
         mcs_category: int = 0,
+        rank: int = 1,
     ) -> Any:
         # Mirror the real adapters' behavior: not scheduled -> fill MCS
-        del mcs_table_index, mcs_category, harq_feedback
+        del mcs_table_index, mcs_category, harq_feedback, rank
         if num_allocated_re == 0 or sinr_eff_db_reported is None:
             return self._params.mcs_min
         # Highest MCS whose center is <= reported SINR.

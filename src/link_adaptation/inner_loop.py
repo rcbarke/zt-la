@@ -138,6 +138,7 @@ class ILLALinkAdapter:
         harq_feedback: int | torch.Tensor = -1,
         mcs_table_index: int = 1,
         mcs_category: int = 0,
+        rank: int = 1,
     ) -> torch.Tensor:
         """Select an MCS index from a single reported SINR.
 
@@ -147,6 +148,9 @@ class ILLALinkAdapter:
         ILLA has no closed-loop offset. Read ``harq_feedback`` once
         below so static analyzers can see it being consumed -- this
         is intentional even though the value is not acted upon.
+        ``rank`` is accepted for Sprint 3 protocol uniformity; ILLA
+        is open-loop with respect to spatial multiplexing as well
+        and the runner records the value into the trace directly.
 
         Raises
         ------
@@ -156,10 +160,11 @@ class ILLALinkAdapter:
             silently falling back to a fill MCS would conceal a
             harness wiring bug.
         """
-        # Touch ``harq_feedback`` so it is not flagged as unused.
-        # ILLA is intentionally open-loop with respect to HARQ, but
-        # the parameter is part of the LinkAdapter Protocol.
-        del harq_feedback
+        # Touch ``harq_feedback`` and ``rank`` so they are not flagged
+        # as unused. ILLA is intentionally open-loop with respect to
+        # both HARQ and rank, but the parameters are part of the
+        # LinkAdapter Protocol.
+        del harq_feedback, rank
 
         if sinr_eff_db_reported is None:
             raise ValueError(

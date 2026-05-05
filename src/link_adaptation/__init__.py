@@ -108,6 +108,18 @@ class LinkAdapter(Protocol):
         ``0`` for PDSCH (downlink), ``1`` for PUSCH (uplink). Closing
         the Loop's threat model is downlink-side, so PDSCH is the
         default.
+    rank : ``int``
+        Transmission rank (number of MIMO layers) for the upcoming
+        slot. Default ``1`` keeps the Phase 2 single-layer SISO
+        contract bit-identical to its pre-Sprint-3 behavior. The
+        Sprint 3 multi-rank / multi-UE runner forwards
+        ``UEContext.rank`` so adapters that consume rank (e.g. for
+        rank-aware MCS caps) can use it; adapters that ignore rank
+        accept the kwarg for protocol uniformity. Sionna SYS's
+        ``OuterLoopLinkAdaptation`` already exposes a ``num_ut > 1``
+        target shape; the OLLA wrapper accepts ``rank`` so callers
+        can plumb the value end-to-end without introspecting the
+        adapter.
 
     Returns
     -------
@@ -125,4 +137,5 @@ class LinkAdapter(Protocol):
         harq_feedback: int | torch.Tensor,
         mcs_table_index: int = 1,
         mcs_category: int = 0,
+        rank: int = 1,
     ) -> torch.Tensor: ...

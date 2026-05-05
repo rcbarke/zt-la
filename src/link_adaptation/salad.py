@@ -267,6 +267,7 @@ class SALADLinkAdapter:
         harq_feedback: int | torch.Tensor,
         mcs_table_index: int = 1,
         mcs_category: int = 0,
+        rank: int = 1,
     ) -> torch.Tensor:
         """Select an MCS via SALAD given the latest report and HARQ.
 
@@ -276,6 +277,14 @@ class SALADLinkAdapter:
         time; switching tables mid-stream would invalidate the
         student estimator's accumulated history. We ``del`` them so
         static analyzers see them being consumed.
+
+        ``rank`` is also accepted for protocol uniformity (Sprint 3).
+        Vanilla SALAD's MCS selection is driven entirely by the
+        ACK/NACK-fed student-SINR estimator and the precomputed
+        sigmoid table; it does not consume rank as a feature, so we
+        ``del`` it as well. The Sprint 3 multi-rank runner records
+        the per-UE rank in the trace; SALAD's structural CSI-immunity
+        property carries through unchanged.
 
         The reported SINR is **only** used as an optional bias
         forwarded to SALAD's bias-score logic via the inherited
@@ -294,7 +303,7 @@ class SALADLinkAdapter:
         scheduled. The reported value never influences SALAD's MCS
         choice on its own; it is purely observational at this layer.
         """
-        del mcs_table_index, mcs_category
+        del mcs_table_index, mcs_category, rank
 
         self._last_reported_sinr_db = self._scalarize_sinr_db(sinr_eff_db_reported)
         self._n_calls += 1
@@ -593,6 +602,7 @@ class SALADCQILinkAdapter(SALADLinkAdapter):
         harq_feedback: int | torch.Tensor,
         mcs_table_index: int = 1,
         mcs_category: int = 0,
+        rank: int = 1,
     ) -> torch.Tensor:
         """Select an MCS using ``gamma_hat = gamma_rep + gamma_tilde``.
 
@@ -604,8 +614,14 @@ class SALADCQILinkAdapter(SALADLinkAdapter):
         ``last_offset_applied_db`` cache is updated only AFTER the
         SALAD call returns successfully, so a mid-call exception
         does not leave the adapter in a half-shifted state.
+
+        ``rank`` is accepted for protocol uniformity (Sprint 3
+        multi-rank plumbing). SALAD-CQI's gradient compensation runs
+        on the scalar ``gamma_rep + gamma_tilde`` estimate; per-UE
+        rank is recorded by the runner in the trace and does not
+        feed the student update at this layer.
         """
-        del mcs_table_index, mcs_category
+        del mcs_table_index, mcs_category, rank
 
         # Cache the last-reported scalar early so ``self._last_reported_sinr_db``
         # mirrors :class:`SALADLinkAdapter`'s observational contract on
@@ -774,15 +790,18 @@ class SALADOLLAAdapter:
         harq_feedback: int | torch.Tensor,
         mcs_table_index: int = 1,
         mcs_category: int = 0,
+        rank: int = 1,
     ) -> torch.Tensor:
         """OLLA's MCS choice given the latest report and HARQ.
 
         ``mcs_table_index`` and ``mcs_category`` are accepted for
         protocol uniformity. SALAD's vendored OLLA pins them at
         construction via ``sigmoid_params``; we ``del`` here so
-        static analyzers see them as consumed.
+        static analyzers see them as consumed. ``rank`` is similarly
+        accepted for protocol uniformity (Sprint 3); SALAD's
+        vendored OLLA does not consume rank as a feature.
         """
-        del mcs_table_index, mcs_category
+        del mcs_table_index, mcs_category, rank
 
         scheduled = SALADLinkAdapter._scalarize_num_allocated_re(num_allocated_re) > 0
         sinr_db = SALADLinkAdapter._scalarize_sinr_db(sinr_eff_db_reported)

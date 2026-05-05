@@ -83,7 +83,11 @@ __all__ = [
 #: ``composite`` attack labels and the ``salad_cqi`` baseline.
 #: Phase 2 readers see the new datasets but ignore them; Phase 3
 #: readers consume them as first-class features.
-SCHEMA_VERSION: str = "1.1"
+#: ``1.2`` -- Phase 3 Sprint 3 extension. Adds the ``ue_id`` column
+#: so the multi-UE runner can stamp every (slot, UE) pair into a
+#: single trace. Single-UE writers default ``ue_id`` to ``0`` and
+#: are bit-identical to ``1.1`` writers in every other column.
+SCHEMA_VERSION: str = "1.2"
 
 
 #: Default attack-label integer enum. Mirrors :mod:`attacks` and the
@@ -356,6 +360,18 @@ class WheatleyCSIRecord:
     ``is_dl_slot * rank``. ``uint8`` on disk; rank in 5G NR is
     bounded by 8."""
 
+    ue_id: int = 0
+    """Per-cell UE identifier for the multi-UE runner (Phase 3
+    Sprint 3). Single-UE legacy callers leave this at ``0``;
+    multi-UE callers stamp it from the per-slot iteration over
+    :class:`harness.offline_runner.UEContext` instances. The trace
+    therefore carries one record per ``(slot, UE)`` pair, and any
+    downstream aggregation that wants per-UE behavior groups by
+    ``ue_id``. Stored as ``uint8`` on disk; 5G NR cells typically
+    address far fewer than 256 simultaneously scheduled UEs and
+    the SRK harness Sprint 3 targets is a single-cell, low-UE
+    setting."""
+
 
 # ---------------------------------------------------------------------------
 # Field dtype catalog
@@ -405,6 +421,13 @@ DTYPE_MAP: dict[str, np.dtype] = {
     "pmi_attacked": np.dtype(np.uint8),
     "harq_tampered": np.dtype(np.bool_),
     "is_dl_layer_count": np.dtype(np.uint8),
+    # -- Phase 3 Sprint 3 extension ----------------------------------
+    # ue_id is the per-cell UE identifier stamped by the multi-UE
+    # runner. uint8 is sufficient for the single-cell low-UE setting
+    # the SRK harness targets; if multi-cell evaluation lands later
+    # the dtype can be widened without altering reader code paths
+    # that integer-cast the column.
+    "ue_id": np.dtype(np.uint8),
 }
 
 

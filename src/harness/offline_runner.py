@@ -69,14 +69,21 @@ if TYPE_CHECKING:  # pragma: no cover
     from link_adaptation import LinkAdapter
 
 __all__ = [
+    "Channel",
     "ConstantSinrSource",
     "OfflineRunResult",
+    "PRBAllocator",
     "PeriodicUrllcSchedule",
+    "ProportionalFairPRBAllocator",
+    "RoundRobinPRBAllocator",
     "SchedulingConfig",
+    "SharedCIRChannel",
     "SinrSource",
     "StochasticSinrSource",
+    "UEContext",
     "UrllcPacketSchedule",
     "run_offline",
+    "run_offline_multiue",
     "step",
 ]
 
@@ -168,6 +175,461 @@ class StochasticSinrSource:
         self._rng = (
             np.random.default_rng(effective) if effective is not None else np.random.default_rng()
         )
+
+
+# ---------------------------------------------------------------------------
+# Channel abstraction -- per-UE SINR slices from a shared CIR (Sprint 3)
+# ---------------------------------------------------------------------------
+#
+# Why a separate ``Channel`` Protocol on top of ``SinrSource``?
+# The SRK CUDA channel emulator applies one CIR uniformly to all UEs
+# attached to the same O-DU cell (see ``docs/srk_notes.md`` Sec. 6).
+# That property is a constraint we want to **exercise** offline, not
+# avoid: the verifier in Phase 5 must learn from data where multiple
+# UEs experience the same fading trajectory but different mean SINRs
+# (path loss, position, equalizer state). Modeling that in the offline
+# pipeline now lets the Sprint 7 acceptance gates check the verifier's
+# rank-plausibility head against the same shared-CIR property the SRK
+# online runs will produce in Phase 9.
+#
+# The Protocol keeps a shape-compatible single-method contract with
+# :class:`SinrSource` so the per-UE slice returned by
+# :meth:`Channel.slice_for_ue` plugs directly into any code path that
+# already consumes ``SinrSource`` -- including the per-UE step() call
+# inside the Sprint 3 multi-UE runner.
+
+
+@runtime_checkable
+class Channel(Protocol):
+    """Per-cell channel that produces per-UE SINR (dB) at slot ``t``.
+
+    The Sprint 3 ``run_offline_multiue`` runner pulls a per-UE
+    :class:`SinrSource` view from a single ``Channel`` instance via
+    :meth:`slice_for_ue`. Implementations that share state across UEs
+    (e.g. a single fading RNG draw reused across UEs) are responsible
+    for keeping the shared trajectory consistent across slot order;
+    this is what makes the SRK shared-CIR property faithful in the
+    offline pipeline.
+    """
+
+    def sinr_db(self, t: int, ue_id: int) -> float:
+        """Effective SINR (dB) at slot ``t`` for UE ``ue_id``."""
+
+    def reset(self, seed: int | None = None) -> None:
+        """Re-pin every shared RNG so paired legs replay identically."""
+
+    def slice_for_ue(self, ue_id: int) -> SinrSource:
+        """Return a per-UE :class:`SinrSource` view bound to ``ue_id``.
+
+        The returned object's :meth:`SinrSource.sinr_db` forwards to
+        ``self.sinr_db(t, ue_id)``; its :meth:`SinrSource.reset` is a
+        no-op because the runner resets the parent ``Channel`` once
+        (calling ``reset`` per-UE would double-reset shared RNG state).
+        """
+
+
+@dataclass
+class SharedCIRChannel:
+    """One shared fading trajectory plus per-UE SINR offsets and
+    optional per-UE independent fading.
+
+    Models the SRK constraint "all UEs on a cell share one CIR" while
+    still creating per-UE diversity for the PRB allocator to exploit.
+    Each slot's *cell-shared* fading sample is drawn once from a
+    single RNG and cached by slot index; calls from different UEs at
+    the same slot return the same shared sample plus that UE's mean
+    offset and (optionally) a per-UE independent fading sample:
+
+        sinr_db(t, ue) = cell_mean_db + per_ue_offset_db[ue]
+                       + std_db * shared_fading[t]
+                       + per_ue_independent_std_db * indep_fading[t, ue]
+
+    The shared term is the SRK invariant -- every UE sees the same
+    realization at first order. The per-UE independent term models
+    the deployment-level reality that UEs at different physical
+    positions experience uncorrelated small-scale variation on top
+    of the cell-wide CIR (different multipath profiles, different
+    scatterers, different equalizer states). Setting
+    ``per_ue_independent_std_db = 0.0`` (the default) collapses to a
+    strict shared-CIR model; non-zero values give a proportional-fair
+    allocator the temporal diversity it needs to outperform a
+    channel-blind round-robin allocator on Jain's fairness index
+    over delivered throughput. This is the regime the Sprint 3 multi-
+    UE smoke test exercises and matches the interpretation of
+    Globecom 2026 MARL Sec. III-C, where PF's fairness advantage
+    relies on per-UE channel diversity.
+
+    Parameters
+    ----------
+    cell_mean_db
+        Cell-wide mean SINR (dB) before per-UE offsets. Sets the
+        TDL / CDL operating point; e.g. ``10.0`` mirrors the Phase 2
+        TDL-C smoke fixture.
+    per_ue_offset_db
+        Per-UE additive mean (dB). Length is the UE count for this
+        cell. ``[0, +2, -2, +1]`` is a sensible 4-UE profile that
+        gives the PF allocator something to exploit while keeping
+        every UE in the CQI table's interior.
+    std_db
+        Standard deviation of the shared fading sample (dB). ``0.0``
+        collapses to a deterministic per-UE constant (useful for
+        debugging); ``1.5`` is in line with the Phase 2 stochastic
+        TDL-C surrogate.
+    per_ue_independent_std_db
+        Standard deviation of the per-UE *independent* fading
+        component (dB). Default ``0.0`` enforces strict shared-CIR
+        semantics. Values up to ``2.0`` are physically reasonable
+        for UEs at different positions in the same cell on a TDL
+        channel and are what the smoke test uses to give PF a
+        non-degenerate scheduling problem.
+    seed
+        RNG seed for the shared and per-UE independent fading
+        trajectories. Per-leg reproducibility comes from
+        :meth:`reset`, not from constructing fresh instances.
+    """
+
+    cell_mean_db: float
+    per_ue_offset_db: tuple[float, ...]
+    std_db: float = 1.5
+    per_ue_independent_std_db: float = 0.0
+    seed: int | None = None
+    _rng: np.random.Generator = field(init=False, default=None)  # type: ignore[assignment]
+    _indep_rng: np.random.Generator = field(init=False, default=None)  # type: ignore[assignment]
+    _sample_cache: dict[int, float] = field(init=False, default_factory=dict)
+    _indep_cache: dict[tuple[int, int], float] = field(init=False, default_factory=dict)
+
+    def __post_init__(self) -> None:
+        # Cast to tuple so the per-UE offset list is hashable / immutable
+        # even if the caller hands us a numpy array or a list.
+        object.__setattr__(self, "per_ue_offset_db", tuple(float(x) for x in self.per_ue_offset_db))
+        # Two independent RNG streams keep the shared and per-UE
+        # independent samples decoupled, so a caller can sweep
+        # ``per_ue_independent_std_db`` from 0.0 upward without
+        # changing the shared trajectory. Offset by a large prime so
+        # the streams cannot collide on identical Mersenne states.
+        if self.seed is not None:
+            self._rng = np.random.default_rng(int(self.seed))
+            self._indep_rng = np.random.default_rng(int(self.seed) + 7919)
+        else:
+            self._rng = np.random.default_rng()
+            self._indep_rng = np.random.default_rng()
+        self._sample_cache = {}
+        self._indep_cache = {}
+
+    @property
+    def num_ues(self) -> int:
+        """Number of UEs this channel was configured for."""
+        return len(self.per_ue_offset_db)
+
+    def sinr_db(self, t: int, ue_id: int) -> float:
+        """Per-UE SINR (dB).
+
+        The shared fading sample is drawn once per slot and reused
+        across UEs (this is the SRK shared-CIR invariant). The
+        per-UE independent fading sample is drawn once per
+        (slot, UE) and is uncorrelated across UEs.
+        """
+        if int(ue_id) < 0 or int(ue_id) >= self.num_ues:
+            raise IndexError(
+                f"SharedCIRChannel.sinr_db: ue_id={ue_id} out of range [0, {self.num_ues})"
+            )
+        slot_key = int(t)
+        if slot_key not in self._sample_cache:
+            # First UE asking at slot t triggers the shared draw.
+            # std_db == 0.0 short-circuits the standard_normal call so
+            # the cache stays fully deterministic in the constant case.
+            sample = 0.0 if self.std_db == 0.0 else float(self._rng.standard_normal())
+            self._sample_cache[slot_key] = sample
+        shared_sample = self._sample_cache[slot_key]
+
+        # Per-UE independent component. Cached on (slot, UE) so two
+        # calls for the same UE at the same slot return the same
+        # value (mainly a defensive property -- in practice the runner
+        # calls sinr_db at most once per (slot, UE) pair).
+        if self.per_ue_independent_std_db != 0.0:
+            indep_key = (slot_key, int(ue_id))
+            if indep_key not in self._indep_cache:
+                self._indep_cache[indep_key] = float(self._indep_rng.standard_normal())
+            indep_sample = self._indep_cache[indep_key]
+        else:
+            indep_sample = 0.0
+
+        return float(
+            self.cell_mean_db
+            + self.per_ue_offset_db[int(ue_id)]
+            + self.std_db * shared_sample
+            + self.per_ue_independent_std_db * indep_sample
+        )
+
+    def reset(self, seed: int | None = None) -> None:
+        """Re-pin both fading RNGs and clear the per-slot caches.
+
+        The runner calls this once per leg before slot 0. Calling it
+        per-UE would discard mid-run cached samples and break the
+        shared-CIR invariant.
+        """
+        effective = seed if seed is not None else self.seed
+        if effective is not None:
+            self._rng = np.random.default_rng(int(effective))
+            self._indep_rng = np.random.default_rng(int(effective) + 7919)
+        else:
+            self._rng = np.random.default_rng()
+            self._indep_rng = np.random.default_rng()
+        self._sample_cache = {}
+        self._indep_cache = {}
+
+    def slice_for_ue(self, ue_id: int) -> SinrSource:
+        """Return a per-UE :class:`SinrSource` bound to ``ue_id``."""
+        if int(ue_id) < 0 or int(ue_id) >= self.num_ues:
+            raise IndexError(
+                f"SharedCIRChannel.slice_for_ue: ue_id={ue_id} out of range [0, {self.num_ues})"
+            )
+        return _PerUEChannelSlice(channel=self, ue_id=int(ue_id))
+
+
+@dataclass
+class _PerUEChannelSlice:
+    """Per-UE :class:`SinrSource` view of a :class:`Channel`.
+
+    Internal helper. The runner pulls one of these per UE so the
+    existing single-UE :func:`step` code path can keep its
+    ``SinrSource`` parameter unchanged.
+    """
+
+    channel: Channel
+    ue_id: int
+
+    def sinr_db(self, t: int) -> float:
+        return float(self.channel.sinr_db(int(t), int(self.ue_id)))
+
+    def reset(self, seed: int | None = None) -> None:
+        # Intentional no-op: the multi-UE runner owns channel-wide
+        # reset. Forwarding here would re-seed the shared RNG once
+        # per UE per leg, breaking the shared-CIR invariant.
+        del seed
+
+
+# ---------------------------------------------------------------------------
+# PRB allocator -- pluggable cross-UE scheduling decision (Sprint 3)
+# ---------------------------------------------------------------------------
+#
+# The allocator decides how many PRBs each UE gets at slot t, subject
+# to ``sum(prbs) <= sched_cfg.num_prb_max``. The two implementations
+# wired here are the minimum needed by Sprint 3's smoke test:
+#
+# * :class:`RoundRobinPRBAllocator` -- give every PRB to UE ``t % U``.
+#   Channel-blind. Used as the fairness floor in the smoke test.
+# * :class:`ProportionalFairPRBAllocator` -- pick the UE that maximizes
+#   ``SE(sinr_u(t)) / (T_u(t-1) + epsilon)``, give all PRBs to that UE.
+#   This is the rank-1 single-cell PF rule used by the Globecom 2026
+#   MARL paper as the equal-power baseline; it's the right floor
+#   against which the Phase 7 PPO-ZT-LA controller will be measured.
+#
+# Both honor the same Protocol so the runner can take any allocator
+# without branching.
+
+
+@runtime_checkable
+class PRBAllocator(Protocol):
+    """Per-slot per-UE PRB allocator for the multi-UE runner.
+
+    Implementations decide how many PRBs each UE receives at slot
+    ``t``. The runner enforces the cell-wide cap and then stamps the
+    per-UE PRB count into each UE's :class:`WheatleyCSIRecord`.
+    """
+
+    def allocate(
+        self,
+        *,
+        t: int,
+        ue_contexts: list[UEContext],
+        sched_cfg: SchedulingConfig,
+    ) -> list[int]:
+        """Return per-UE PRB counts for slot ``t``.
+
+        The list length must equal ``len(ue_contexts)``. Each entry is
+        a non-negative integer; the sum must not exceed
+        ``sched_cfg.num_prb_max``. On non-DL slots the runner zeroes
+        the result before stamping it into the record, so allocator
+        implementations may ignore the TDD pattern.
+        """
+
+    def update(
+        self,
+        *,
+        t: int,
+        ue_contexts: list[UEContext],
+        delivered_bits: list[float],
+    ) -> None:
+        """Update allocator-internal state from this slot's outcome.
+
+        Called by the runner after the per-UE :func:`step` for slot
+        ``t`` returns. ``delivered_bits[u]`` is the goodput delivered
+        to UE ``u`` at slot ``t`` (zero on undecoded or unscheduled
+        slots). Stateless allocators (e.g. round robin) may no-op.
+        """
+
+    def reset(self) -> None:
+        """Reset allocator-internal state for a fresh leg."""
+
+
+@dataclass
+class RoundRobinPRBAllocator:
+    """Cycle through UEs in declaration order; full PRB pool per turn.
+
+    Channel-blind. The smoke test uses it as the fairness floor: UEs
+    with different mean SINRs will see different goodput under round
+    robin even though every UE gets the same number of slots. PF, by
+    contrast, takes channel quality into account and equalizes
+    long-run goodput, so its Jain index over smoothed throughput is
+    expected to dominate this allocator's.
+    """
+
+    def allocate(
+        self,
+        *,
+        t: int,
+        ue_contexts: list[UEContext],
+        sched_cfg: SchedulingConfig,
+    ) -> list[int]:
+        n_ues = len(ue_contexts)
+        if n_ues == 0:
+            return []
+        prbs = [0] * n_ues
+        winner = int(t) % n_ues
+        prbs[winner] = int(sched_cfg.num_prb_max)
+        return prbs
+
+    def update(
+        self,
+        *,
+        t: int,
+        ue_contexts: list[UEContext],
+        delivered_bits: list[float],
+    ) -> None:
+        # Stateless. Touching args so static analyzers see them
+        # consumed for symmetry with the PF implementation.
+        del t, ue_contexts, delivered_bits
+
+    def reset(self) -> None:
+        # Nothing to reset.
+        pass
+
+
+@dataclass
+class ProportionalFairPRBAllocator:
+    """Single-cell rank-1 proportional-fair allocator.
+
+    Per slot, picks the UE that maximizes ``SE_u / (T_u + epsilon)``
+    where ``SE_u`` is a spectral-efficiency proxy from the UE's
+    last-known reported SINR (the controller's
+    ``last_reported_sinr_db`` if available, else the channel-grounded
+    SINR pulled directly from the UE's :class:`SinrSource`). The
+    winner gets the full PRB pool; all other UEs receive zero. This
+    matches the PF-equal-power baseline in the Globecom 2026 MARL
+    paper (Sec. V-C) used to anchor the Sprint 7 fairness gate.
+
+    Smoothed throughput updates per the standard EWMA::
+
+        T_u(t) = (1 - beta) * T_u(t - 1) + beta * delivered_bits_u(t).
+
+    Parameters
+    ----------
+    beta
+        EWMA smoothing factor for per-UE throughput. ``0.05`` matches
+        the value used in the MARL paper's Sec. III-C; smaller beta
+        means longer memory and tighter long-run fairness.
+    epsilon
+        Small constant in the PF score denominator to avoid
+        division-by-zero on the first slot. ``1.0`` keeps the score
+        on the order of the spectral-efficiency numerator.
+    """
+
+    beta: float = 0.05
+    epsilon: float = 1.0
+    _smoothed_throughput: list[float] = field(init=False, default_factory=list)
+
+    def reset(self) -> None:
+        self._smoothed_throughput = []
+
+    def _ensure_state(self, n_ues: int) -> None:
+        if len(self._smoothed_throughput) != n_ues:
+            self._smoothed_throughput = [0.0] * int(n_ues)
+
+    @staticmethod
+    def _spectral_efficiency_proxy(sinr_db: float) -> float:
+        """Shannon-bound proxy for spectral efficiency.
+
+        ``log2(1 + 10^(sinr_db/10))``. We use a soft proxy rather
+        than reading the controller's SE estimate because the
+        allocator is supposed to run *before* the controller selects
+        an MCS for the slot. The Shannon proxy is monotonic in SINR,
+        which is the only property the PF tie-break needs.
+        """
+        sinr_lin = 10.0 ** (float(sinr_db) / 10.0)
+        return float(np.log2(1.0 + sinr_lin))
+
+    def _channel_quality_db(self, t: int, ue: UEContext) -> float:
+        """Per-UE channel-quality estimate (dB) for the PF score.
+
+        Pulls the channel-grounded SINR directly from
+        ``ue.sinr_source`` so the allocator is decoupled from any
+        controller-internal state and works identically across all
+        baseline link adapters.
+        """
+        return float(ue.sinr_source.sinr_db(int(t)))
+
+    def allocate(
+        self,
+        *,
+        t: int,
+        ue_contexts: list[UEContext],
+        sched_cfg: SchedulingConfig,
+    ) -> list[int]:
+        n_ues = len(ue_contexts)
+        if n_ues == 0:
+            return []
+        self._ensure_state(n_ues)
+
+        scores = np.empty(n_ues, dtype=np.float64)
+        for i, ue in enumerate(ue_contexts):
+            sinr_db = self._channel_quality_db(int(t), ue)
+            se = self._spectral_efficiency_proxy(sinr_db)
+            t_u = float(self._smoothed_throughput[i])
+            scores[i] = se / (t_u + float(self.epsilon))
+
+        winner = int(np.argmax(scores))
+        prbs = [0] * n_ues
+        prbs[winner] = int(sched_cfg.num_prb_max)
+        return prbs
+
+    def update(
+        self,
+        *,
+        t: int,
+        ue_contexts: list[UEContext],
+        delivered_bits: list[float],
+    ) -> None:
+        del t  # Throughput EWMA is time-homogeneous in beta.
+        n_ues = len(ue_contexts)
+        self._ensure_state(n_ues)
+        if len(delivered_bits) != n_ues:
+            raise ValueError(
+                f"ProportionalFairPRBAllocator.update: delivered_bits has length "
+                f"{len(delivered_bits)}, expected {n_ues}."
+            )
+        beta = float(self.beta)
+        for i in range(n_ues):
+            prev = float(self._smoothed_throughput[i])
+            self._smoothed_throughput[i] = (1.0 - beta) * prev + beta * float(delivered_bits[i])
+
+    def smoothed_throughput(self) -> list[float]:
+        """Return a defensive copy of the per-UE EWMA state.
+
+        Used by the smoke test to compute Jain's fairness index over
+        the smoothed-throughput vector at end of run.
+        """
+        return list(self._smoothed_throughput)
 
 
 # ---------------------------------------------------------------------------
@@ -315,6 +777,59 @@ class _SlotState:
     last_harq_tampered: bool = False
 
 
+# ---------------------------------------------------------------------------
+# UE context -- per-UE bundle for the multi-UE runner (Sprint 3)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class UEContext:
+    """Per-UE simulation bundle for :func:`run_offline_multiue`.
+
+    Each UE carries its own:
+
+    * ``sinr_source`` -- channel-grounded SINR producer. Typically
+      a per-UE slice of a shared :class:`Channel` so all UEs in the
+      same cell observe the same fading trajectory (the SRK shared-
+      CIR property) but different per-UE means.
+    * ``reporter``    -- honest CSI reporter with its own
+      measurement-noise RNG.
+    * ``attack``      -- attack operator. Independent per-UE so the
+      smoke test can mix attacked and benign UEs in the same run.
+      The runner wraps the (reporter, attack) pair in an
+      :class:`AttackInjector` once at run start.
+    * ``controller``  -- link-adaptation controller. Independent
+      per-UE because OLLA's offset and SALAD's student-SINR are
+      per-UE state and the runner must not share them across UEs.
+    * ``rank``        -- transmission rank for this UE. Forwarded to
+      ``controller.select_mcs(rank=...)`` and recorded into the per-
+      slot trace's ``rank`` / ``is_dl_layer_count`` columns. Sprint 3
+      single-rank harness: the controller accepts but does not
+      consume the value (see Sprint 3 design notes).
+    * ``ue_id``       -- per-cell UE identifier stamped into every
+      record produced for this UE. The smoke test groups records
+      by ``ue_id`` to compute per-UE goodput / Jain index.
+
+    Mutable runner-internal state (``state``, ``harq_rng``) is
+    initialized lazily by :func:`run_offline_multiue`. Callers are
+    expected to leave those fields at their defaults.
+    """
+
+    sinr_source: SinrSource
+    reporter: HonestCSIReport
+    attack: Any  # attacks.AttackOperator -- typed loosely to avoid import
+    controller: LinkAdapter
+    rank: int = 1
+    ue_id: int = 0
+    # -- Runner-managed fields. Tests should NOT set these directly.
+    state: _SlotState = field(default_factory=_SlotState)
+    harq_rng: np.random.Generator | None = field(default=None)
+    # The runner builds the injector once at run start and stashes
+    # it here so the per-slot kernel does not have to re-construct
+    # it. Type-loosened to avoid an attacks->harness import cycle.
+    injector: Any = field(default=None)
+
+
 def step(
     *,
     t: int,
@@ -330,6 +845,9 @@ def step(
     channel_id: int,
     baseline_id: int,
     attack_label_id: int,
+    rank: int = 1,
+    ue_id: int = 0,
+    num_prb_override: int | None = None,
 ) -> WheatleyCSIRecord:
     """One per-slot iteration of the Closing the Loop control flow.
 
@@ -337,6 +855,20 @@ def step(
     every input is explicit and unit-testable. The runner builds
     up the keyword bundle once and passes it through; tests can
     construct a single-slot scenario directly.
+
+    Sprint 3 adds three multi-UE / multi-rank parameters with
+    backward-compatible defaults:
+
+    * ``rank`` -- transmission rank for this UE this slot. Forwarded
+      to ``controller.select_mcs(rank=...)`` and recorded into the
+      ``rank`` / ``is_dl_layer_count`` columns. Default ``1`` matches
+      the Phase 2 SISO contract.
+    * ``ue_id`` -- per-cell UE identifier. Stamped into the record's
+      ``ue_id`` column. Default ``0`` matches the single-UE contract.
+    * ``num_prb_override`` -- per-UE PRB count for this slot, set by
+      the multi-UE runner from the :class:`PRBAllocator`'s output.
+      ``None`` (the default) falls back to ``sched_cfg.num_prb``,
+      preserving the single-UE behavior.
 
     Returns
     -------
@@ -364,7 +896,14 @@ def step(
 
     # ---- Stage 4: controller selects MCS from the attacked SINR -----
     is_dl = sched_cfg.is_dl_slot(int(t))
-    num_re = int(sched_cfg.num_prb) * int(sched_cfg.num_data_symbols) if is_dl else 0
+    # Effective per-UE PRB count for this slot. The multi-UE runner
+    # supplies the allocator's per-UE quota; legacy single-UE callers
+    # leave ``num_prb_override`` at None and fall back to the cell-wide
+    # value in ``sched_cfg``.
+    effective_num_prb = (
+        int(sched_cfg.num_prb) if num_prb_override is None else int(num_prb_override)
+    )
+    num_re = effective_num_prb * int(sched_cfg.num_data_symbols) if is_dl else 0
 
     mcs_tensor = controller.select_mcs(
         num_allocated_re=num_re,
@@ -372,6 +911,7 @@ def step(
         harq_feedback=state.last_harq_feedback,
         mcs_table_index=int(sched_cfg.mcs_table_index),
         mcs_category=0,
+        rank=int(rank),
     )
 
     # The Sionna OLLA / SALAD adapters return a tensor; we want a
@@ -440,6 +980,11 @@ def step(
     olla_offset_db = _safe_olla_offset(controller)
     salad_sinr_db = _safe_salad_estimate(controller)
 
+    # Sprint 3: scheduled rank for the trace. On non-DL or
+    # unscheduled slots is_dl_layer_count collapses to 0 regardless
+    # of the controller's reported rank.
+    scheduled_layers = int(rank) if (is_dl and num_re > 0) else 0
+
     record = WheatleyCSIRecord(
         slot_idx=int(t),
         seed=int(seed),
@@ -459,9 +1004,9 @@ def step(
         bler_predicted=float(bler_predicted),
         decoded=bool(decoded),
         mcs=int(mcs_int),
-        rank=1,
+        rank=int(rank),
         num_allocated_re=int(num_re),
-        num_prb=int(sched_cfg.num_prb if is_dl else 0),
+        num_prb=int(effective_num_prb if is_dl else 0),
         num_data_symbols=int(sched_cfg.num_data_symbols if is_dl else 0),
         code_rate=float(code_rate if is_dl else 0.0),
         is_dl_slot=bool(is_dl),
@@ -486,11 +1031,13 @@ def step(
         # operators inherit the pass-through default and leave this
         # False every slot.
         harq_tampered=bool(state.last_harq_tampered),
-        # is_dl_layer_count: actual rank used for transmission. In
-        # the Sprint 1 single-rank harness this collapses to 1 on a
-        # scheduled DL slot and 0 otherwise. Sprint 3's multi-rank
-        # runner will lift this to the controller-selected rank.
-        is_dl_layer_count=1 if (is_dl and num_re > 0) else 0,
+        # is_dl_layer_count: actual rank used for transmission.
+        # Sprint 3 carries the per-UE rank from UEContext.rank;
+        # legacy single-UE callers default to rank=1 so the column
+        # collapses to 1 on scheduled DL slots, 0 otherwise.
+        is_dl_layer_count=int(scheduled_layers),
+        # Sprint 3 schema extension: per-cell UE identifier.
+        ue_id=int(ue_id),
     )
 
     # Carry forward state for the next slot. Phase 3 Sprint 1 also
@@ -527,13 +1074,19 @@ def run_offline(
 ) -> OfflineRunResult:
     """Run the offline harness for ``n_slots`` and return a trace.
 
+    This is the single-UE convenience entry point. Internally it
+    constructs a one-element :class:`UEContext` list and delegates
+    to :func:`run_offline_multiue` so the multi-UE path is a strict
+    generalization (the Sprint 3 design constraint).
+
     Parameters
     ----------
     n_slots
         Number of slots to simulate. Must be >= 1.
     sinr_source
         Channel-grounded SINR producer. Pre-pinned to ``seed`` by
-        :func:`run_offline` (so paired legs replay identically).
+        :func:`run_offline_multiue` (so paired legs replay
+        identically).
     reporter
         UE-side honest reporter. Reset to ``seed`` here.
     attack
@@ -562,48 +1115,237 @@ def run_offline(
     OfflineRunResult
         The per-slot trace plus light run-level metadata.
     """
+    ue = UEContext(
+        sinr_source=sinr_source,
+        reporter=reporter,
+        attack=attack,
+        controller=controller,
+        rank=1,
+        ue_id=0,
+    )
+    # The single-UE legacy path uses the cell-wide PRB allocation
+    # straight from sched_cfg. ``_FullCellPRBAllocator`` issues the
+    # full ``sched_cfg.num_prb`` to the lone UE on every slot, so the
+    # delegation to run_offline_multiue is byte-equivalent to the
+    # pre-Sprint-3 single-UE step() path.
+    allocator = _FullCellPRBAllocator()
+    return run_offline_multiue(
+        n_slots=int(n_slots),
+        ue_contexts=[ue],
+        sigmoid_params=sigmoid_params,
+        sched_cfg=sched_cfg,
+        urllc_schedule=urllc_schedule,
+        prb_allocator=allocator,
+        seed=int(seed),
+        channel_id=int(channel_id),
+        baseline_id=int(baseline_id),
+        attack_label_id=int(attack_label_id),
+        extra_metadata=extra_metadata,
+    )
+
+
+def run_offline_multiue(
+    *,
+    n_slots: int,
+    ue_contexts: list[UEContext],
+    sigmoid_params: Any,
+    sched_cfg: SchedulingConfig,
+    urllc_schedule: UrllcPacketSchedule,
+    prb_allocator: PRBAllocator,
+    seed: int,
+    channel_id: int,
+    baseline_id: int,
+    attack_label_id: int,
+    extra_metadata: dict[str, Any] | None = None,
+) -> OfflineRunResult:
+    """Run the multi-UE offline harness and return a trace.
+
+    Iterates over ``n_slots`` then over each UE in declaration
+    order, producing one :class:`WheatleyCSIRecord` per
+    ``(slot, UE)`` pair. The returned ``records`` list is flat;
+    callers that want per-UE trajectories should group by
+    ``record.ue_id``.
+
+    Parameters
+    ----------
+    n_slots
+        Number of slots to simulate. Must be >= 1.
+    ue_contexts
+        Per-UE bundles. Length is the cell's UE count. Each
+        UEContext owns its own SINR source, reporter, attack
+        operator, controller, and rank. Mutable runner-internal
+        fields (``state``, ``harq_rng``, ``injector``) are
+        initialized here; callers must not pre-populate them.
+    sigmoid_params
+        SALAD sigmoid params used as the BLER outcome model.
+        Shared across UEs because BLER curves are scheduling-
+        configuration-level, not per-UE.
+    sched_cfg
+        Cell-wide scheduling config. ``sched_cfg.num_prb_max`` is
+        the cap the allocator must respect.
+    urllc_schedule
+        URLLC packet schedule. Shared across UEs because URLLC
+        deadlines are application-level; per-UE deadline tracking
+        falls out of the per-UE record's ``urllc_packet_present`` /
+        ``urllc_deadline_met`` columns.
+    prb_allocator
+        :class:`PRBAllocator` instance. Reset at run start so a
+        stateful allocator (e.g. PF) starts from a clean throughput
+        EWMA.
+    seed
+        Run seed. Per-UE HARQ RNGs are seeded as
+        ``seed + ue_id * 1_000_003`` so UE 0 reproduces the legacy
+        single-UE Bernoulli stream exactly (a byte-equivalence
+        property the single-UE delegation path relies on) while
+        each additional UE gets an independent stream that paired
+        legs can still replay identically.
+    channel_id, baseline_id, attack_label_id
+        Integer registry IDs. Stamped into every record.
+    extra_metadata
+        Free-form dict added to ``OfflineRunResult.metadata``.
+
+    Returns
+    -------
+    OfflineRunResult
+        Flat per-(slot, UE) trace plus run-level metadata. The
+        metadata dict carries ``num_ues`` and the resolved
+        allocator class name so downstream analysis can stratify
+        by allocator without scanning the records.
+    """
     # Local imports keep top-level light.
     from attacks.injector import AttackInjector
+    from harness.mcs_tables import mcs_to_code_rate
 
     if int(n_slots) < 1:
         raise ValueError(f"n_slots must be >= 1, got {n_slots}")
+    if not ue_contexts:
+        raise ValueError("run_offline_multiue requires at least one UEContext")
 
-    # Pin every RNG to the run seed so paired legs replay identically.
-    sinr_source.reset(int(seed))
-    reporter.reset_rng(int(seed))
-    if hasattr(controller, "reset"):
-        # OLLA exposes reset(); SALAD does not (it is reset by
-        # constructing a fresh adapter). The runner is permissive:
-        # some adapters' reset() requires args we do not have here,
-        # so we silently skip those.
-        with contextlib.suppress(TypeError):
-            controller.reset()
-    harq_rng = np.random.default_rng(int(seed))
+    # Reset every UE's per-UE state so paired legs replay identically.
+    # The per-UE HARQ RNG seed is offset so ue_id=0 reproduces the
+    # legacy single-UE seed (``default_rng(seed)``) byte-for-byte
+    # while ue_id>0 gets a distinct, deterministic stream. This is
+    # what makes the single-UE :func:`run_offline` delegation path
+    # bit-equivalent to the pre-Sprint-3 implementation.
+    for ue in ue_contexts:
+        ue.sinr_source.reset(int(seed))
+        ue.reporter.reset_rng(int(seed))
+        if hasattr(ue.controller, "reset"):
+            # OLLA exposes reset(); SALAD does not (it is reset by
+            # constructing a fresh adapter). The runner is permissive:
+            # some adapters' reset() requires args we do not have here,
+            # so we silently skip those.
+            with contextlib.suppress(TypeError):
+                ue.controller.reset()
+        ue.harq_rng = np.random.default_rng(int(seed) + int(ue.ue_id) * 1_000_003)
+        ue.injector = AttackInjector(ue.reporter, ue.attack)
+        # Reset the per-slot state so a UEContext can be reused
+        # across runs without leaking carryover from a prior leg.
+        ue.state = _SlotState()
 
-    injector = AttackInjector(reporter, attack)
-    state = _SlotState()
+    # Reset allocator so a stateful PF allocator starts from a
+    # clean throughput EWMA. RoundRobin.reset() is a no-op.
+    prb_allocator.reset()
+
+    n_ues = len(ue_contexts)
+    n_prb_max = int(sched_cfg.num_prb_max)
     records: list[WheatleyCSIRecord] = []
 
     for t in range(int(n_slots)):
-        record = step(
-            t=t,
-            sinr_source=sinr_source,
-            injector=injector,
-            controller=controller,
-            sched_cfg=sched_cfg,
-            urllc_schedule=urllc_schedule,
-            state=state,
-            harq_rng=harq_rng,
-            sigmoid_params=sigmoid_params,
-            seed=int(seed),
-            channel_id=int(channel_id),
-            baseline_id=int(baseline_id),
-            attack_label_id=int(attack_label_id),
-        )
-        records.append(record)
+        is_dl = sched_cfg.is_dl_slot(int(t))
 
+        # Per-UE PRB allocation. The allocator may consult any
+        # per-UE state it likes (e.g. PF reads channel-grounded
+        # SINR off ue.sinr_source). Non-DL slots zero out the per-UE
+        # allocation here so the allocator does not have to know
+        # about the TDD pattern.
+        if is_dl:
+            per_ue_prbs = list(
+                prb_allocator.allocate(t=int(t), ue_contexts=ue_contexts, sched_cfg=sched_cfg)
+            )
+            if len(per_ue_prbs) != n_ues:
+                raise ValueError(
+                    f"prb_allocator.allocate returned {len(per_ue_prbs)} entries; expected {n_ues}"
+                )
+            total_prbs = int(sum(per_ue_prbs))
+            if total_prbs > n_prb_max:
+                raise ValueError(
+                    f"prb_allocator.allocate at slot {t} returned total PRBs={total_prbs} "
+                    f"exceeding sched_cfg.num_prb_max={n_prb_max}"
+                )
+        else:
+            per_ue_prbs = [0] * n_ues
+
+        # Per-UE step. Order matches ue_contexts so the trace's
+        # interleaving is deterministic and the smoke test can
+        # group by ue_id without re-sorting.
+        delivered_bits_this_slot: list[float] = [0.0] * n_ues
+        for i, ue in enumerate(ue_contexts):
+            assert ue.harq_rng is not None  # set in reset loop above
+            assert ue.injector is not None  # set in reset loop above
+            record = step(
+                t=int(t),
+                sinr_source=ue.sinr_source,
+                injector=ue.injector,
+                controller=ue.controller,
+                sched_cfg=sched_cfg,
+                urllc_schedule=urllc_schedule,
+                state=ue.state,
+                harq_rng=ue.harq_rng,
+                sigmoid_params=sigmoid_params,
+                seed=int(seed),
+                channel_id=int(channel_id),
+                baseline_id=int(baseline_id),
+                attack_label_id=int(attack_label_id),
+                rank=int(ue.rank),
+                ue_id=int(ue.ue_id),
+                num_prb_override=int(per_ue_prbs[i]),
+            )
+            records.append(record)
+
+            # Throughput proxy fed to the allocator's update():
+            # bits = num_allocated_re * code_rate * Qm where Qm is
+            # encoded in the SE numerator (we keep the simpler
+            # ``num_allocated_re * code_rate`` proxy because the
+            # PF score only needs a monotonic-in-throughput signal).
+            # Undecoded slots contribute zero per the goodput-RUE
+            # convention in docs/metrics.md Sec. 4.2.
+            if record.decoded and record.num_allocated_re > 0:
+                # Exact bit count would also weight by modulation order;
+                # for PF's monotonic score the code-rate weighting alone
+                # is sufficient and matches the Globecom 2026 MARL
+                # paper's Eq. (8) normalization.
+                code_rate = float(
+                    mcs_to_code_rate(
+                        max(
+                            int(sigmoid_params.mcs_min),
+                            min(int(sigmoid_params.mcs_max), int(record.mcs)),
+                        ),
+                        mcs_table_index=int(sched_cfg.mcs_table_index),
+                    )
+                )
+                delivered_bits_this_slot[i] = float(record.num_allocated_re) * code_rate
+            else:
+                delivered_bits_this_slot[i] = 0.0
+
+        # Allocator state update happens once per slot (not per UE)
+        # so the PF EWMA sees the per-slot delivered-bits vector.
+        prb_allocator.update(
+            t=int(t),
+            ue_contexts=ue_contexts,
+            delivered_bits=delivered_bits_this_slot,
+        )
+
+    # Build run metadata. The first UE's attack label is recorded as
+    # the canonical run label for backwards compatibility with the
+    # single-UE path; per-UE attack labels are recoverable from each
+    # record's attack_label_id column when callers configure them
+    # heterogeneously (which the smoke test does not, but Phase 4
+    # heterogeneous-attack sweeps will).
+    canonical_attack = ue_contexts[0].attack
     metadata: dict[str, Any] = {
         "n_slots": int(n_slots),
+        "num_ues": int(n_ues),
         "seed": int(seed),
         "channel_id": int(channel_id),
         "channel_name": CHANNEL_REGISTRY.get(int(channel_id), "unknown"),
@@ -611,7 +1353,8 @@ def run_offline(
         "baseline_name": BASELINE_REGISTRY.get(int(baseline_id), "unknown"),
         "attack_label_id": int(attack_label_id),
         "attack_label_name": ATTACK_LABEL_REGISTRY.get(int(attack_label_id), "unknown"),
-        "attack_label_string": str(getattr(attack, "attack_label", "unknown")),
+        "attack_label_string": str(getattr(canonical_attack, "attack_label", "unknown")),
+        "prb_allocator_class": type(prb_allocator).__name__,
         "sched_cfg": {
             "num_prb": int(sched_cfg.num_prb),
             "num_prb_max": int(sched_cfg.num_prb_max),
@@ -622,11 +1365,51 @@ def run_offline(
             "mcs_table_index": int(sched_cfg.mcs_table_index),
             "tdd_pattern_period": len(sched_cfg.tdd_pattern),
         },
+        "ue_ranks": [int(ue.rank) for ue in ue_contexts],
     }
     if extra_metadata:
         metadata.update(extra_metadata)
 
     return OfflineRunResult(records=records, metadata=metadata)
+
+
+@dataclass
+class _FullCellPRBAllocator:
+    """Internal allocator used by the single-UE :func:`run_offline`.
+
+    Issues ``sched_cfg.num_prb`` to UE 0 every slot. This preserves
+    the pre-Sprint-3 single-UE behavior (where ``num_prb`` is the
+    per-slot scheduled count regardless of allocator semantics) so
+    the single-UE legacy tests are bit-identical under the new
+    multi-UE delegation path.
+    """
+
+    def allocate(
+        self,
+        *,
+        t: int,
+        ue_contexts: list[UEContext],
+        sched_cfg: SchedulingConfig,
+    ) -> list[int]:
+        del t
+        if len(ue_contexts) != 1:
+            raise ValueError(
+                "_FullCellPRBAllocator only supports the single-UE legacy path; "
+                f"got {len(ue_contexts)} UEs"
+            )
+        return [int(sched_cfg.num_prb)]
+
+    def update(
+        self,
+        *,
+        t: int,
+        ue_contexts: list[UEContext],
+        delivered_bits: list[float],
+    ) -> None:
+        del t, ue_contexts, delivered_bits
+
+    def reset(self) -> None:
+        pass
 
 
 # ---------------------------------------------------------------------------

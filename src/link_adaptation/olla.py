@@ -197,6 +197,7 @@ class OLLALinkAdapter:
         harq_feedback: int | torch.Tensor,
         mcs_table_index: int = 1,
         mcs_category: int = 0,
+        rank: int = 1,
     ) -> torch.Tensor:
         """Select an MCS index given the latest report and HARQ.
 
@@ -209,9 +210,21 @@ class OLLALinkAdapter:
             sinr_eff_db_reported = x_db  ->  sinr_eff_lin = 10**(x_db/10)
 
         which matches Sionna's sentinel convention exactly.
+
+        ``rank`` is accepted for protocol uniformity (Sprint 3
+        multi-rank plumbing). The Sionna SYS OLLA we wrap already
+        supports ``num_ut > 1`` target shapes, but per-UE rank does
+        not feed its offset update; the runner records the value in
+        the trace so downstream metrics can stratify by rank.
         """
         # Local imports keep module load cheap on hosts without torch.
         from sionna.phy.utils import db_to_lin
+
+        # rank is consumed for protocol uniformity (Sprint 3); the
+        # underlying Sionna OLLA derives its scheduling shape from
+        # num_ut at construction time, so we explicitly drop the
+        # value here rather than silently letting it shadow.
+        del rank
 
         # HARQ + scheduling tensors first so we can shape SINR to match.
         target_shape = self._target_shape()
