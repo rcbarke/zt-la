@@ -55,11 +55,16 @@ import numpy as np
 import pytest
 
 from attacks import (
+    HARQTamperAttack,
     NullAttack,
     OscillatoryAttack,
     OverReportAttack,
+    PMIRandomizeAttack,
+    RIDeflateAttack,
+    RIInflateAttack,
     TargetedTailAttack,
     UnderReportAttack,
+    default_codebook_sizes,
     fire_every_k_slots,
 )
 from feedback.csi_report import HonestCSIReport, HonestCSIReportConfig
@@ -221,6 +226,21 @@ def _make_attack_factory(name: str) -> Any:
     The factory is the form :func:`run_paired` expects (each leg
     constructs a fresh operator with its own internal state). The
     Sprint 5 directional check uses 6 dB strength across the board.
+
+    Phase 3 Sprint 1 adds five new operators:
+
+    * ``ri_inflate`` / ``ri_deflate`` -- rank-shift variants of
+      Sec. 5.1 / 5.2. Strength 1 is the minimum perturbation that
+      moves rank off the SISO floor; we use it for both directions
+      to keep the smoke test parallel.
+    * ``pmi_randomize`` -- precoder tampering. Uses the
+      ``type1_4port`` codebook preset so the operator has at least
+      one non-trivial rank in its codebook (rank 1..3 each carry 4
+      PMI indices).
+    * ``harq_tamper`` -- the displaced-threat-surface operator. We
+      use ``p_flip=0.5`` for the smoke test so flips are observable
+      in 200 slots; the Sprint 7 acceptance gate sweep covers
+      smaller probabilities.
     """
     if name == "null":
         return NullAttack
@@ -237,6 +257,17 @@ def _make_attack_factory(name: str) -> Any:
             strength_db=ATTACK_STRENGTH_DB,
             predicate=fire_every_k_slots(3),
         )
+    if name == "ri_inflate":
+        return lambda: RIInflateAttack(strength=1, ri_max=4)
+    if name == "ri_deflate":
+        return lambda: RIDeflateAttack(strength=1, ri_min=1)
+    if name == "pmi_randomize":
+        return lambda: PMIRandomizeAttack(
+            codebook_sizes=default_codebook_sizes("type1_4port"),
+            seed=int(RUN_SEED),
+        )
+    if name == "harq_tamper":
+        return lambda: HARQTamperAttack(p_flip=0.5, seed=int(RUN_SEED))
     raise ValueError(f"Unknown attack: {name}")
 
 
@@ -441,7 +472,8 @@ def _trace_columns_identical(
 @pytest.mark.parametrize("baseline_name", ["olla", "salad"])
 def test_directional_rue_signatures(channel_name: str, baseline_name: str) -> None:
     """Acceptance gate (b): the four attacks produce the directional
-    RUE signatures from ``docs/metrics.md`` Sec. 4.2.
+    RUE signatures from ``docs/metrics.md`` Sec. 4.2, plus the Phase 3
+    Sprint 1 displaced-threat-surface signatures for SALAD.
 
     For each (channel x baseline), we run a paired experiment per
     attack class and assert qualitative directional inequalities.
@@ -470,6 +502,36 @@ def test_directional_rue_signatures(channel_name: str, baseline_name: str) -> No
     null values exactly. Asserting ``rue_waste_over > rue_waste_null``
     against SALAD would be asserting that SALAD reads CSI -- which
     would defeat its design and silently make it behave like OLLA.
+
+    Phase 3 Sprint 1: displaced threat surfaces
+    -------------------------------------------
+    The CSI-immunity finding above implies a *displaced threat
+    surface* -- if the adversary cannot reach SALAD via the CSI
+    report, where can they reach it? Sprint 1 adds three new
+    operators that exercise the candidate paths:
+
+    * ``ri_inflate`` / ``pmi_randomize`` -- perturb the rank /
+      precoder fields. In the SISO single-rank Sprint 1 harness
+      these reach the trace recorder (the new ``ri_attacked`` /
+      ``pmi_attacked`` columns split from the honest values) but
+      do *not yet* reach the per-layer SINR computation that drives
+      MCS, because the runner is still single-rank. Sprint 4's
+      Sionna PHY-driven SINR will lift the perturbation into the
+      per-layer SINR path, at which point HARQ outcomes diverge
+      from the null leg under SALAD and the strict "RUE flavors
+      must not collapse" form of the assertion will hold. Sprint 1
+      asserts the trace-column split (a real, present-day acceptance
+      gate) and explicitly asserts the MCS-immunity *as a Sprint 1
+      limitation* so a regression toward "SALAD reads CSI" is still
+      caught.
+    * ``harq_tamper`` -- the canonical displaced-threat-surface
+      operator. SALAD's only input is HARQ feedback, so flipping
+      ACK<->NACK *does* propagate to SALAD's update step and *does*
+      cause MCS divergence. We assert at least one slot's MCS
+      differs from the paired null leg, mirroring the
+      ``_osc_drives_mcs_divergence`` test for oscillatory under
+      OLLA. This is the empirical anchor for Sec. 5.5 of the
+      threat model.
 
     The OLLA branch keeps the directional inequalities, with two
     relaxations that account for finite-trace transients:
@@ -507,9 +569,9 @@ def test_directional_rue_signatures(channel_name: str, baseline_name: str) -> No
     rue_waste_null = rue_waste(null_paired.null_leg.records, params)
 
     # ------------------------------------------------------------------
-    # Run all four attack legs once. Branching on baseline happens
-    # below, but the runner cost dominates and we want the SALAD
-    # CSI-immunity assertion to cover all four attacks.
+    # Run all four Phase 2 attack legs once. Branching on baseline
+    # happens below, but the runner cost dominates and we want the
+    # SALAD CSI-immunity assertion to cover all four attacks.
     # ------------------------------------------------------------------
     over_kwargs = dict(base_kwargs)
     over_kwargs["attack_factory"] = _make_attack_factory("over_report")
@@ -530,6 +592,27 @@ def test_directional_rue_signatures(channel_name: str, baseline_name: str) -> No
     tail_kwargs["attack_factory"] = _make_attack_factory("targeted_tail")
     tail_kwargs["test_attack_label_id"] = _attack_id_of("targeted_tail")
     tail_paired = run_paired(**tail_kwargs)
+
+    # ------------------------------------------------------------------
+    # Phase 3 Sprint 1: RI / PMI / HARQ-tamper attack legs. See the
+    # docstring's "Phase 3 Sprint 1 displaced-threat-surface" block
+    # for what these attacks reach (and what they do not yet reach
+    # in the single-rank Sprint 1 harness).
+    # ------------------------------------------------------------------
+    ri_inflate_kwargs = dict(base_kwargs)
+    ri_inflate_kwargs["attack_factory"] = _make_attack_factory("ri_inflate")
+    ri_inflate_kwargs["test_attack_label_id"] = _attack_id_of("ri_inflate")
+    ri_inflate_paired = run_paired(**ri_inflate_kwargs)
+
+    pmi_kwargs = dict(base_kwargs)
+    pmi_kwargs["attack_factory"] = _make_attack_factory("pmi_randomize")
+    pmi_kwargs["test_attack_label_id"] = _attack_id_of("pmi_randomize")
+    pmi_paired = run_paired(**pmi_kwargs)
+
+    harq_kwargs = dict(base_kwargs)
+    harq_kwargs["attack_factory"] = _make_attack_factory("harq_tamper")
+    harq_kwargs["test_attack_label_id"] = _attack_id_of("harq_tamper")
+    harq_paired = run_paired(**harq_kwargs)
 
     if baseline_name == "salad":
         # SALAD is HARQ-only: under any CSI-only attack the per-slot
@@ -577,6 +660,88 @@ def test_directional_rue_signatures(channel_name: str, baseline_name: str) -> No
                 f"({channel_name}, salad) {label}: rue_waste diverged "
                 f"from null ({r_waste} vs {rue_waste_null})."
             )
+
+        # ------------------------------------------------------------------
+        # Phase 3 Sprint 1 displaced-threat-surface signatures.
+        # ------------------------------------------------------------------
+        # ri_inflate / pmi_randomize: in the SISO single-rank Sprint 1
+        # harness these attacks reach the trace recorder (the
+        # ri_attacked / pmi_attacked columns split from their honest
+        # counterparts) but do NOT yet reach the per-layer SINR
+        # computation that drives MCS. Sprint 4's Sionna PHY-driven
+        # SINR will lift the perturbation into the per-layer SINR
+        # path, at which point HARQ outcomes diverge from the null
+        # leg under SALAD and the strict "RUE flavors must not
+        # collapse" form of this assertion will hold. Sprint 1's
+        # acceptance gate is the trace-column split: the attack
+        # reached the schema even though SALAD did not act on it.
+        for label, paired in (
+            ("ri_inflate", ri_inflate_paired),
+            ("pmi_randomize", pmi_paired),
+        ):
+            # Trace-column split: at least one slot must show the
+            # honest-vs-attacked divergence in the relevant integer
+            # field. Otherwise the operator never reached the
+            # injector or the schema field was not populated.
+            test_records = paired.test_leg.records
+            if label == "ri_inflate":
+                divergent = sum(int(r.ri_attacked != r.ri_honest) for r in test_records)
+                field_name = "ri"
+            else:  # pmi_randomize
+                divergent = sum(int(r.pmi_attacked != r.pmi_honest) for r in test_records)
+                field_name = "pmi"
+            assert divergent > 0, (
+                f"({channel_name}, salad) {label}: no trace slot shows "
+                f"a honest-vs-attacked split on the {field_name} field. "
+                "Either the operator did not reach the injector or the "
+                "Phase 3 Sprint 1 schema fields are not being populated "
+                "by harness/offline_runner.step()."
+            )
+            # Sprint 1 limitation: MCS still bit-identical to null.
+            # This is the structural truth in the single-rank harness;
+            # Sprint 3 multi-rank wiring will lift it into divergence.
+            # We assert the limitation explicitly so a regression
+            # toward "SALAD reads CSI" would still be caught.
+            assert _trace_columns_identical(paired), (
+                f"({channel_name}, salad) {label}: MCS / code_rate / "
+                "decoded diverged from the paired null leg in the "
+                "Sprint 1 harness. Either SALAD started consuming the "
+                "reported CSI (regression) OR Sprint 3's multi-rank "
+                "wiring landed and the acceptance gate above should be "
+                "tightened to 'RUE flavors must NOT collapse'."
+            )
+
+        # harq_tamper is the displaced-threat-surface anchor. It IS
+        # the attack vanilla SALAD is reachable through (its only
+        # input is HARQ feedback). We assert at least one slot's MCS
+        # picks diverged between the attacked test leg and the paired
+        # null leg, which is the structural signature of an attack
+        # that reached SALAD's update path.
+        n_diff_harq, n_total_harq = _osc_drives_mcs_divergence(harq_paired)
+        assert n_diff_harq > 0, (
+            f"({channel_name}, salad) harq_tamper failed to reach "
+            f"SALAD's update path: 0/{n_total_harq} slots' MCS picks "
+            "diverged from the paired null leg. Either HARQTamperAttack "
+            "is not wired into the offline runner's apply_harq() call "
+            "site, or the Phase 3 Sprint 1 _SlotState.last_harq_tampered "
+            "carry-forward regressed."
+        )
+        # And the trace's harq_tampered column must show the
+        # ground-truth tampering events.
+        n_tampered = sum(int(r.harq_tampered) for r in harq_paired.test_leg.records)
+        assert n_tampered > 0, (
+            f"({channel_name}, salad) harq_tamper produced 0 tampered "
+            "slots in the test leg's trace. Either the operator's "
+            "apply_harq() RNG is not advancing or the runner is not "
+            "populating the harq_tampered column."
+        )
+        # Null leg sanity: no HARQ tampering events in the null leg.
+        n_tampered_null = sum(int(r.harq_tampered) for r in harq_paired.null_leg.records)
+        assert n_tampered_null == 0, (
+            f"({channel_name}, salad) harq_tamper null leg shows "
+            f"{n_tampered_null} tampered slots; the null leg must use "
+            "NullAttack and never tamper."
+        )
         return
 
     # ------------------------------------------------------------------
@@ -740,10 +905,24 @@ def test_hdf5_round_trip_real_trace(tmp_path: Path) -> None:
 @pytest.mark.parametrize("baseline_name", ["olla", "salad"])
 @pytest.mark.parametrize(
     "attack_name",
-    ["null", "over_report", "under_report", "oscillatory", "targeted_tail"],
+    [
+        # Phase 2 attacks (Sprint 5 acceptance gate).
+        "null",
+        "over_report",
+        "under_report",
+        "oscillatory",
+        "targeted_tail",
+        # Phase 3 Sprint 1 attacks (the wiring sanity-check matters
+        # here even though the directional signatures live in
+        # test_directional_rue_signatures and the Sprint 7 sweep).
+        "ri_inflate",
+        "ri_deflate",
+        "pmi_randomize",
+        "harq_tamper",
+    ],
 )
 def test_sweep_runs_to_completion(channel_name: str, baseline_name: str, attack_name: str) -> None:
-    """4 channels x 2 baselines x 5 attacks = 40 cases.
+    """4 channels x 2 baselines x 9 attacks = 72 cases.
 
     Each runs ``run_paired`` end to end and asserts only that the
     output trace has the expected length and structure. The

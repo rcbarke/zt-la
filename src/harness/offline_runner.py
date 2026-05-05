@@ -55,6 +55,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import numpy as np
 
+from attacks.base import AttackContext
 from harness.schema import (
     ATTACK_LABEL_REGISTRY,
     BASELINE_REGISTRY,
@@ -301,10 +302,17 @@ class _SlotState:
     everything that has to persist across slots: the prior
     ``harq_feedback``, the running last-seen MCS for the trace
     recorder, etc.
+
+    Phase 3 Sprint 1 extends the carryover with
+    ``last_harq_tampered``, the ground-truth label for whether the
+    feedback the controller is about to consume in this slot was
+    perturbed by :class:`attacks.harq_tamper.HARQTamperAttack` in
+    the previous slot's apply_harq call.
     """
 
     last_harq_feedback: int = -1
     last_mcs: int = 0
+    last_harq_tampered: bool = False
 
 
 def step(
@@ -395,10 +403,26 @@ def step(
     # was vacuously not in error) and carry MISSING_HARQ forward.
     if is_dl and num_re > 0:
         decoded = bool(float(harq_rng.random()) >= bler_predicted)
-        next_harq = 1 if decoded else 0
+        next_harq_pre_tamper = 1 if decoded else 0
     else:
         decoded = True
-        next_harq = -1
+        next_harq_pre_tamper = -1
+
+    # ---- Stage 6b: HARQ tampering (Phase 3 Sprint 1) ----------------
+    # The attack operator's apply_harq() perturbs the post-decode
+    # feedback BEFORE the controller sees it next slot. CSI-only
+    # operators inherit the pass-through default, so this call is a
+    # zero-cost no-op for them. Only :class:`HARQTamperAttack` (and
+    # the :class:`CompositeAttack` chains that wrap it) actually
+    # flip. The is_tampered flag is the ground-truth label that the
+    # verifier in Phase 5 supervises against.
+    harq_tamper_result = injector.attack.apply_harq(
+        decoded=decoded,
+        harq_feedback=int(next_harq_pre_tamper),
+        context=AttackContext(t=int(t)),
+    )
+    next_harq = int(harq_tamper_result.harq_feedback)
+    next_harq_tampered = bool(harq_tamper_result.is_tampered)
 
     # ---- Stage 7: RUE-relevant fields --------------------------------
     code_rate = mcs_to_code_rate(
@@ -445,10 +469,36 @@ def step(
         salad_sinr_estimate_db=float(salad_sinr_db),
         urllc_packet_present=bool(urllc_present),
         urllc_deadline_met=bool(urllc_met),
+        # Phase 3 Sprint 1 schema extensions ---------------------
+        # ri / pmi columns: honest-vs-attacked split as produced by
+        # the Sprint 1 RI / PMI tampering operators. CSI-only Phase 2
+        # operators (over_report, under_report, oscillatory,
+        # targeted_tail) leave these field-equal to the honest
+        # values via :func:`attacks.base.shift_report_by_db` which
+        # explicitly preserves ri / pmi.
+        ri_honest=int(honest.ri),
+        ri_attacked=int(attacked.ri),
+        pmi_honest=int(honest.pmi),
+        pmi_attacked=int(attacked.pmi),
+        # harq_tampered: reflects the tamper outcome on the feedback
+        # the controller consumed THIS slot, i.e. the prior slot's
+        # apply_harq result that propagated through state. CSI-only
+        # operators inherit the pass-through default and leave this
+        # False every slot.
+        harq_tampered=bool(state.last_harq_tampered),
+        # is_dl_layer_count: actual rank used for transmission. In
+        # the Sprint 1 single-rank harness this collapses to 1 on a
+        # scheduled DL slot and 0 otherwise. Sprint 3's multi-rank
+        # runner will lift this to the controller-selected rank.
+        is_dl_layer_count=1 if (is_dl and num_re > 0) else 0,
     )
 
-    # Carry forward state for the next slot.
+    # Carry forward state for the next slot. Phase 3 Sprint 1 also
+    # carries the harq-tampered flag so the next slot's record
+    # accurately labels what was done to the feedback the next
+    # controller call will consume.
     state.last_harq_feedback = int(next_harq)
+    state.last_harq_tampered = bool(next_harq_tampered)
     state.last_mcs = int(mcs_int)
 
     return record

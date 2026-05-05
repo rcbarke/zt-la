@@ -10,4 +10,4 @@ Bump when:
   * a Wheatley-CSI dataset release changes the trace schema.
 """
 
-__version__ = "0.2.0.dev0"  # Phase 2: link adaptation test harness
+__version__ = "0.3.0.dev0"  # Phase 3: link adaptation test harness enhancements and Wheatley CSI dataset generation

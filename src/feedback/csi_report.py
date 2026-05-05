@@ -154,6 +154,30 @@ class CSIReport:
     SALAD so the link-adaptation layer addresses the matching
     BLER curves."""
 
+    # -- Phase 3 Sprint 1 extensions: RI / PMI fields ------------------
+    # Added as keyword fields with defaults so every Phase 2 call site
+    # that constructs a CSIReport without passing these continues to
+    # work. The defaults match the Phase 2 SISO single-layer
+    # assumption: rank 1 with codebook entry 0. Phase 3 Sprint 3 will
+    # wire the multi-rank reporter that populates them from the
+    # per-UE channel matrix; Sprint 1's RI/PMI attack operators
+    # perturb them via :func:`attacks.base.replace_ri` and
+    # :func:`attacks.base.replace_pmi`.
+    ri: int = 1
+    """Rank Indicator (1..ri_max). Default ``1`` matches the Phase 2
+    SISO single-layer assumption. Phase 3 multi-rank reporters set
+    this from the channel matrix's effective rank; the
+    :class:`attacks.ri_inflate.RIInflateAttack` and
+    :class:`attacks.ri_deflate.RIDeflateAttack` operators perturb
+    it with bounds clipping."""
+
+    pmi: int = 0
+    """Precoding Matrix Indicator (codebook index). Default ``0`` is
+    the trivial codebook entry for SISO. Phase 3 multi-rank reporters
+    return the type-1 single-panel codebook index conditioned on the
+    current RI; :class:`attacks.pmi_randomize.PMIRandomizeAttack`
+    perturbs it with a uniform draw from the codebook."""
+
 
 # ---------------------------------------------------------------------------
 # Configuration dataclass
