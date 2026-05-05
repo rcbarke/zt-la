@@ -61,9 +61,9 @@ Average throughput is therefore an incomplete measure of harm. The headline tele
 
 ---
 
-## 5. The Four Attack Classes
+## 5. The Five Attack Classes
 
-The four classes are intentionally simple and parameterized so that they can be reproduced across Sionna offline, SRK online, and future OTA experiments while still capturing the scheduler effects exposed by CSI tampering and URLLC link-adaptation sensitivity.
+Sections 5.1–5.4 enumerate the four CSI-tampering classes that motivated Phase 2 of Closing the Loop. Section 5.5 adds a fifth class — HARQ tampering — introduced in Phase 3 Sprint 0 to cover the *displaced threat surface* that the SALAD-immunity finding from Phase 2 surfaces: a controller that does not consume the CSI report (vanilla CQI-agnostic SALAD) is structurally inert against the first four classes at the MCS layer, but remains reachable through its only input. All five classes are intentionally simple and parameterized so that they can be reproduced across Sionna offline, SRK online, and future OTA experiments while still capturing the scheduler effects exposed by CSI / HARQ tampering and URLLC link-adaptation sensitivity.
 
 ### 5.1 Over-reporting
 
@@ -75,6 +75,12 @@ x̂_t  =  f_rep(x_t)  +  (+δ_over)         # CQI / SINR offset
 RÎ_t  =  min(RI_max, RI_t + Δr_over)     # rank inflation
 ```
 Tampering strength sweeps over 0–15 dB equivalent CQI/SINR offset.
+
+**Variants realized in the harness.** The two equations above describe two physically distinct attack surfaces and are exposed as separate operators in `src/attacks/`:
+
+- **`over_report`** — CQI/SINR-only. The honest CQI is shifted by a strength-parameterized integer offset; `ri_honest` and `pmi_honest` are passed through unchanged. This is the operator named in Phase 2 Sprint 4.
+- **`ri_inflate`** — rank-only. The honest RI is shifted upward by `Δr_over` and clipped to `min(RI_max, RI_t + Δr_over)`; CQI is passed through unchanged. This is the integer-field analog of `over_report` and lands in Phase 3 Sprint 1. It hits the spatial-multiplexing path that vanilla SALAD does not govern, so it is the operator the verifier's RI-plausibility head is trained against.
+- **`composite{over_report, ri_inflate}`** — both fields shifted in lockstep, matching the joint formalization above. This is the operator that most closely reproduces a malicious-UE policy that lies about every reportable channel-quality field at once.
 
 **Scheduler effect.** The scheduler selects an aggressive MCS or rank that the channel cannot support.
 
@@ -91,6 +97,12 @@ Tampering strength sweeps over 0–15 dB equivalent CQI/SINR offset.
 x̂_t  =  f_rep(x_t)  +  (−δ_under)
 RÎ_t  =  max(1, RI_t − Δr_under)
 ```
+
+**Variants realized in the harness.** Symmetric to Sec. 5.1:
+
+- **`under_report`** — CQI/SINR-only. CQI shifted downward by a strength-parameterized integer offset; rank and PMI passed through.
+- **`ri_deflate`** — rank-only. RI shifted downward by `Δr_under` and clipped to `max(1, RI_t − Δr_under)`. The dual of `ri_inflate`: it forces the scheduler off any spatial-multiplexing layer the channel could in fact support, even if the CQI report itself remains plausible. RI-deflation is the operator under which `RUE_sched` drops sharpest while `RUE_good` may stay near baseline (the resource-waste signature in `metrics.md` Sec. 4.2.5).
+- **`composite{under_report, ri_deflate}`** — joint variant.
 
 **Scheduler effect.** The scheduler selects an unnecessarily conservative MCS / rank.
 
@@ -129,6 +141,22 @@ where `event(·)` is a stealthy trigger function calibrated to fire below the ve
 
 ---
 
+### 5.5 HARQ tampering
+
+**Reported feedback behavior.** The adversary intercepts the post-decode HARQ ACK/NACK on the gNB-internal feedback path and probabilistically flips it before it reaches the controller. This is structurally distinct from the four CSI-tampering classes above: HARQ is a gNB-observable signal rather than a UE report, and its corruption requires a different threat-actor capability — a man-in-the-middle on the post-decode feedback path, a compromised L2 stack at the gNB, or a malicious xApp / rApp in an O-RAN deployment that owns the HARQ telemetry pipe.
+
+**Formalization.** Let `decoded_t ∈ {0, 1}` be the PHY-truth decode outcome at slot `t` and let `p_flip ∈ [0, 0.5]` be the tampering strength (a flip probability). Draw `b_t ∼ Bernoulli(p_flip)` independently per slot. Then:
+```
+harq_t  =  decoded_t  XOR  b_t          # flip ACK <-> NACK with prob p_flip
+```
+The trace records both `decoded_t` (PHY truth) and `harq_tampered_t = b_t` (ground-truth label) so the verifier in Phase 5 can be supervised against the actual tampering event rather than a derived consistency proxy.
+
+**Scheduler effect.** OLLA's offset `Δ_t` is updated in the wrong direction at exactly the slots `b_t = 1`; SALAD's effective-SINR estimator drifts because its only input has been corrupted. Crucially, this is the **only attack surface vanilla CQI-agnostic SALAD exposes at the MCS layer**: SALAD does not consume the CSI report, so the four CSI-tampering classes (Secs. 5.1–5.4) are structurally inert against it (the immunity finding from Phase 2's integration tests). HARQ tampering is therefore the *displaced threat surface* the SALAD-immunity finding implies must exist if the adversary's goal is to bias SALAD's MCS decisions — the dual that Zero-Trust framing must address for the paper's defense to have empirical purchase against both classes of link-adaptation controllers (CSI-consuming controllers like OLLA and SALAD-CQI; HARQ-only consumers like vanilla SALAD).
+
+**URLLC harm.** Same family as oscillatory CSI tampering — non-convergence, MCS jitter, tail-latency growth from unstable retransmission patterns — but reachable on a controller that the four CSI-only operators above cannot move. The Phase 3 Sprint 7 acceptance gate asserts that under `harq_tamper.p=0.2` on vanilla SALAD, the `mcs` column does diverge from the paired null leg, providing the empirical anchor for the displaced-threat-surface claim.
+
+---
+
 ## 6. Attack Class Summary
 
 The following table mirrors Table I in the paper.
@@ -139,6 +167,7 @@ The following table mirrors Table I in the paper.
 | Under-reporting | CQI/RI/SINR too low | Conservative MCS or rank | Throughput collapse; resource waste |
 | Oscillatory | Feedback alternates across regimes | OLLA/SALAD instability | Non-convergence; MCS jitter |
 | Targeted-tail | Rare strategic lies near critical events | Deadline-sensitive mis-scheduling | Stealthy URLLC denial of service |
+| HARQ tampering | ACK/NACK probabilistically flipped on the gNB-internal feedback path | OLLA offset / SALAD SINR drift in wrong direction | Non-convergence on the SALAD-reachable threat surface |
 
 ---
 

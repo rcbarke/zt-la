@@ -61,6 +61,9 @@ __all__ = [
     "DTYPE_MAP",
     "SCHEMA_VERSION",
     "WheatleyCSIRecord",
+    "default_attack_label_registry",
+    "default_baseline_registry",
+    "default_channel_registry",
     "load_trace_hdf5",
     "record_to_dict",
     "records_from_columns",
@@ -71,18 +74,56 @@ __all__ = [
 
 #: Schema version string. Bump on incompatible changes; readers should
 #: validate before parsing.
-SCHEMA_VERSION: str = "1.0"
+#:
+#: ``1.0`` -- Phase 2 Sprint 5 baseline (28 fields, 4 attack classes).
+#: ``1.1`` -- Phase 3 Sprint 0 extension. Adds RI/PMI honest+attacked
+#: columns, ``harq_tampered`` boolean, ``is_dl_layer_count`` for
+#: rank > 1, plus the ``harq_tamper`` / ``ri_inflate`` /
+#: ``ri_deflate`` / ``ri_oscillatory`` / ``pmi_randomize`` /
+#: ``composite`` attack labels and the ``salad_cqi`` baseline.
+#: Phase 2 readers see the new datasets but ignore them; Phase 3
+#: readers consume them as first-class features.
+SCHEMA_VERSION: str = "1.1"
 
 
 #: Default attack-label integer enum. Mirrors :mod:`attacks` and the
 #: table in ``docs/threat_model.md`` Sec. 6. Persisted as the
 #: ``attack_label_registry`` HDF5 attribute on every trace.
+#:
+#: IDs ``0..4`` are the Phase 2 Sprint 5 baseline operators (null
+#: plus the four CSI-tampering classes). IDs ``5..10`` are the
+#: Phase 3 Sprint 0 extensions:
+#:
+#: * ``harq_tamper``    -- probabilistic ACK/NACK flip. The dual of
+#:   CSI tampering: it is the only input vanilla SALAD consumes, so
+#:   it is the displaced threat surface that the SALAD-immunity
+#:   finding from Phase 2 surfaces.
+#: * ``ri_inflate``     -- RI shift upward (rank inflation), the
+#:   integer-field analog of ``over_report`` per
+#:   ``docs/threat_model.md`` Sec. 5.1.
+#: * ``ri_deflate``     -- RI shift downward, the integer-field
+#:   analog of ``under_report`` per Sec. 5.2.
+#: * ``ri_oscillatory`` -- RI alternation across regimes (rank
+#:   thrash). Same shape as ``oscillatory`` (Sec. 5.3) but on the
+#:   spatial-multiplexing field rather than CQI.
+#: * ``pmi_randomize``  -- uniform-random PMI from the codebook.
+#:   Hits the precoder selection path that vanilla SALAD does not
+#:   govern (Sec. 5 expansion).
+#: * ``composite``      -- chain of operators applied in declaration
+#:   order; e.g. ``over_report + ri_inflate`` is one attack from the
+#:   harness's perspective.
 ATTACK_LABEL_REGISTRY: dict[int, str] = {
     0: "null",
     1: "over_report",
     2: "under_report",
     3: "oscillatory",
     4: "targeted_tail",
+    5: "harq_tamper",
+    6: "ri_inflate",
+    7: "ri_deflate",
+    8: "ri_oscillatory",
+    9: "pmi_randomize",
+    10: "composite",
 }
 
 
@@ -98,12 +139,17 @@ CHANNEL_REGISTRY: dict[int, str] = {
 
 #: Default link-adaptation baseline integer enum. Sprint 5 wires
 #: OLLA and SALAD; ``hard_guard_olla`` / ``ppo_zt_la`` will be added
-#: in later sprints.
+#: in later sprints. Phase 3 Sprint 0 adds ``salad_cqi`` -- the
+#: SALAD variant that consumes the CSI report as a gamma^rep offset
+#: per Wiesmayr et al. 2025, Sec. III-A Remark, so the harness can
+#: distinguish vanilla SALAD's MCS-layer immunity from SALAD-CQI's
+#: OLLA-style susceptibility under direct CSI tampering.
 BASELINE_REGISTRY: dict[int, str] = {
     0: "olla",
     1: "salad",
     2: "hard_guard_olla",
     3: "ppo_zt_la",
+    4: "salad_cqi",
 }
 
 
@@ -257,6 +303,59 @@ class WheatleyCSIRecord:
     delivered within its deadline. ``False`` if no packet was
     scheduled (vacuously)."""
 
+    # -- Block 8: Phase 3 Sprint 0 extensions --------------------------
+    # These fields exist to support the new attack classes
+    # (``harq_tamper``, ``ri_inflate``, ``ri_deflate``,
+    # ``ri_oscillatory``, ``pmi_randomize``, ``composite``) and the
+    # multi-rank runner extension in Sprint 3. They are placed at
+    # the end of the dataclass with defaults so Phase 2 code paths
+    # that instantiate records explicitly do not break; any new
+    # writer should set them to the actual reporter / attack outputs.
+    ri_honest: int = 1
+    """Honest Rank Indicator (1..RI_max). Default ``1`` matches the
+    Phase 2 single-layer SISO assumption. The Phase 3 multi-UE /
+    multi-rank runner sets this from the honest reporter's RI head
+    (codebook-based selection over the per-UE channel matrix)."""
+
+    ri_attacked: int = 1
+    """Rank Indicator after the attack operator. Equal to
+    ``ri_honest`` on null legs, on slots where a stateful operator
+    did not fire, and on every CSI-only attack class. The
+    ``ri_inflate`` / ``ri_deflate`` / ``ri_oscillatory`` /
+    ``composite`` operators perturb this field with bounds clipping
+    (``min(RI_max, RI + Delta_r)`` / ``max(1, RI - Delta_r)``) per
+    ``docs/threat_model.md`` Sec. 5.1 / 5.2."""
+
+    pmi_honest: int = 0
+    """Honest Precoding Matrix Indicator (codebook index). Default
+    ``0`` is the trivial codebook entry for SISO. Sprint 3 wires
+    the per-UE PMI selector that returns the index conditioned on
+    the current RI."""
+
+    pmi_attacked: int = 0
+    """PMI after the attack operator. Equal to ``pmi_honest`` on
+    null legs and on every non-PMI attack class. The
+    ``pmi_randomize`` operator draws a uniformly random codebook
+    index conditioned on ``ri_attacked`` per Sprint 1."""
+
+    harq_tampered: bool = False
+    """Whether the attacker flipped this slot's ACK/NACK before it
+    reached the controller. Distinct from ``harq_feedback`` (the
+    value the controller actually saw) and from ``decoded`` (the
+    PHY truth). Set by :mod:`attacks.harq_tamper`. ``True`` here
+    asserts the *displaced threat surface* the SALAD-immunity
+    finding surfaces: vanilla SALAD does not read the CSI report
+    but does read HARQ, so HARQ tampering is its only attack
+    surface (``docs/threat_model.md`` Sec. 5.5)."""
+
+    is_dl_layer_count: int = 0
+    """Number of MIMO layers active on this DL slot. ``0`` on
+    non-DL slots, otherwise equal to ``rank``. Phase 3's RUE
+    flavor weights and the verifier's per-layer plausibility head
+    consume this directly so they do not have to derive it from
+    ``is_dl_slot * rank``. ``uint8`` on disk; rank in 5G NR is
+    bounded by 8."""
+
 
 # ---------------------------------------------------------------------------
 # Field dtype catalog
@@ -296,6 +395,16 @@ DTYPE_MAP: dict[str, np.dtype] = {
     "salad_sinr_estimate_db": np.dtype(np.float64),
     "urllc_packet_present": np.dtype(np.bool_),
     "urllc_deadline_met": np.dtype(np.bool_),
+    # -- Phase 3 Sprint 0 extensions ---------------------------------
+    # uint8 is sufficient: RI is 1..8 in 5G NR, the type-1 single-
+    # panel codebook for up to 4 antenna ports has well under 256
+    # entries, and is_dl_layer_count is bounded by rank.
+    "ri_honest": np.dtype(np.uint8),
+    "ri_attacked": np.dtype(np.uint8),
+    "pmi_honest": np.dtype(np.uint8),
+    "pmi_attacked": np.dtype(np.uint8),
+    "harq_tampered": np.dtype(np.bool_),
+    "is_dl_layer_count": np.dtype(np.uint8),
 }
 
 
@@ -467,9 +576,7 @@ def load_trace_hdf5(
         columns: dict[str, np.ndarray] = {}
         for name in DTYPE_MAP:
             if name not in f:
-                raise KeyError(
-                    f"load_trace_hdf5: required dataset '{name}' " f"missing from {path}"
-                )
+                raise KeyError(f"load_trace_hdf5: required dataset '{name}' missing from {path}")
             columns[name] = np.asarray(f[name][:])
 
     records = records_from_columns(columns)
@@ -515,3 +622,38 @@ def record_to_dict(record: WheatleyCSIRecord) -> dict[str, Any]:
     order, which is also the on-disk dataset order.
     """
     return asdict(record)
+
+
+# ---------------------------------------------------------------------------
+# Default-registry accessors
+# ---------------------------------------------------------------------------
+#
+# The module-level ``ATTACK_LABEL_REGISTRY`` / ``BASELINE_REGISTRY`` /
+# ``CHANNEL_REGISTRY`` dicts are the canonical defaults, but exposing
+# them directly lets callers mutate the module-level state by
+# accident (e.g. ``ATTACK_LABEL_REGISTRY[99] = "test"`` in a test).
+# The helpers below return defensive shallow copies so each caller
+# gets an independent dict. Phase 3 Sprint 0 introduces them so the
+# Sprint 1+ tests can assert "the canonical defaults contain X" via
+# a stable accessor name without depending on module-level mutation
+# discipline.
+
+
+def default_attack_label_registry() -> dict[int, str]:
+    """Return a fresh copy of :data:`ATTACK_LABEL_REGISTRY`.
+
+    Used by tests and by the offline runner when it needs to record
+    "what the canonical mapping was at write time" without risking
+    aliasing the module-level dict.
+    """
+    return dict(ATTACK_LABEL_REGISTRY)
+
+
+def default_baseline_registry() -> dict[int, str]:
+    """Return a fresh copy of :data:`BASELINE_REGISTRY`."""
+    return dict(BASELINE_REGISTRY)
+
+
+def default_channel_registry() -> dict[int, str]:
+    """Return a fresh copy of :data:`CHANNEL_REGISTRY`."""
+    return dict(CHANNEL_REGISTRY)
