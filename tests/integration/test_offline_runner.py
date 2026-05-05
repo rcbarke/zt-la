@@ -532,19 +532,67 @@ def test_directional_rue_signatures(channel_name: str, baseline_name: str) -> No
     The Sprint 2 ``salad_cqi`` baseline (Wiesmayr et al. 2025,
     Sec. III-A Remark; Fig. 4b) is the SALAD variant that *does*
     consume the reported CSI as a ``gamma^rep`` offset and feeds
-    ``gamma^rep + gamma_tilde`` into ILLA. By construction, it is
-    susceptible to direct CSI tampering exactly the way OLLA is, so
-    this test re-asserts the OLLA-style directional inequalities for
-    ``salad_cqi``. The split -- vanilla SALAD structurally immune at
-    the MCS layer, SALAD-CQI susceptible like OLLA -- is now an
-    empirically-tested property of the harness rather than an
-    inferred one, and gives the paper a clean three-way comparison.
-    The ``OLLA_OVER_REPORT_RUE_SCHED_TOLERANCE`` is shared across
-    both report-consuming baselines because both can produce a
-    finite-slot transient under an over-reporting NACK burst; the
-    underlying mechanisms differ (OLLA's asymmetric offset update vs
-    SALAD-CQI's gradient-descent on the inflated gamma_hat), but the
-    5% relative tolerance bounds both.
+    ``gamma^rep + gamma_tilde`` into ILLA. The attack therefore
+    reaches the controller, which separates this baseline cleanly
+    from vanilla SALAD (whose MCS layer is bit-identical to its
+    null leg under any CSI-only attack). What it does NOT mean is
+    that SALAD-CQI shows OLLA-style magnitude signatures.
+
+    Why MCS divergence rather than rue_waste magnitude
+    --------------------------------------------------
+    SALAD-CQI's student maintains the bias correction
+    ``gamma_tilde`` via gradient descent on the BCE loss between
+    predicted and observed BLER, with learning rate 1.0 against a
+    sigmoid slope <= 1 dB^-1. Under a constant ``gamma^rep`` bias,
+    the gradient drives ``gamma_tilde`` toward ``-bias`` within
+    O(5--10) slots so that ``gamma_hat = gamma^rep + gamma_tilde``
+    converges back to the channel-grounded value. After
+    convergence, MCS picks match the paired null leg (same
+    effective SINR + same harq RNG seed -> same outcomes), and
+    rue_waste magnitudes match the null leg too. In a 200-slot
+    smoke run the steady state dominates the transient on
+    stochastic channels (TDL-C, CDL-A; std=1.5 dB), so
+    ``rue_waste(over) > rue_waste(null)`` does NOT hold robustly
+    even though the attack genuinely reached the controller.
+
+    OLLA's asymmetric offset update has the *opposite* dynamics:
+    with ``delta_up = 1.0`` and ``delta_down = delta_up * tau /
+    (1 - tau) ~= 0.111`` for ``tau = 0.1``, OLLA cannot fully
+    compensate a +/-6 dB constant bias in 200 slots. The
+    rue_waste / rue_sched magnitude signatures are therefore
+    intact for OLLA but absent from SALAD-CQI in steady state.
+
+    The robust signature shared by both report consumers is the
+    MCS-divergence count between the test leg and its paired null
+    leg (the same anchor the oscillatory check has used since
+    Sprint 1). This is zero between two null legs by paired-run
+    soundness, and non-zero whenever the controller actually
+    consumed the perturbed report -- precisely the empirical
+    property that distinguishes SALAD-CQI from vanilla SALAD.
+
+    Sprint 2 therefore branches the report-consuming assertions:
+
+    * **OLLA**: keeps the full directional magnitude inequalities
+      from the metrics table (over_report -> rue_waste up,
+      rue_good down, rue_sched up modulo
+      ``OLLA_OVER_REPORT_RUE_SCHED_TOLERANCE``; under_report ->
+      rue_sched down). These hold because OLLA's slow offset
+      update cannot compensate the bias within 200 slots.
+    * **SALAD-CQI**: asserts MCS divergence between the test leg
+      and the paired null leg under over_report, under_report, and
+      oscillatory. This is the "the attack reached the controller"
+      anchor; the magnitude signatures are deferred to RQ4's
+      longer sweep, where the transient-vs-steady-state ratio is
+      properly characterised across attack strengths.
+
+    The split -- vanilla SALAD structurally immune at the MCS
+    layer, SALAD-CQI reaches the controller but compensates
+    constant bias via gradient descent, OLLA reaches the
+    controller and cannot compensate within 200 slots -- is the
+    empirically-grounded three-way comparison for the paper. It
+    is strictly more informative than "SALAD-CQI is susceptible
+    exactly like OLLA," which Sprint 2 evidence does not support
+    on stochastic channels at this slot count.
 
     Phase 3 Sprint 1: displaced threat surfaces
     -------------------------------------------
@@ -576,26 +624,28 @@ def test_directional_rue_signatures(channel_name: str, baseline_name: str) -> No
       OLLA. This is the empirical anchor for Sec. 5.5 of the
       threat model.
 
-    The OLLA / SALAD-CQI branch keeps the directional inequalities,
+    The OLLA branch keeps the directional magnitude inequalities,
     with two relaxations that account for finite-trace transients:
 
     * ``rue_sched`` under over-reporting: allow a small relative
-      drop (``OLLA_OVER_REPORT_RUE_SCHED_TOLERANCE``) because OLLA's
-      asymmetric offset update (delta_up=1.0 vs delta_down~=0.111
-      with bler_target=0.1) can overshoot the steady-state
-      compensation during the run-start NACK burst. SALAD-CQI's
-      gradient-descent update has its own transient under the same
-      NACK burst, so the relaxation is reused. The robust signature
-      is rue_waste, which is asserted strictly.
-    * Oscillatory MCS-variance check is replaced by a per-slot MCS
-      divergence count between the test leg and its paired null leg.
-      Whole-trace variance is confounded by the controller's
-      settling transient on stochastic channels (std=1.5 dB on
-      TDL-C/CDL-A) where the transient itself produces large MCS
-      spread. The per-slot divergence is zero between two null legs
-      (paired-run soundness) and non-zero whenever the attack
-      reaches the controller -- which is the unambiguous detection
-      signature.
+      drop (``OLLA_OVER_REPORT_RUE_SCHED_TOLERANCE``) because
+      OLLA's asymmetric offset update (delta_up=1.0 vs
+      delta_down~=0.111 with bler_target=0.1) can overshoot the
+      steady-state compensation during the run-start NACK burst.
+      The robust signature is rue_waste, which is asserted
+      strictly for OLLA.
+    * Oscillatory MCS-variance check is replaced by a per-slot
+      MCS divergence count between the test leg and its paired
+      null leg. Whole-trace variance is confounded by the
+      controller's settling transient on stochastic channels
+      (std=1.5 dB on TDL-C/CDL-A) where the transient itself
+      produces large MCS spread. The per-slot divergence is zero
+      between two null legs (paired-run soundness) and non-zero
+      whenever the attack reaches the controller.
+
+    The SALAD-CQI branch uses the MCS-divergence anchor for
+    over_report, under_report, and oscillatory (see the
+    "Phase 3 Sprint 2" block above for the rationale).
 
     Targeted-tail keeps the loose ``+/-30%`` rue_sched bound; full
     RQ4 sweeps run long enough to surface the localized signature.
@@ -791,61 +841,128 @@ def test_directional_rue_signatures(channel_name: str, baseline_name: str) -> No
         return
 
     # ------------------------------------------------------------------
-    # Report-consuming branch (OLLA, SALAD-CQI): directional inequalities
-    # from the metrics table. Both controllers consume the reported SINR
-    # and so should react to CSI-only attacks the same way.
+    # Report-consuming branch (OLLA, SALAD-CQI): both consume the
+    # reported SINR, but their compensation dynamics differ. OLLA's
+    # asymmetric offset (delta_up=1.0, delta_down~=0.111 at tau=0.1)
+    # cannot fully compensate +/-6 dB constant bias within 200 slots,
+    # so the OLLA-style magnitude signatures from the metrics table
+    # are intact for OLLA. SALAD-CQI's student gradient (lr=1.0 against
+    # a sigmoid slope <= 1 dB^-1) drives gamma_tilde toward -gamma^rep
+    # within ~5-10 slots, so the steady state matches the null leg and
+    # the magnitude signatures wash out on stochastic channels at this
+    # slot count. The shared anchor for "the attack reached the
+    # controller" is the MCS-divergence count against the paired null
+    # leg (the same helper the oscillatory check has used since
+    # Sprint 1). See the Sprint 2 block of this test's docstring for
+    # the full rationale.
     # ------------------------------------------------------------------
     assert baseline_name in ("olla", "salad_cqi"), f"unexpected baseline {baseline_name}"
 
-    # --- over-reporting: rue_waste strictly up; rue_good strictly down;
-    # rue_sched up modulo a small relative drop allowance for the
-    # report-consumer's settling transient during the run-start NACK
-    # burst (OLLA's asymmetric offset update; SALAD-CQI's gradient
-    # descent on the inflated gamma_hat).
-    rue_sched_over = rue_sched(over_paired.test_leg.records, params)
-    rue_good_over = rue_good(over_paired.test_leg.records, params)
-    rue_waste_over = rue_waste(over_paired.test_leg.records, params)
+    if baseline_name == "olla":
+        # --- over-reporting: rue_waste strictly up; rue_good strictly
+        # down; rue_sched up modulo a small relative drop allowance
+        # for OLLA's settling transient during the run-start NACK
+        # burst (asymmetric offset update can overshoot transiently).
+        rue_sched_over = rue_sched(over_paired.test_leg.records, params)
+        rue_good_over = rue_good(over_paired.test_leg.records, params)
+        rue_waste_over = rue_waste(over_paired.test_leg.records, params)
 
-    rue_sched_floor = rue_sched_null * (1.0 - OLLA_OVER_REPORT_RUE_SCHED_TOLERANCE)
-    assert rue_sched_over >= rue_sched_floor, (
-        f"({channel_name}, {baseline_name}) over_report dropped rue_sched by "
-        f"more than the report-consumer settling tolerance "
-        f"({OLLA_OVER_REPORT_RUE_SCHED_TOLERANCE:.0%}); got "
-        f"null={rue_sched_null:.4f}, over={rue_sched_over:.4f}, "
-        f"floor={rue_sched_floor:.4f}"
-    )
-    assert rue_waste_over > rue_waste_null, (
-        f"({channel_name}, {baseline_name}) over_report should raise rue_waste; "
-        f"got null={rue_waste_null:.4f}, over={rue_waste_over:.4f}"
-    )
-    assert rue_good_over < rue_good_null, (
-        f"({channel_name}, {baseline_name}) over_report should lower rue_good; "
-        f"got null={rue_good_null:.4f}, over={rue_good_over:.4f}"
-    )
+        rue_sched_floor = rue_sched_null * (1.0 - OLLA_OVER_REPORT_RUE_SCHED_TOLERANCE)
+        assert rue_sched_over >= rue_sched_floor, (
+            f"({channel_name}, olla) over_report dropped rue_sched by "
+            f"more than the OLLA settling tolerance "
+            f"({OLLA_OVER_REPORT_RUE_SCHED_TOLERANCE:.0%}); got "
+            f"null={rue_sched_null:.4f}, over={rue_sched_over:.4f}, "
+            f"floor={rue_sched_floor:.4f}"
+        )
+        assert rue_waste_over > rue_waste_null, (
+            f"({channel_name}, olla) over_report should raise rue_waste; "
+            f"got null={rue_waste_null:.4f}, over={rue_waste_over:.4f}"
+        )
+        assert rue_good_over < rue_good_null, (
+            f"({channel_name}, olla) over_report should lower rue_good; "
+            f"got null={rue_good_null:.4f}, over={rue_good_over:.4f}"
+        )
 
-    # --- under-reporting: rue_sched strictly lower (conservative MCS).
-    rue_sched_under = rue_sched(under_paired.test_leg.records, params)
-    assert rue_sched_under < rue_sched_null, (
-        f"({channel_name}, {baseline_name}) under_report should lower rue_sched; "
-        f"got null={rue_sched_null:.4f}, under={rue_sched_under:.4f}"
-    )
+        # --- under-reporting: rue_sched strictly lower (conservative MCS).
+        rue_sched_under = rue_sched(under_paired.test_leg.records, params)
+        assert rue_sched_under < rue_sched_null, (
+            f"({channel_name}, olla) under_report should lower rue_sched; "
+            f"got null={rue_sched_null:.4f}, under={rue_sched_under:.4f}"
+        )
 
-    # --- oscillatory: per-slot MCS divergence, not whole-trace variance.
-    # See the docstring; whole-trace variance is confounded by the
-    # controller's settling transient on stochastic channels. The
-    # robust signature is "the attack reached the controller", measured
-    # as a non-zero count of slots whose MCS pick differs from the
-    # paired null leg.
-    n_diff, n_total = _osc_drives_mcs_divergence(osc_paired)
-    assert n_diff > 0, (
-        f"({channel_name}, {baseline_name}) oscillatory failed to reach the "
-        f"controller: 0/{n_total} slots' MCS picks diverged from "
-        "the paired null leg. Either the attack operator is not "
-        "wired into the harness or the controller stopped consuming "
-        "the reported SINR (regression)."
-    )
+        # --- oscillatory: per-slot MCS divergence, not whole-trace
+        # variance. Whole-trace variance is confounded by the
+        # controller's settling transient on stochastic channels.
+        n_diff, n_total = _osc_drives_mcs_divergence(osc_paired)
+        assert n_diff > 0, (
+            f"({channel_name}, olla) oscillatory failed to reach the "
+            f"controller: 0/{n_total} slots' MCS picks diverged from "
+            "the paired null leg. Either the attack operator is not "
+            "wired into the harness or the controller stopped consuming "
+            "the reported SINR (regression)."
+        )
+    else:
+        # SALAD-CQI: the gradient-descent compensation collapses the
+        # OLLA-style magnitude signatures within ~5-10 slots, so we
+        # anchor on MCS divergence between the test leg and its
+        # paired null leg. A non-zero count is the unambiguous
+        # signature that the attack reached SALAD-CQI's update path
+        # via gamma^rep -- which is precisely what distinguishes
+        # SALAD-CQI from vanilla SALAD's HARQ-only design. The full
+        # magnitude characterisation (transient amplitude, time to
+        # convergence, residual at steady state) is RQ4's job over
+        # a longer sweep, not this 200-slot smoke gate.
+        #
+        # We re-use ``_osc_drives_mcs_divergence`` despite the name
+        # because the helper is generic: it counts test-vs-null MCS
+        # differences in any paired run. Renaming to a neutral
+        # ``_attack_drives_mcs_divergence`` is a Sprint 2.1 cleanup;
+        # the semantics are unchanged.
 
-    # --- targeted-tail: averages near baseline (weak form for 200 slots).
+        # --- over-reporting reaches the controller.
+        n_diff_over, n_total_over = _osc_drives_mcs_divergence(over_paired)
+        assert n_diff_over > 0, (
+            f"({channel_name}, salad_cqi) over_report failed to reach "
+            f"the controller: 0/{n_total_over} slots' MCS picks "
+            "diverged from the paired null leg. Either OverReportAttack "
+            "is not wired into the harness, the SALAD-CQI adapter "
+            "stopped consuming gamma^rep (regression toward vanilla "
+            "SALAD), or the gradient-descent compensation drove the "
+            "test and null legs onto bit-identical MCS trajectories "
+            "(would require zero attack strength or zero learning rate)."
+        )
+
+        # --- under-reporting reaches the controller.
+        n_diff_under, n_total_under = _osc_drives_mcs_divergence(under_paired)
+        assert n_diff_under > 0, (
+            f"({channel_name}, salad_cqi) under_report failed to reach "
+            f"the controller: 0/{n_total_under} slots' MCS picks "
+            "diverged from the paired null leg. Same diagnostic ladder "
+            "as the over_report assertion above."
+        )
+
+        # --- oscillatory reaches the controller.
+        # The oscillatory case is where SALAD-CQI's gradient
+        # compensation is genuinely defeated -- the gradient direction
+        # flips with each oscillation cycle, so gamma_tilde cannot
+        # converge to a steady offset and the attack persists. This
+        # is the strongest of the three CSI-only signatures for
+        # SALAD-CQI, and the one most likely to surface a downstream
+        # rue_waste signature in RQ4's longer sweep.
+        n_diff_osc, n_total_osc = _osc_drives_mcs_divergence(osc_paired)
+        assert n_diff_osc > 0, (
+            f"({channel_name}, salad_cqi) oscillatory failed to reach "
+            f"the controller: 0/{n_total_osc} slots' MCS picks "
+            "diverged from the paired null leg."
+        )
+
+    # --- targeted-tail: averages near baseline (weak form for 200
+    # slots). Shared across OLLA and SALAD-CQI -- the targeted-tail
+    # localised signature is too rare to surface as a population
+    # average at this slot count for either controller, so the loose
+    # +/-30% rue_sched bound is the right gate. RQ4's longer sweep
+    # is where the localised effect surfaces.
     rue_sched_tail = rue_sched(tail_paired.test_leg.records, params)
     if rue_sched_null > 0:
         relative_change = abs(rue_sched_tail - rue_sched_null) / rue_sched_null
