@@ -3,7 +3,7 @@
 Sionna PHY model wrappers and Sionna RT scene generation. CIR export
 and the SRK CIR translator shim land in Phase 9.
 
-Public API (Phase 2 Sprint 1):
+Public API:
 
 * :data:`CFR_SHAPE_DOC` and :data:`CANONICAL_CFR_NDIM` -- invariants for
   the channel frequency response tensor that every downstream stage of
@@ -12,9 +12,27 @@ Public API (Phase 2 Sprint 1):
   AWGN). Dispatches on the concrete config class.
 * :func:`generate_rt_cfr` -- entry point for Sionna RT scenes.
 * Configuration dataclasses :class:`AWGNConfig`, :class:`TDLConfig`,
-  :class:`CDLConfig`, :class:`RTSceneConfig`.
+  :class:`CDLConfig`, :class:`RTSceneConfig`,
+  :class:`PhyDrivenSinrConfig`.
 * :func:`subcarrier_frequencies_for_grid` -- convenience helper used by
   both PHY and RT paths.
+
+Phase 3 Sprint 4 additions:
+
+* :class:`SionnaPHYDrivenSinrSource` -- ``SinrSource`` adapter over
+  Sionna PHY ``generate_cfr``. Drop-in replacement for the analytic
+  ``ConstantSinrSource`` / ``StochasticSinrSource``.
+* :class:`SionnaRTSinrSource` -- ``SinrSource`` adapter over Sionna RT
+  ``generate_rt_cfr``. Same interface, scene-driven CFR.
+* :func:`compute_effective_sinr_per_slot` -- SYS-meets-RT-style
+  per-RE -> per-slot effective SINR reduction.
+* :func:`urban_street_canyon_preset` -- 4-UE rooftop-BS scene mirroring
+  the Globecom 2026 MARL paper's setup.
+* :func:`indoor_anechoic_preset` -- single-UE quasi-anechoic scene;
+  closest analogue to SRK's controllable-RF setup so the SRK-eligible
+  Tier-B subset has an RT counterpart.
+* :func:`free_space_los_preset` -- single-UE LoS-only scene;
+  AWGN-equivalent for Boccuzzi RUE-regression continuity.
 
 The two ``generate_*`` functions return tensors with identical shape
 and semantics so the Sprint 5 harness can switch channel sources with
@@ -27,24 +45,38 @@ from channel.sionna_models import (
     AWGNConfig,
     CDLConfig,
     ChannelConfig,
+    PhyDrivenSinrConfig,
+    SionnaPHYDrivenSinrSource,
     TDLConfig,
+    compute_effective_sinr_per_slot,
     generate_cfr,
     subcarrier_frequencies_for_grid,
 )
 from channel.sionna_rt_scenes import (
     RTSceneConfig,
+    SionnaRTSinrSource,
+    free_space_los_preset,
     generate_rt_cfr,
+    indoor_anechoic_preset,
+    urban_street_canyon_preset,
 )
 
 __all__ = [
-    "AWGNConfig",
     "CANONICAL_CFR_NDIM",
-    "CDLConfig",
     "CFR_SHAPE_DOC",
+    "AWGNConfig",
+    "CDLConfig",
     "ChannelConfig",
+    "PhyDrivenSinrConfig",
     "RTSceneConfig",
+    "SionnaPHYDrivenSinrSource",
+    "SionnaRTSinrSource",
     "TDLConfig",
+    "compute_effective_sinr_per_slot",
+    "free_space_los_preset",
     "generate_cfr",
     "generate_rt_cfr",
+    "indoor_anechoic_preset",
     "subcarrier_frequencies_for_grid",
+    "urban_street_canyon_preset",
 ]

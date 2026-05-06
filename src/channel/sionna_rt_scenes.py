@@ -35,7 +35,7 @@ References
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -43,7 +43,9 @@ import numpy as np
 from channel.sionna_models import (
     CANONICAL_CFR_NDIM,
     CFR_SHAPE_DOC,
+    PhyDrivenSinrConfig,
     _seed_sionna,
+    compute_effective_sinr_per_slot,
     subcarrier_frequencies_for_grid,
 )
 
@@ -53,7 +55,11 @@ if TYPE_CHECKING:  # pragma: no cover
 
 __all__ = [
     "RTSceneConfig",
+    "SionnaRTSinrSource",
+    "free_space_los_preset",
     "generate_rt_cfr",
+    "indoor_anechoic_preset",
+    "urban_street_canyon_preset",
 ]
 
 
@@ -513,3 +519,319 @@ def generate_rt_cfr(
             f"{h_freq.dim()}-D shape {tuple(h_freq.shape)}."
         )
     return h_freq
+
+
+# ---------------------------------------------------------------------------
+# Scene presets (Phase 3 Sprint 4)
+# ---------------------------------------------------------------------------
+#
+# Three named factories so the Hydra sweep grid in Sprint 5 can refer to
+# scenes by handle ("urban_canyon" / "indoor_anechoic" / "free_space_los")
+# rather than carrying full RTSceneConfig dictionaries through every YAML
+# file. Each factory returns a fully-populated RTSceneConfig.
+#
+# The three presets cover the spectrum of fidelity the paper's evaluation
+# ladder needs:
+#
+# * Urban street canyon -- the rich-multipath, mobile, multi-UE scene
+#   that reproduces the Globecom 2026 MARL paper's setup. This is the
+#   Tier-A "MU-MIMO offline-only" reference. UE positions are along
+#   parallel streets at vehicular speeds; the BS is rooftop-mounted.
+#
+# * Indoor anechoic -- a single fixed UE in an empty room with weak
+#   scattering. Closest analogue to the SRK channel emulator's
+#   controllable-RF setup, so the SRK-eligible Tier-B subset has a
+#   Sionna RT counterpart that the verifier can train against.
+#
+# * Free-space LoS -- a single UE on a clear unobstructed path, no
+#   walls, no scatter. AWGN-equivalent at the link layer; gives the
+#   Boccuzzi RUE-regression check from Phase 2 a continuous extension
+#   into the RT pipeline so the regression is checked across the full
+#   fidelity ladder, not only on the analytic ConstantSinrSource.
+#
+# All three use 3.5 GHz N78 with 30 kHz SCS and 51 PRBs (the Sprint 4
+# spec). The BS power is fixed at 10 dBm to match the SYS-meets-RT
+# tutorial and the Phase 2 RTSceneConfig defaults so existing test
+# fixtures continue to compose.
+
+
+def urban_street_canyon_preset(
+    *,
+    num_vehicle_ues: int = 4,
+    seed_idx: int = 0,
+) -> RTSceneConfig:
+    """Urban street-canyon preset.
+
+    Mirrors the Globecom 2026 MARL paper's scene: rooftop BS, several
+    vehicle UEs on predefined linear trajectories along parallel streets
+    at typical vehicular speeds. Mobility is realized as enumerated
+    receiver positions per slot (the SYS-meets-RT idiom), not by live
+    ray-tracing updates -- this keeps generation throughput-bound and
+    bitwise-reproducible across runs at a fixed seed.
+
+    Parameters
+    ----------
+    num_vehicle_ues
+        Number of vehicle UEs. Default ``4`` matches the MARL paper.
+        Capped at ``8`` so the per-slot receiver count stays in the
+        regime the path solver runs comfortably on a single GPU.
+    seed_idx
+        Selects from a small bank of pre-baked trajectory variants
+        (``0``-``3``) so multiple Hydra-sweep seeds exercise different
+        UE layouts without each one having to rewrite trajectory
+        coordinates inline. The seed argument to ``generate_rt_cfr``
+        still controls the path solver's RNG independently.
+
+    Returns
+    -------
+    RTSceneConfig
+        Ready-to-use configuration. The caller passes it to
+        :func:`generate_rt_cfr` (or wraps it in
+        :class:`SionnaRTSinrSource`).
+    """
+    if num_vehicle_ues < 1:
+        raise ValueError(f"num_vehicle_ues must be >= 1, got {num_vehicle_ues}")
+    if num_vehicle_ues > 8:
+        raise ValueError(
+            f"num_vehicle_ues={num_vehicle_ues} exceeds the Sprint 4 cap of 8; "
+            "extend the trajectory bank below before raising it further."
+        )
+    # Trajectory bank. Each row is one UE's (start, end) pair in the
+    # simple_street_canyon coordinate frame from the SYS-meets-RT
+    # tutorial. UEs 0/1 are eastbound on the south sidewalk, 2/3 are
+    # westbound on the north sidewalk, 4/5 are southbound on the
+    # cross street, 6/7 are northbound. Each row is a 3D pair so we
+    # can stack them straight into a numpy array indexed by ue_idx.
+    trajectory_bank = (
+        # (start_xyz, end_xyz)
+        ((-25.0, 0.0, 1.5), (50.0, 0.0, 1.5)),  # eastbound south, fast
+        ((-15.0, 5.0, 1.5), (60.0, 5.0, 1.5)),  # eastbound south, faster
+        ((88.0, 0.0, 1.5), (-25.0, 0.0, 1.5)),  # westbound north
+        ((24.0, 55.0, 1.5), (24.0, -10.0, 1.5)),  # southbound cross
+        ((30.0, -15.0, 1.5), (30.0, 50.0, 1.5)),  # northbound cross
+        ((-25.0, -5.0, 1.5), (50.0, -5.0, 1.5)),  # eastbound, off-street
+        ((10.0, 30.0, 1.5), (10.0, -25.0, 1.5)),  # southbound parallel
+        ((40.0, 30.0, 1.5), (40.0, -25.0, 1.5)),  # southbound parallel 2
+    )
+    # Seed-based rotation so different Hydra-seed integers pick up
+    # different layouts without us having to bake N x 4 separate banks.
+    rotated = (
+        trajectory_bank[int(seed_idx) % len(trajectory_bank) :]
+        + trajectory_bank[: int(seed_idx) % len(trajectory_bank)]
+    )
+    chosen = rotated[:num_vehicle_ues]
+    starts = tuple(s for s, _ in chosen)
+    ends = tuple(e for _, e in chosen)
+    return RTSceneConfig(
+        scene_name="simple_street_canyon",
+        carrier_frequency=3.5e9,
+        bs_position=(32.5, 10.5, 23.0),
+        bs_look_at=(22.0, -8.0, 0.0),
+        bs_power_dbm=10.0,
+        ut_pos_start=starts,
+        ut_pos_end=ends,
+        num_ut_ant=1,
+        # 4-element BS array -- enough for rank>1 in MU-MIMO ablations
+        # but still fits in the Sionna RT default GPU budget.
+        num_bs_ant=4,
+        max_depth=8,
+        refraction=False,
+        diffuse_reflection=False,
+        scattering_coefficient=0.0,
+    )
+
+
+def indoor_anechoic_preset() -> RTSceneConfig:
+    """Indoor anechoic-style preset.
+
+    Single fixed UE in a single-room scene with weak diffuse
+    reflection. This is the closest analogue to SRK's controllable-RF
+    setup (the docs/srk_notes.md "controllable-RF" mode), so the
+    SRK-eligible Tier-B subset of Wheatley-CSI has a Sionna RT
+    counterpart that the verifier can train against. The path solver
+    runs with ``max_depth=2`` (line-of-sight + one reflection) which
+    keeps the channel delay-spread tight -- inside the SRK 256-tap
+    ceiling the CIR translator (Sprint 6) imposes.
+
+    Returns
+    -------
+    RTSceneConfig
+        Configuration with ``num_ut == 1`` and a static UE.
+    """
+    return RTSceneConfig(
+        scene_name="simple_street_canyon",
+        carrier_frequency=3.5e9,
+        bs_position=(0.0, 0.0, 3.0),
+        bs_look_at=(5.0, 0.0, 1.5),
+        bs_power_dbm=10.0,
+        ut_pos_start=((5.0, 0.0, 1.5),),
+        ut_pos_end=((5.0, 0.0, 1.5),),  # static -- start == end
+        num_ut_ant=1,
+        num_bs_ant=1,
+        # Limited multipath: LoS plus one bounce. Keeps delay spread
+        # narrow enough for the SRK 256-tap ceiling in Sprint 6.
+        max_depth=2,
+        refraction=False,
+        # Weak diffuse component models the residual scattering of a
+        # near-anechoic chamber's imperfect absorbers. Set
+        # diffuse_reflection=False keeps generation deterministic at a
+        # given seed; the small scattering_coefficient is then a no-op
+        # for the path solver and the channel is effectively LoS+bounce
+        # without stochastic ray sampling. Flip both to True if you
+        # want the verifier to see slight stochastic variation here.
+        diffuse_reflection=False,
+        scattering_coefficient=0.0,
+    )
+
+
+def free_space_los_preset() -> RTSceneConfig:
+    """Free-space line-of-sight preset.
+
+    Single fixed UE on a clear unobstructed path. With ``max_depth=1``
+    only the direct LoS ray contributes, so the channel collapses to
+    a complex-exponential phase rotation -- the AWGN equivalent at the
+    link layer. This preset gives the Phase 2 Boccuzzi RUE-regression
+    check (which originally used the analytic ``ConstantSinrSource``)
+    a continuous extension into the RT pipeline, so the regression is
+    checked across the full fidelity ladder rather than only on the
+    analytic source.
+
+    Returns
+    -------
+    RTSceneConfig
+        Configuration with ``num_ut == 1``, static UE, LoS only.
+    """
+    return RTSceneConfig(
+        scene_name="simple_street_canyon",
+        carrier_frequency=3.5e9,
+        bs_position=(0.0, 0.0, 10.0),
+        bs_look_at=(20.0, 0.0, 1.5),
+        bs_power_dbm=10.0,
+        ut_pos_start=((20.0, 0.0, 1.5),),
+        ut_pos_end=((20.0, 0.0, 1.5),),  # static
+        num_ut_ant=1,
+        num_bs_ant=1,
+        # LoS only -- no reflections, no scattering. This is what
+        # makes the preset AWGN-equivalent at the link layer.
+        max_depth=1,
+        refraction=False,
+        diffuse_reflection=False,
+        scattering_coefficient=0.0,
+    )
+
+
+# ---------------------------------------------------------------------------
+# RT-driven SinrSource (Phase 3 Sprint 4)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class SionnaRTSinrSource:
+    """SinrSource backed by Sionna RT ``generate_rt_cfr`` + EESM reduction.
+
+    Companion to :class:`channel.sionna_models.SionnaPHYDrivenSinrSource`
+    that exposes the same single-method ``sinr_db(t) -> float`` contract
+    over a Sionna RT scene-driven CFR. The lifecycle is identical:
+    ``__post_init__`` eagerly runs :func:`generate_rt_cfr`, reduces
+    ``h_freq`` to a per-slot per-UE effective SINR cache, and indexes
+    into that cache from ``sinr_db(t)``. ``reset(seed)`` re-runs the
+    full pipeline.
+
+    Why two separate classes (PHY and RT) with near-identical bodies?
+    Because the two CFR generators have *different* configuration
+    types and *different* reproducibility seams. PHY-driven sources
+    reseed via ``sionna.phy.config.seed``; RT sources additionally
+    pin the path solver's own ``seed`` kwarg. Sharing one class would
+    require either a tagged-union config or runtime ``isinstance``
+    branching; two classes keep the per-source contract explicit.
+    The runner does not care which one it gets -- both honor the
+    :class:`harness.offline_runner.SinrSource` Protocol.
+
+    Parameters
+    ----------
+    scene_config
+        :class:`RTSceneConfig` describing the scene, BS placement,
+        UE trajectories, and antenna geometry. Use one of the
+        ``urban_street_canyon_preset`` / ``indoor_anechoic_preset``
+        / ``free_space_los_preset`` factories or build a fresh
+        instance for ad-hoc evaluations.
+    resource_grid
+        :class:`~sionna.phy.ofdm.ResourceGrid` describing OFDM
+        numerology. Must use the same ``carrier_frequency`` as
+        ``scene_config``.
+    num_slots
+        Number of cached slots. Calls to ``sinr_db(t)`` with
+        ``t >= num_slots`` wrap modulo this value (defensive
+        replay, mirrors :class:`SionnaPHYDrivenSinrSource`).
+    seed
+        Initial seed for the path solver and Sionna PHY config. Used
+        on first generation; later overridden by :meth:`reset`.
+    sinr_config
+        :class:`PhyDrivenSinrConfig` controlling SNR and reduction.
+        The default ``mean_snr_db = 12`` is what the Phase 2 fixtures
+        use; the urban canyon preset benefits from a higher mean
+        because RT path-loss is more aggressive than the analytic
+        surrogates.
+    ue_id
+        Which UE column of the cache to expose through ``sinr_db(t)``.
+        For multi-UE scenes the multi-UE runner builds one source per
+        UE with this set appropriately. Default ``0``.
+    device
+        Optional torch device hint forwarded to ``generate_rt_cfr``.
+    """
+
+    scene_config: RTSceneConfig
+    resource_grid: ResourceGrid
+    num_slots: int
+    seed: int
+    sinr_config: PhyDrivenSinrConfig = field(default_factory=PhyDrivenSinrConfig)
+    ue_id: int = 0
+    device: str | None = None
+    _sinr_db_cache: np.ndarray = field(init=False, default=None)  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.num_slots < 1:
+            raise ValueError(f"num_slots must be >= 1, got {self.num_slots}")
+        if self.ue_id < 0 or self.ue_id >= int(self.scene_config.num_ut):
+            raise IndexError(
+                f"ue_id={self.ue_id} out of range "
+                f"[0, {int(self.scene_config.num_ut)}) for the configured scene."
+            )
+        self._regenerate(int(self.seed))
+
+    def _regenerate(self, seed: int) -> None:
+        """Run :func:`generate_rt_cfr` and refresh the SINR cache."""
+        h_freq = generate_rt_cfr(
+            self.scene_config,
+            num_slots=int(self.num_slots),
+            resource_grid=self.resource_grid,
+            seed=int(seed),
+            device=self.device,
+        )
+        cache_2d = compute_effective_sinr_per_slot(
+            h_freq,
+            mean_snr_db=float(self.sinr_config.mean_snr_db),
+            reduction=str(self.sinr_config.reduction),
+            eesm_reference_mcs=int(self.sinr_config.eesm_reference_mcs),
+            eesm_table_index=int(self.sinr_config.eesm_table_index),
+            eps_db=float(self.sinr_config.eps_db),
+        )
+        self._sinr_db_cache = cache_2d
+
+    def sinr_db(self, t: int) -> float:
+        """Return the cached per-slot effective SINR (dB) for ``ue_id``."""
+        idx = int(t) % int(self.num_slots)
+        return float(self._sinr_db_cache[idx, int(self.ue_id)])
+
+    def reset(self, seed: int | None = None) -> None:
+        """Re-run the path solver and refresh the SINR cache.
+
+        Parameters
+        ----------
+        seed
+            New seed. ``None`` falls back to the constructor seed so
+            the source is fully replayable from a single
+            ``__post_init__`` -> ``reset(None)`` cycle.
+        """
+        effective = int(seed) if seed is not None else int(self.seed)
+        self._regenerate(effective)

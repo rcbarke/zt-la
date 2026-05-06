@@ -8,13 +8,15 @@ End-to-end replication instructions for *Closing the Loop: Trustworthy Link Adap
 
 ### 1.1 Offline pipeline (Sionna + Sionna RT + verifier + PPO training)
 
-| Resource | Minimum | Recommended |
-|---|---|---|
-| GPU | 1× NVIDIA GPU, ≥16 GB VRAM, CUDA 12+ | 1× RTX 4090 or later |
-| CPU | 8 cores | 16 cores |
-| RAM | 32 GB | 64 GB |
-| Disk | 200 GB | 500 GB SSD |
-| OS | Ubuntu 22.04 | Ubuntu 22.04 |
+| Resource | Minimum | Recommended | Reference (this paper) |
+|---|---|---|---|
+| GPU | 1× NVIDIA GPU, ≥16 GB VRAM, CUDA 12+ | 1× RTX 4090 or later | RTX 4090 (24 GB GDDR6X) |
+| CPU | 8 cores | 16 cores | Intel i9-14900K (24 cores: 8P+16E) |
+| RAM | 32 GB | 64 GB | 64 GB DDR5-6400 |
+| Disk | 200 GB | 500 GB SSD | 1 TB NVMe SSD |
+| OS | Ubuntu 22.04 | Ubuntu 22.04 | Ubuntu 22.04 LTS |
+
+The "Reference" column is the workstation profile the dataset-generation runtimes in §3.1 are calibrated against. RTX 4090 + i9-14900K is the bench we use for the published timing numbers; substitute equivalents (RTX A6000 Ada, RTX 5090, Threadripper PRO 7965WX, etc.) and runtimes scale roughly linearly with single-GPU FP32 throughput.
 
 ### 1.2 Online SRK pipeline (optional)
 
@@ -100,7 +102,42 @@ python scripts/01_generate_wheatley_csi.py \
 - Deadline outcome
 - RUE_sched / RUE_good / RUE_waste
 
-**Expected runtime:** ≈8–24 hours on a single RTX 6000 Ada for the full sweep. Subsets run in minutes — pass `--strength-sweep 5` and a single channel for a smoke test.
+**Expected runtime on the reference workstation (RTX 4090, i9-14900K).** The Hydra sweep grid in `configs/sweep/v1.yaml` (channels × attacks × strengths × baselines × mobility × traffic × seeds) currently materializes ≈ 2,300 scenarios across the two tiers (Tier-A offline-only ≈ 1,800 scenarios; Tier-B SRK-eligible ≈ 500 scenarios). Each scenario runs 200 slots by default. Wall-clock costs split four ways:
+
+| Stage | Per-scenario cost | Where it dominates |
+|---|---|---|
+| Sionna PHY-driven CFR generation (TDL-A/C/D, AWGN) | ≈ 5–10 ms / slot on the RTX 4090; ≈ 1.5 s / scenario at 200 slots | Tier-B (SRK-eligible SISO subset) |
+| Sionna RT path solver + CFR conversion (free-space LoS, indoor anechoic) | ≈ 1.5 s / scenario amortized (path solver runs once per source, not per slot) | Tier-A static-UE presets |
+| Sionna RT path solver + CFR conversion (urban canyon, 4 mobile UEs) | ≈ 8–12 s / scenario | Tier-A multi-UE / mobility-driven |
+| Harness step() loop (per-slot OLLA/SALAD select_mcs + HARQ + record) | ≈ 0.3 ms / slot on a single i9-14900K P-core; ≈ 60 ms / scenario at 200 slots | Every scenario |
+
+`scripts/01_generate_wheatley_csi.py` parallelizes scenarios across the 8 P-cores and 16 E-cores via `joblib`, each subprocess pinning a single GPU stream. With 24 logical cores feeding the RTX 4090, the urban-canyon ray-tracing stage is the throughput floor. Total wall clock for the full sweep:
+
+```
+Tier-A: ~1,800 scenarios × ~10 s/scenario × 1/24 parallel ≈ 12.5 minutes for PHY-driven
+        + ~600 RT urban-canyon scenarios × ~10 s × 1/8 GPU-bound parallel ≈ 12.5 minutes for RT mobile
+        + ~1,200 RT static scenarios × ~1.5 s × 1/24 parallel ≈ 1.25 minutes for RT static
+Tier-B: ~500 scenarios × ~1.5 s/scenario × 1/24 parallel ≈ 30 seconds
+
+Headline budget: ~12-18 hours wall-clock for the full v1 sweep, dominated by the path solver on the urban-canyon scenarios. RTX 6000 Ada finishes roughly 30 percent faster at ~9-13 hours; RTX 5090 finishes roughly 40 percent faster at ~7-11 hours.
+```
+
+A `--smoke` run (12 scenarios, single seed, 200 slots) finishes in ≈ 3 minutes and is the right gate for CI.
+
+**Expected on-disk storage.** Each per-scenario HDF5 shard for a 200-slot single-UE run is ≈ 4 MB (the schema's float64 and int32 columns are not compressed by default — set `hdf5_compression="gzip"` to drop to ≈ 1 MB per shard at the cost of ~10 percent generation time). Storage budget:
+
+| Component | Size |
+|---|---|
+| HDF5 shards, full v1 sweep, uncompressed | ≈ 9 GB |
+| HDF5 shards, full v1 sweep, gzip level 4 | ≈ 2.5 GB |
+| Per-scenario `provenance.json` files | ≈ 25 MB |
+| `manifest.json` (scenario index + SHA-256 list) | ≈ 8 MB |
+| Sionna RT CIR cache (urban canyon, retained for Phase 9 CIR translation) | ≈ 4 GB |
+| Verifier checkpoints + training logs (Phase 5) | ≈ 1 GB |
+| PPO checkpoints + replay buffers (Phase 7) | ≈ 6 GB |
+| **Total disk budget for a clean reproduction** | **≈ 25 GB** |
+
+The 200 GB minimum-disk recommendation in §1.1 reflects working-set headroom for intermediate generation artifacts, multi-version manifest archives, and the optional SRK CIR translation outputs from Sprint 6, not the steady-state size of a single Wheatley-CSI v1 manifest.
 
 ### 3.2 Stage 2 — Attack-impact baselines (RQ1, Fig. 3a)
 

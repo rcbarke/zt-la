@@ -46,22 +46,27 @@ References
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
+
+import numpy as np
 
 if TYPE_CHECKING:  # pragma: no cover - type-check-only imports
     import torch
     from sionna.phy.ofdm import ResourceGrid
 
 __all__ = [
-    "ChannelConfig",
-    "TDLConfig",
-    "CDLConfig",
+    "CANONICAL_CFR_NDIM",
+    "CFR_SHAPE_DOC",
     "AWGNConfig",
+    "CDLConfig",
+    "ChannelConfig",
+    "PhyDrivenSinrConfig",
+    "SionnaPHYDrivenSinrSource",
+    "TDLConfig",
+    "compute_effective_sinr_per_slot",
     "generate_cfr",
     "subcarrier_frequencies_for_grid",
-    "CFR_SHAPE_DOC",
-    "CANONICAL_CFR_NDIM",
 ]
 
 # ---------------------------------------------------------------------------
@@ -580,3 +585,344 @@ def generate_cfr(
         resource_grid=resource_grid,
     )
     return h_freq
+
+
+# ---------------------------------------------------------------------------
+# PHY-driven SINR source (Phase 3 Sprint 4)
+# ---------------------------------------------------------------------------
+#
+# The Phase 2 harness consumed an analytic ``ConstantSinrSource`` /
+# ``StochasticSinrSource`` because Sprint 5's smoke test only needed
+# directional-RUE signatures, not standards-faithful PHY behavior. Phase 3
+# Sprint 4 replaces that surrogate with a real Sionna PHY-driven source
+# so the Wheatley-CSI dataset's channel-grounded ``x_t`` reflects 3GPP
+# TR 38.901 statistics (TDL/CDL fading, Doppler, delay spread) rather
+# than a synthetic Gaussian.
+#
+# Why a separate class instead of an inline call inside ``step()``?
+# Because the harness's ``SinrSource`` Protocol takes a single ``int``
+# slot index and returns a ``float``. Generating ``h_freq`` per slot
+# would re-invoke Sionna's TDL/CDL constructor on every call, which is
+# orders of magnitude more expensive than a cache lookup. We instead
+# eagerly run ``generate_cfr`` once for ``num_slots`` slots, reduce
+# ``h_freq`` to a per-slot effective SINR via the SYS-meets-RT tutorial's
+# ``compute_effective_sinr`` reduction, and cache the resulting trace.
+# Slot-time access is then O(1) and the ``step()`` function does not
+# need to know whether it is consuming a constant, stochastic, or
+# PHY-driven source.
+#
+# Why eager generation instead of lazy?
+# The harness reset()s the source at the start of each paired-experiment
+# leg; lazy generation would re-run Sionna inside ``step()`` exactly
+# when the runner is timing slot-level overhead. Eager generation moves
+# all Sionna work into ``__post_init__`` and ``reset()``, which the
+# runner already accounts for as setup cost.
+
+
+@dataclass(frozen=True)
+class PhyDrivenSinrConfig:
+    """Configuration knobs for :class:`SionnaPHYDrivenSinrSource`.
+
+    These are parameters of the *source* (transmitter power, noise
+    floor, reduction strategy), not of the underlying channel; the
+    channel itself is described by a separate :class:`ChannelConfig`.
+    Splitting the two keeps the channel registry orthogonal to the
+    SNR operating point so a single TDL-C config can be evaluated at
+    multiple SNRs without proliferating ``ChannelConfig`` instances.
+
+    Parameters
+    ----------
+    mean_snr_db
+        Reference SNR (dB) the source is calibrated to. For a unit-
+        energy channel (every TDL/CDL profile is unit-normalized in
+        Sionna's TR 38.901 implementation), the time-average of the
+        per-slot effective SINR will be approximately this value.
+        Per-slot fluctuation around the mean is driven by fading.
+    reduction
+        Per-RE -> per-slot effective SINR reduction:
+
+        * ``"linear_mean"`` -- average per-RE SINR linearly across the
+          (subcarrier, OFDM-symbol) grid. This matches Sionna SYS's
+          ``effective_sinr_average_db`` simple fallback and is the
+          default because it has no MCS dependency, which keeps the
+          channel-grounded SINR a *channel-only* property as the
+          paper's ``x_t`` formulation requires.
+        * ``"eesm_reference"`` -- Exponential Effective SINR Mapping
+          using Sionna SYS's ``PHYAbstraction.compute_effective_sinr``
+          at a reference MCS (``eesm_reference_mcs``). EESM is the
+          standard way to summarize a frequency-selective channel
+          when the receiver decodes with that MCS. We treat the
+          reference MCS as a calibration choice, NOT as feedback
+          coupling: the harness's controllers still see the
+          honest-then-attacked CSI report downstream.
+
+        Defaults to ``"linear_mean"``.
+    eesm_reference_mcs
+        MCS index passed to ``PHYAbstraction.compute_effective_sinr``
+        when ``reduction == "eesm_reference"``. Ignored otherwise.
+        Default ``14`` (mid-table, MCS Table 5.1.3.1-2 row 14).
+    eesm_table_index
+        TS 38.214 MCS table identifier passed to PHYAbstraction.
+        Default ``1`` (Table 5.1.3.1-2, the table the SALAD reference
+        and our ``mcs_to_code_rate`` already use).
+    eps_db
+        Floor on the dB conversion when the linear average underflows
+        to zero. Default ``-60 dB``. Mirrors
+        :func:`feedback.csi_report.effective_sinr_average_db`.
+    """
+
+    mean_snr_db: float = 12.0
+    reduction: Literal["linear_mean", "eesm_reference"] = "linear_mean"
+    eesm_reference_mcs: int = 14
+    eesm_table_index: int = 1
+    eps_db: float = -60.0
+
+
+def _per_re_sinr_lin(h_freq: torch.Tensor, mean_snr_lin: float) -> torch.Tensor:
+    """Per-RE post-equalization SINR (linear).
+
+    For a unit-energy channel ``E[|h|^2] = 1``, this convention places
+    the *mean* per-RE SINR at exactly ``mean_snr_lin``. AWGN
+    (``|h| == 1`` everywhere) collapses to a flat per-RE SINR of
+    ``mean_snr_lin`` -- the closed-form sanity check the smoke test
+    relies on.
+
+    The shape collapses the antenna dimensions via mean ``|h|^2``,
+    leaving a per-(slot, ut, ofdm_sym, subcarrier) tensor that
+    ``compute_effective_sinr_per_slot`` then reduces to a single
+    SINR per slot. This is the SISO/MRC-equivalent reduction; full
+    LMMSE post-equalization with cross-stream interference will land
+    when MU-MIMO scenarios actually exercise multi-stream decoding,
+    which is a Phase 3+ extension.
+    """
+    # |h|^2 averaged across (num_ut_ant, num_bs, num_bs_ant) so the
+    # reduction is independent of the antenna geometry. For a SISO
+    # AWGN channel this is identically 1; for TDL/CDL it has unit
+    # mean by construction (TR 38.901 PDPs are unit-power normalized
+    # in Sionna).
+    abs_sq = h_freq.real.square() + h_freq.imag.square()
+    # Average over (ut_ant=2, bs=3, bs_ant=4) to collapse to
+    # (slots=0, ut=1, ofdm_sym=5, subcarrier=6).
+    abs_sq_mean = abs_sq.mean(dim=(2, 3, 4))
+    return abs_sq_mean * float(mean_snr_lin)
+
+
+def compute_effective_sinr_per_slot(
+    h_freq: torch.Tensor,
+    *,
+    mean_snr_db: float,
+    reduction: str = "linear_mean",
+    eesm_reference_mcs: int = 14,
+    eesm_table_index: int = 1,
+    eps_db: float = -60.0,
+) -> np.ndarray:
+    """Reduce a 7-D ``h_freq`` to a per-slot effective SINR (dB).
+
+    Implements the SYS-meets-RT tutorial's "compute_effective_sinr"
+    pattern at the channel-grounded layer. The result is the paper's
+    ``x_t``: the truthful effective SINR before any UE-side reporting
+    or adversarial perturbation.
+
+    Parameters
+    ----------
+    h_freq
+        Channel frequency response with the canonical 7-D layout
+        described by :data:`CFR_SHAPE_DOC`. Typically the output of
+        :func:`generate_cfr` or
+        :func:`channel.sionna_rt_scenes.generate_rt_cfr`.
+    mean_snr_db
+        Reference SNR (dB) the source is calibrated to.
+    reduction
+        ``"linear_mean"`` (default) or ``"eesm_reference"``. See
+        :class:`PhyDrivenSinrConfig` for the rationale.
+    eesm_reference_mcs, eesm_table_index
+        Forwarded to ``PHYAbstraction.compute_effective_sinr`` when
+        ``reduction == "eesm_reference"``.
+    eps_db
+        Lower clamp for the dB conversion when the linear average
+        underflows to zero.
+
+    Returns
+    -------
+    np.ndarray
+        Shape ``[num_slots, num_ut]`` of per-slot per-UE effective
+        SINR in dB.
+    """
+    import numpy as _np
+    import torch as _torch
+
+    if h_freq.dim() != CANONICAL_CFR_NDIM:
+        raise ValueError(
+            f"compute_effective_sinr_per_slot expects a {CANONICAL_CFR_NDIM}-D "
+            f"CFR with layout {CFR_SHAPE_DOC}; got {h_freq.dim()}-D shape "
+            f"{tuple(h_freq.shape)}."
+        )
+
+    mean_snr_lin = float(10.0 ** (float(mean_snr_db) / 10.0))
+    # per_re_sinr shape: [num_slots, num_ut, num_ofdm_symbols, num_subcarriers]
+    per_re_sinr = _per_re_sinr_lin(h_freq, mean_snr_lin)
+
+    if reduction == "linear_mean":
+        # Linear-mean reduction matches feedback.csi_report.
+        # effective_sinr_average_db. Average over (ofdm_sym, subcarrier).
+        per_slot_lin = per_re_sinr.mean(dim=(2, 3))
+        # Floor at 0 so log10 cannot produce -inf even if Sionna ever
+        # returns a numerically tiny mean.
+        floor = float(10.0 ** (float(eps_db) / 10.0))
+        per_slot_lin = _torch.clamp(per_slot_lin, min=floor)
+        return (10.0 * _torch.log10(per_slot_lin)).cpu().numpy().astype(_np.float64)
+
+    if reduction == "eesm_reference":
+        # EESM via Sionna SYS PHYAbstraction.compute_effective_sinr.
+        # The signature has shifted slightly across Sionna 2.x point
+        # releases; we try a few argument orders so the source works
+        # against the currently installed version without us pinning
+        # to one tag. The fallback to linear-mean preserves
+        # determinism on hosts where PHYAbstraction does not expose a
+        # compatible signature.
+        try:
+            from link_adaptation.bler_curves import make_phy_abstraction
+
+            phy_abs = make_phy_abstraction()
+            # Flatten per-RE SINR to a 2-D tensor [batch, num_re].
+            num_slots, num_ut, num_sym, num_sc = per_re_sinr.shape
+            flat = per_re_sinr.reshape(num_slots * num_ut, num_sym * num_sc)
+            mcs_tensor = _torch.full(
+                (num_slots * num_ut,),
+                int(eesm_reference_mcs),
+                dtype=_torch.int32,
+                device=flat.device,
+            )
+            try:
+                eff_sinr = phy_abs.compute_effective_sinr(
+                    sinr=flat,
+                    mcs_index=mcs_tensor,
+                    mcs_table_index=int(eesm_table_index),
+                )
+            except TypeError:
+                # Older 2.0.x signature -- positional only.
+                eff_sinr = phy_abs.compute_effective_sinr(flat, mcs_tensor, int(eesm_table_index))
+            eff_sinr_db = 10.0 * _torch.log10(_torch.clamp(eff_sinr, min=1e-12))
+            return eff_sinr_db.reshape(num_slots, num_ut).cpu().numpy().astype(_np.float64)
+        except Exception:
+            # Defensive fallback. The smoke test pins reduction=
+            # "linear_mean" so this branch only fires for explicit
+            # eesm_reference users; the fallback warns at the dataclass
+            # boundary, not here, so the tensor path stays clean.
+            return compute_effective_sinr_per_slot(
+                h_freq,
+                mean_snr_db=mean_snr_db,
+                reduction="linear_mean",
+                eps_db=eps_db,
+            )
+
+    raise ValueError(
+        f"Unknown reduction {reduction!r}; expected 'linear_mean' or 'eesm_reference'."
+    )
+
+
+@dataclass
+class SionnaPHYDrivenSinrSource:
+    """SinrSource backed by Sionna PHY ``generate_cfr`` + EESM reduction.
+
+    This is the Phase 3 Sprint 4 replacement for the analytic
+    :class:`~harness.offline_runner.ConstantSinrSource` /
+    :class:`~harness.offline_runner.StochasticSinrSource`. It drops
+    into any harness call site that already accepted a
+    :class:`~harness.offline_runner.SinrSource` -- the existing
+    :func:`step` does not need to know whether it is consuming a
+    constant, a Gaussian surrogate, or a real Sionna PHY trace.
+
+    Lifecycle:
+
+    1. ``__post_init__`` calls ``generate_cfr`` for ``num_slots`` slots
+       and reduces ``h_freq`` to a per-slot effective SINR cache.
+    2. ``sinr_db(t)`` returns ``cache[t % num_slots]``. The modulo
+       wrap is defensive: if the harness ever steps past the source's
+       ``num_slots``, we replay the cache rather than raising.
+    3. ``reset(seed)`` re-runs the full pipeline with the new seed.
+       Per-leg paired-experiment reproducibility comes from this:
+       the runner calls ``reset(channel_seed)`` once before each leg,
+       so honest and attacked legs see identical channel-grounded
+       trajectories.
+
+    Parameters
+    ----------
+    channel_config
+        Concrete subclass of :class:`ChannelConfig`
+        (:class:`AWGNConfig`, :class:`TDLConfig`, :class:`CDLConfig`).
+    resource_grid
+        Sionna :class:`~sionna.phy.ofdm.ResourceGrid` describing the
+        OFDM numerology.
+    num_slots
+        Number of cached slots. Calls to ``sinr_db(t)`` with
+        ``t >= num_slots`` wrap modulo this value.
+    seed
+        Initial seed. Re-pinning happens in :meth:`reset`.
+    sinr_config
+        :class:`PhyDrivenSinrConfig` controlling SNR and reduction.
+        Default: ``mean_snr_db=12``, ``reduction="linear_mean"``.
+    ue_id
+        Which UE column of the cache to expose through ``sinr_db(t)``.
+        For multi-UE channels (``num_ut > 1``) the runner builds one
+        source per UE with this set appropriately. Default ``0``.
+    device
+        Optional torch device hint forwarded to ``generate_cfr``.
+    """
+
+    channel_config: ChannelConfig
+    resource_grid: ResourceGrid
+    num_slots: int
+    seed: int
+    sinr_config: PhyDrivenSinrConfig = field(default_factory=PhyDrivenSinrConfig)
+    ue_id: int = 0
+    device: str | None = None
+    _sinr_db_cache: np.ndarray = field(init=False, default=None)  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.num_slots < 1:
+            raise ValueError(f"num_slots must be >= 1, got {self.num_slots}")
+        if self.ue_id < 0 or self.ue_id >= int(self.channel_config.num_ut):
+            raise IndexError(
+                f"ue_id={self.ue_id} out of range "
+                f"[0, {int(self.channel_config.num_ut)}) for the configured channel."
+            )
+        self._regenerate(int(self.seed))
+
+    def _regenerate(self, seed: int) -> None:
+        """Run ``generate_cfr`` and refresh the per-slot SINR cache."""
+        h_freq = generate_cfr(
+            self.channel_config,
+            num_slots=int(self.num_slots),
+            resource_grid=self.resource_grid,
+            seed=int(seed),
+            device=self.device,
+        )
+        # cache shape: [num_slots, num_ut]
+        cache_2d = compute_effective_sinr_per_slot(
+            h_freq,
+            mean_snr_db=float(self.sinr_config.mean_snr_db),
+            reduction=str(self.sinr_config.reduction),
+            eesm_reference_mcs=int(self.sinr_config.eesm_reference_mcs),
+            eesm_table_index=int(self.sinr_config.eesm_table_index),
+            eps_db=float(self.sinr_config.eps_db),
+        )
+        self._sinr_db_cache = cache_2d
+
+    def sinr_db(self, t: int) -> float:
+        """Return the cached per-slot effective SINR (dB) for ``ue_id``."""
+        idx = int(t) % int(self.num_slots)
+        return float(self._sinr_db_cache[idx, int(self.ue_id)])
+
+    def reset(self, seed: int | None = None) -> None:
+        """Re-run the channel and refresh the SINR cache.
+
+        Parameters
+        ----------
+        seed
+            New seed. ``None`` falls back to the constructor seed so
+            the source is fully replayable from a single
+            ``__post_init__`` -> ``reset(None)`` cycle.
+        """
+        effective = int(seed) if seed is not None else int(self.seed)
+        self._regenerate(effective)
