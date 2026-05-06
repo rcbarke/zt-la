@@ -17,11 +17,14 @@ attack_label: ri_inflate
 attack_label_id: 6
 
 # Integer strength sweep. 0 = null-equivalent for monotonic check;
-# 1..3 cover the realistic perturbation range under ri_max=4.
+# 1..3 cover the realistic perturbation range under ri_max=4. The
+# sweep materializer expands this into one scenario per value and
+# fills in ``operator.strength`` per scenario.
 strength_grid: [0, 1, 2, 3]
 strength_field: strength
 
 operator:
   _target_: attacks.RIInflateAttack
+  # ``strength`` is filled in by the sweep materializer per grid value.
   strength: 0
   ri_max: 4

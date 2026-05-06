@@ -1,0 +1,29 @@
+# =============================================================================
+# Phase 3 Sprint 5 -- RI deflation attack configuration
+# =============================================================================
+# Subtracts -strength from the reported RI on every slot, floored at
+# ri_min. Forces the scheduler toward lower-rank transmissions than
+# the channel can actually carry. Mirrors ri_inflate.yaml so paired
+# analysis compares both directions on the same integer grid.
+#
+# References
+# ----------
+# * src/attacks/ri_deflate.py :: RIDeflateAttack
+# * src/harness/schema.py :: ATTACK_LABEL_REGISTRY[7] = "ri_deflate"
+# =============================================================================
+
+name: ri_deflate
+attack_label: ri_deflate
+attack_label_id: 7
+
+# Integer strength sweep. 0 = null-equivalent for monotonic check;
+# 1..3 cover the realistic perturbation range under ri_min=1. Mirrors
+# ri_inflate.yaml so paired analysis lines up on the same grid.
+strength_grid: [0, 1, 2, 3]
+strength_field: strength
+
+operator:
+  _target_: attacks.RIDeflateAttack
+  # ``strength`` is filled in by the sweep materializer per grid value.
+  strength: 0
+  ri_min: 1

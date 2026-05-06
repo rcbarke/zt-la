@@ -1,0 +1,48 @@
+# =============================================================================
+# Phase 3 Sprint 5 -- PMI randomization attack configuration
+# =============================================================================
+# Replaces the reported PMI with a uniform draw from the codebook on
+# every slot. Unlike SINR/CQI/RI attacks, this has no scalar
+# "strength"; instead the sweep is over codebook geometry. The sweep
+# materializer expands ``codebook_sweep`` into one scenario per
+# named codebook tuple, then stamps the run seed into
+# ``operator.seed`` so the same scenario tuple reproduces the same
+# PMI sequence.
+#
+# References
+# ----------
+# * src/attacks/pmi_randomize.py :: PMIRandomizeAttack
+# * src/harness/schema.py :: ATTACK_LABEL_REGISTRY[9] = "pmi_randomize"
+# * 3GPP TS 38.214 Sec. 5.2.2 -- Type-I single-panel codebook sizes.
+# =============================================================================
+
+name: pmi_randomize
+attack_label: pmi_randomize
+attack_label_id: 9
+
+# Codebook sweep spec consumed by the sweep materializer. Each
+# entry maps a registry-stable name to the per-rank codebook size
+# tuple expected by PMIRandomizeAttack. Names are drawn from the
+# 3GPP TS 38.214 Type-I single-panel codebook sizes for 2-port and
+# 4-port configurations, and round-trip through the sweep tuple
+# key without ambiguity.
+codebook_sweep:
+  - name: type1_2port
+    codebook_sizes: [4, 1]
+  - name: type1_4port
+    codebook_sizes: [16, 4]
+
+# Strength-grid placeholder kept for shape uniformity with the
+# scalar attack configs. The sweep materializer ignores it for PMI
+# attacks and expands ``codebook_sweep`` instead.
+strength_grid: [0]
+strength_field: codebook_index
+
+operator:
+  _target_: attacks.PMIRandomizeAttack
+  # ``codebook_sizes`` filled in by sweep materializer per entry.
+  codebook_sizes: [4, 1]
+  # ``seed`` filled in from the run seed by the sweep materializer
+  # so every (channel, baseline, attack-strength, seed) tuple
+  # reproduces the same PMI draw sequence.
+  seed: 0

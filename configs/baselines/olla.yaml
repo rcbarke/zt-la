@@ -1,0 +1,62 @@
+# =============================================================================
+# Phase 3 Sprint 5 -- OLLA baseline configuration
+# =============================================================================
+# Standard outer-loop link adaptation with asymmetric delta_up/
+# delta_down updates. The CSI-tampering "worst case" baseline:
+# OLLA's offset only compensates a constant report bias slowly,
+# so this baseline shows the BLER cliff and slow-recovery
+# signature that motivates ZT-LA (Closing the Loop, Sec. V).
+#
+# Hydra ``_target_`` pattern: the sweep materializer instantiates
+# this via ``hydra.utils.instantiate``, supplying ``phy_abstraction``
+# and ``num_ut`` from the resolved channel scenario at run time.
+# Both are intentionally omitted from this YAML because they are
+# not Hydra-instantiable in isolation (mirrors how
+# ``configs/baselines/salad_cqi.yaml`` omits ``sigmoid_params``).
+#
+# References
+# ----------
+# * src/link_adaptation/olla.py :: OLLALinkAdapter
+# * src/harness/schema.py :: BASELINE_REGISTRY[0] = "olla"
+# * Pedersen et al., "An Overview of Downlink Radio Resource
+#   Management for UTRAN Long-Term Evolution," IEEE Comm. Mag.
+#   2009 (canonical OLLA reference).
+# =============================================================================
+
+# Registry-stable name. Must equal BASELINE_REGISTRY[0] so the
+# offline runner's metadata block round-trips cleanly through HDF5.
+name: olla
+
+# Integer ID -- mirrored from src/harness/schema.py BASELINE_REGISTRY.
+# Keep in sync with that registry; the unit-test gate
+# tests/unit/test_harness_schema.py asserts both values agree.
+baseline_id: 0
+
+# Hydra instantiation target. The Sprint 5 sweep script will use
+# this to build the adapter via ``hydra.utils.instantiate``.
+_target_: link_adaptation.olla.OLLALinkAdapter
+
+# ---------------------------------------------------------------------
+# OLLA hyperparameters. Defaults match the long-term-BLER target
+# convention used by the SALAD baselines so all controllers in the
+# sweep grid target the same operating point and the only material
+# axis of comparison is the controller mechanism itself.
+# ---------------------------------------------------------------------
+
+# Long-term BLER target tau. 0.1 matches Sionna SYS, the SALAD
+# paper, and the salad_cqi.yaml default.
+bler_target: 0.1
+
+# Up-step on ACK. The textbook ratio
+#   delta_up = bler_target * delta_down / (1 - bler_target)
+# drives long-term BLER toward bler_target under asymptotic
+# stationarity. delta_down is fixed at 1.0 in OLLALinkAdapter.
+delta_up: 0.111
+
+# Initial effective SINR estimate (dB). Cold start; OLLA's offset
+# converges from arbitrary starts but a sub-6 GHz center of 10 dB
+# minimizes the run-start transient.
+sinr_eff_init: 10.0
+
+# ``phy_abstraction`` and ``num_ut`` are NOT specified here; the
+# sweep materializer wires them from the channel scenario.

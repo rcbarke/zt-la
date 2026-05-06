@@ -1,0 +1,35 @@
+# =============================================================================
+# Phase 3 Sprint 5 -- HARQ tamper attack configuration
+# =============================================================================
+# Bernoulli ACK<->NACK flip on the HARQ feedback that the
+# controller consumes. Strength sweep is on flip probability
+# p_flip; this is the *displaced* threat surface for vanilla SALAD
+# (which is structurally CSI-agnostic at the MCS-selection layer
+# but still consumes HARQ to drive its student-gradient update),
+# and matches the "HARQ-coupled threat surface" framing in the
+# Closing the Loop threat model (Sec. III).
+#
+# References
+# ----------
+# * src/attacks/harq_tamper.py :: HARQTamperAttack
+# * src/harness/schema.py :: ATTACK_LABEL_REGISTRY[5] = "harq_tamper"
+# =============================================================================
+
+name: harq_tamper
+attack_label: harq_tamper
+attack_label_id: 5
+
+# Probability sweep. 0.0 is a null-equivalent sanity check;
+# 0.05/0.10 are realistic stealth regimes; 0.25/0.50 stress test
+# SALAD's gradient stability when ACK/NACK is no longer reliable.
+strength_grid: [0.0, 0.05, 0.10, 0.25, 0.50]
+strength_field: p_flip
+
+operator:
+  _target_: attacks.HARQTamperAttack
+  # ``p_flip`` is filled in by the sweep materializer per grid value.
+  p_flip: 0.0
+  # ``seed`` filled in from the run seed by the sweep materializer
+  # so every (channel, baseline, attack-strength, seed) tuple
+  # reproduces bit-equal HARQ flip patterns.
+  seed: 0
