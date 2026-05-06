@@ -216,7 +216,7 @@ def test_smoke_directional_rue_inequality(smoke_run_outputs: dict[str, Any]) -> 
         ch = str(rm.get("channel_name", ""))
         atk = str(rm.get("attack_name", ""))
         bl = str(rm.get("baseline_name", ""))
-        waste_by_key[(ch, atk, bl)] = float(rue_waste(records, params=RUEParams()))
+        waste_by_key[(ch, atk, bl)] = float(rue_waste(records, params=RUEParams.boccuzzi_example()))
 
     channels_in_smoke = sorted({ch for (ch, _, _) in waste_by_key})
     assert channels_in_smoke == ["awgn", "tdl_c", "tdl_d"]

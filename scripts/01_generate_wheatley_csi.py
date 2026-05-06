@@ -710,7 +710,11 @@ def _smoke_acceptance_gates(
 
     # Use the harness-default RUE params so the smoke gate matches
     # the Boccuzzi RUE regression check in test_offline_runner.py.
-    rue_params = RUEParams()
+    # ``RUEParams`` is a frozen dataclass with three required fields
+    # (eta_BW, eta_CP, num_prb_max); the ``boccuzzi_example`` factory
+    # is the canonical idiom used everywhere else in the codebase
+    # (test_offline_runner.py, test_metrics.py).
+    rue_params = RUEParams.boccuzzi_example()
 
     waste_by_key: dict[tuple[str, str, str], float] = {}
     for s in successes:
