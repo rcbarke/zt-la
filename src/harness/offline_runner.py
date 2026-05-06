@@ -848,6 +848,7 @@ def step(
     rank: int = 1,
     ue_id: int = 0,
     num_prb_override: int | None = None,
+    allocator_id: int = 0,
 ) -> WheatleyCSIRecord:
     """One per-slot iteration of the Closing the Loop control flow.
 
@@ -869,6 +870,14 @@ def step(
       the multi-UE runner from the :class:`PRBAllocator`'s output.
       ``None`` (the default) falls back to ``sched_cfg.num_prb``,
       preserving the single-UE behavior.
+
+    Sprint 8 adds:
+
+    * ``allocator_id`` -- :data:`harness.schema.ALLOCATOR_REGISTRY`
+      index for the PRB-allocation policy that produced this slot's
+      ``num_prb_override``. Default ``0`` (the ``"none"`` sentinel)
+      matches the single-UE legacy path; the multi-UE runner stamps
+      ``1`` for PF or ``2`` for round-robin.
 
     Returns
     -------
@@ -1038,6 +1047,11 @@ def step(
         is_dl_layer_count=int(scheduled_layers),
         # Sprint 3 schema extension: per-cell UE identifier.
         ue_id=int(ue_id),
+        # Sprint 8 schema extension: PRB-allocator identifier
+        # indexing :data:`harness.schema.ALLOCATOR_REGISTRY`. Default
+        # 0 (``"none"``) for single-UE legacy callers; the multi-UE
+        # runner stamps 1 / 2 for PF / round-robin.
+        allocator_id=int(allocator_id),
     )
 
     # Carry forward state for the next slot. Phase 3 Sprint 1 also
@@ -1156,6 +1170,7 @@ def run_offline_multiue(
     channel_id: int,
     baseline_id: int,
     attack_label_id: int,
+    allocator_id: int = 0,
     extra_metadata: dict[str, Any] | None = None,
 ) -> OfflineRunResult:
     """Run the multi-UE offline harness and return a trace.
@@ -1201,6 +1216,14 @@ def run_offline_multiue(
         legs can still replay identically.
     channel_id, baseline_id, attack_label_id
         Integer registry IDs. Stamped into every record.
+    allocator_id
+        :data:`harness.schema.ALLOCATOR_REGISTRY` index recorded
+        into every record's ``allocator_id`` column (Sprint 8).
+        Default ``0`` (``"none"``) is the single-UE delegation
+        path's value; the named multi-UE allocators are ``1``
+        (PF) and ``2`` (round-robin). Determined by the caller
+        from the resolved allocator class so the runner does not
+        have to import the registry.
     extra_metadata
         Free-form dict added to ``OfflineRunResult.metadata``.
 
@@ -1300,6 +1323,7 @@ def run_offline_multiue(
                 rank=int(ue.rank),
                 ue_id=int(ue.ue_id),
                 num_prb_override=int(per_ue_prbs[i]),
+                allocator_id=int(allocator_id),
             )
             records.append(record)
 
@@ -1343,6 +1367,10 @@ def run_offline_multiue(
     # heterogeneously (which the smoke test does not, but Phase 4
     # heterogeneous-attack sweeps will).
     canonical_attack = ue_contexts[0].attack
+    # Local import to avoid a top-level circular dependency between
+    # the runner module and the schema's allocator registry.
+    from harness.schema import ALLOCATOR_REGISTRY
+
     metadata: dict[str, Any] = {
         "n_slots": int(n_slots),
         "num_ues": int(n_ues),
@@ -1355,6 +1383,8 @@ def run_offline_multiue(
         "attack_label_name": ATTACK_LABEL_REGISTRY.get(int(attack_label_id), "unknown"),
         "attack_label_string": str(getattr(canonical_attack, "attack_label", "unknown")),
         "prb_allocator_class": type(prb_allocator).__name__,
+        "allocator_id": int(allocator_id),
+        "allocator_name": ALLOCATOR_REGISTRY.get(int(allocator_id), "unknown"),
         "sched_cfg": {
             "num_prb": int(sched_cfg.num_prb),
             "num_prb_max": int(sched_cfg.num_prb_max),

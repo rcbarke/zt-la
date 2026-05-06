@@ -1,0 +1,84 @@
+# =============================================================================
+# Phase 3 Sprint 8 -- Urban canyon multi-UE channel (4 vehicle UEs)
+# =============================================================================
+# RT scene with the Globecom 2026 MARL paper's 4-vehicle urban
+# street-canyon layout (rooftop BS, four vehicle UEs on predefined
+# linear trajectories along parallel streets). Distinct from
+# ``cdl_a_rt`` because the runner forces ``num_vehicle_ues = 1``
+# for ``cdl_a_rt`` to keep the v1.yaml SISO-cardinality contract;
+# this YAML is the explicit multi-UE entry the Sprint 8
+# ``tier_a_multiue`` block declares so the runner can dispatch to
+# the multi-UE path (``run_offline_multiue``) without overloading
+# the SISO channel YAML's semantics.
+#
+# Why a separate channel YAML rather than a per-spec num_ues knob
+# --------------------------------------------------------------
+# * Scene geometry locality: the urban-canyon BS placement and
+#   trajectory bank ARE the channel definition. Spreading them
+#   across a sweep YAML field would bury the geometry where Phase 5+
+#   verifier-training docs cannot find it.
+# * Registry hygiene: ``urban_canyon_multiue`` gets its own
+#   ``CHANNEL_REGISTRY`` slot so an HDF5 trace's ``channel_id`` is
+#   sufficient to identify the multi-UE 4-vehicle scene without
+#   reading the manifest. Distinct from ``cdl_a_rt`` (slot 4) and
+#   from any future single-UE urban-canyon variant.
+# * Per-channel wall-clock projection: the urban-canyon path solver
+#   at num_ut=4 has its own mean wall-clock that
+#   ``scripts/infra/extrapolate_tier_a.py`` must project against.
+#   A separate YAML keeps the dryrun's per-channel timing data
+#   honest.
+#
+# Dispatch
+# --------
+# The runner reads ``source_family``, ``scene_preset``, and
+# ``num_vehicle_ues``:
+#
+#   source_family:    rt
+#   scene_preset:     urban_street_canyon
+#   num_vehicle_ues:  4
+#
+# It then constructs four :class:`channel.sionna_rt_scenes.\
+# SionnaRTSinrSource` instances (one per UE), each pinned to its
+# UE column of the shared 4-UE SINR cache. The Sprint 5 RT
+# path-solver cache amortizes the path-solver work across the
+# four UEs because the partition key
+# ``(scene_id, num_slots, seed, sinr_id, device)`` does not
+# include ``ue_id``.
+#
+# Tier flag
+# ---------
+# Tier A, online_eligible: false. SRK is SISO so the multi-UE
+# scene is offline-only by definition (the same constraint
+# ``cdl_a_rt`` already declares).
+#
+# References
+# ----------
+# * src/channel/sionna_rt_scenes.py :: urban_street_canyon_preset
+# * src/harness/offline_runner.py :: run_offline_multiue
+# * Globecom 2026 MARL paper (Dorcheh et al. 2026), Sec. V-A and
+#   Fig. 2 (the rooftop-BS urban-canyon scene this YAML mirrors).
+# =============================================================================
+
+# Registry-stable name. Maps onto a new CHANNEL_REGISTRY slot
+# distinct from cdl_a_rt; the schema's CHANNEL_REGISTRY is
+# extended in Sprint 8 with this entry.
+name: urban_canyon_multiue
+channel_id: 5
+source_family: rt
+scene_preset: urban_street_canyon
+
+tier: A
+online_eligible: false
+
+# Sprint 8: number of vehicle UEs the scene preset materializes.
+# Forwarded to ``urban_street_canyon_preset(num_vehicle_ues=...)``
+# by the runner. Capped at 8 by the trajectory bank in
+# ``src/channel/sionna_rt_scenes.py`` (raise the cap there before
+# bumping this number further).
+num_vehicle_ues: 4
+
+# RT-driven channels do not carry a Hydra ``channel_config`` block.
+
+# Mean SNR matches cdl_a_rt for cross-channel comparability (the
+# urban-canyon path loss is the same; only the UE count differs).
+mean_snr_db_grid: [12.0]

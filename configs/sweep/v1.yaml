@@ -237,3 +237,116 @@ tier_b:
   # profile online would overstate fidelity (docs/srk_notes.md Sec. 3).
   mobility:
     - stationary
+
+
+# ---------------------------------------------------------------------
+# Tier A multi-UE block (Phase 3 Sprint 8 -- offline only)
+# ---------------------------------------------------------------------
+# Sprint 8 adds an explicit multi-UE block that exercises the
+# Globecom-2026 4-vehicle urban-canyon scene with the proportional-fair
+# and round-robin allocators. Single-UE Tier A / Tier B above are
+# unchanged (every spec there has num_ues=1, allocator=None and
+# materializes byte-equivalent to Sprint 7); this block is the new
+# multi-UE surface.
+#
+# Why a separate block rather than a `num_ues:` field on the
+# existing tier_a block?
+# * Cardinality discipline: the multi-UE 4-vehicle scene has a
+#   different per-scenario wall-clock from Tier A's static-UE
+#   presets, and conflating them in the same axis makes the
+#   wall-clock projection in scripts/infra/extrapolate_tier_a.py
+#   harder to read.
+# * Allocator axis: the (pf, round_robin) Cartesian axis only
+#   makes sense in the multi-UE block. A `num_ues:` field on
+#   tier_a would have to also carry a parallel allocators axis,
+#   conflating two unrelated knobs on one block.
+# * Tier-flag locality: every Sprint 8 multi-UE spec is
+#   tier="A" (RT scenes are not SRK-online-eligible per
+#   docs/srk_notes.md Sec. 4.4); having that tier flag implicit
+#   in the block name keeps it inspectable.
+#
+# Cardinality (with seeds_tier_a_multiue: [0, 1] below)
+# ----------------------------------------------------
+# 1 ch x 17 (attack, strength) x 2 bl x 2 alloc x 1 tr x 1 mob x 2 sd
+# = 136 scenarios.
+#
+# The 17 (attack, strength) entries are: null=1, over_report=6,
+# ri_inflate=4, harq_tamper=6 -- 17 total. RI is included
+# specifically because the multi-UE setting is where RI tampering
+# becomes meaningful (4-UE scene -> rank > 1 candidates).
+#
+# Wall-clock estimate (i9-14900K + RTX 4090 reference workstation)
+# ----------------------------------------------------------------
+# Each 4-vehicle urban-canyon scenario costs ~10-12 s of RT path
+# solving (the Sprint 5 process-local cache amortizes across
+# (channel, mobility, seed) so the 136 scenarios share roughly 2
+# RT partitions, one per seed). 136 scenarios * ~12 s / 8 GPU-bound
+# parallel = ~3.4 minutes worst-case. With i9-14900K's 24 logical
+# cores feeding the harness step() loop above what the RTX 4090
+# can saturate the urban-canyon path solver with, this block is
+# strictly GPU-bound rather than CPU-bound.
+# Total budget addition: ~30-60 minutes wall-clock on top of the
+# ~7-11 hour single-UE Tier-A budget.
+tier_a_multiue:
+  num_ues: 4
+
+  # The 4-vehicle urban-canyon scene from
+  # configs/channels/urban_canyon_multiue.yaml. Distinct from
+  # cdl_a_rt (which forces num_vehicle_ues=1 to keep the v1
+  # SISO-cardinality contract in tier_a / tier_b).
+  channels:
+    - urban_canyon_multiue
+
+  # null + the three multi-UE-meaningful attacks. CSI-direction
+  # attacks (over_report, ri_inflate) test the lockstep-tampering
+  # convention (every UE carries the attack); harq_tamper tests
+  # the displaced HARQ surface in the multi-UE setting, which is
+  # not exercised by the single-UE blocks above.
+  # under_report / oscillatory / targeted_tail / pmi_randomize /
+  # composite are deferred to a Phase 4+ multi-UE expansion --
+  # the current 17-entry strength grid already saturates the
+  # Sprint 8 wall-clock budget.
+  attacks:
+    - "null"
+    - over_report
+    - ri_inflate
+    - harq_tamper
+
+  # OLLA + SALAD inner controllers. SALAD-CQI was originally excluded from
+  # this block to keep the multi-UE wall-clock budget tight; the
+  # OLLA-vs-SALAD contrast is the load-bearing one for gate (b)
+  # and the v1 verifier-training stratification.
+  baselines:
+    - olla
+    - salad
+    - salad_cqi
+
+  # PF and RR are the two Sprint 8 PRB allocators. Both are
+  # exercised on every (channel, attack, baseline, seed) cell so
+  # the gate (e) PF-Jain-vs-RR-Jain dominance check has matched
+  # samples per (channel, attack, baseline, seed) cell.
+  allocators:
+    - pf
+    - round_robin
+
+  traffic:
+    - urllc_low_rate_udp
+
+  mobility:
+    - stationary
+
+
+# Sprint 8 multi-UE seed list. Two seeds (vs Tier-B's 5) is
+# deliberate: the 4-UE urban-canyon path solver dominates the
+# wall-clock and we accept slightly wider CIs on the multi-UE
+# Jain-fairness gate in exchange for staying inside the
+# overnight budget. The gate (e) sanity band [0.85, 1.0] is wide
+# enough that the per-seed Jain spread does not approach the
+# band edges. The fallback contract in
+# src/harness/sweep.py::materialize_sweep is: if this list is
+# absent, the materializer reuses seeds_tier_a above; we set the
+# list explicitly here so the multi-UE seed assignment is
+# inspectable.
+seeds_tier_a_multiue:
+  - 0
+  - 1

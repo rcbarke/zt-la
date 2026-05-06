@@ -120,6 +120,61 @@ def step_tier_a_dryrun(*, repo_root: Path, generator_script: Path, output_root: 
     )
 
 
+def step_multiue_dryrun(
+    *,
+    repo_root: Path,
+    generator_script: Path,
+    output_root: Path,
+) -> StepResult:
+    """Sprint 8: 2-scenario multi-UE dryrun.
+
+    Runs ``configs/sweep/dryrun_multiue.yaml`` -- a 1 channel x 1
+    attack x 1 baseline x 2 allocator x 1 traffic x 1 mobility x
+    1 seed = 2 scenarios subset of the multi-UE block in
+    ``configs/sweep/v1.yaml``. Confirms:
+
+    * the Sprint 8 multi-UE dispatch path in
+      ``scripts/01_generate_wheatley_csi.py::_execute_scenario``
+      works end-to-end,
+    * per-UE attack / controller / reporter construction does
+      not have aliasing bugs,
+    * the schema-1.3 ``allocator_id`` column round-trips through
+      HDF5 cleanly,
+    * the manifest's ``scenario_tuple`` carries ``num_ues=4`` and
+      ``allocator in {pf, round_robin}`` so gate (e) can fire
+      against the dryrun manifest if invoked.
+
+    Wall-clock budget: ~30 s on the i9-14900K + RTX 4090 reference
+    workstation. Negligible relative to the ~7-11 hour v1 budget;
+    the dryrun is meant to surface multi-UE bugs that would
+    otherwise not show until after several hours of single-UE
+    Tier-A and Tier-B work has already burned.
+    """
+    output_root.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        sys.executable,
+        str(generator_script),
+        "+sweep=dryrun_multiue",
+        "--output-root",
+        str(output_root),
+        "--n-jobs",
+        "1",
+    ]
+    rc, out, err = _run(cmd, cwd=repo_root)
+    manifest_path = output_root / "manifest.json"
+    ok = rc == 0 and manifest_path.is_file()
+    detail = f"returncode={rc}"
+    if not ok:
+        tail = (out + err).splitlines()[-30:]
+        detail += "\n" + "\n".join(tail)
+    return StepResult(
+        name="multiue_dryrun",
+        ok=ok,
+        detail=detail,
+        artifact_path=manifest_path if ok else None,
+    )
+
+
 def step_check_smoke_dataset(
     *,
     repo_root: Path,
@@ -186,12 +241,30 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Skip step 2 (Tier-A dryrun). Useful if it just ran in CI.",
     )
     parser.add_argument(
+        "--skip-multiue-dryrun",
+        action="store_true",
+        help=(
+            "Skip step 2b (Sprint 8 multi-UE dryrun). Useful if "
+            "the multi-UE block is not changing in this iteration."
+        ),
+    )
+    parser.add_argument(
         "--dryrun-output-root",
         type=Path,
         default=None,
         help=(
             "Where the Tier-A dryrun should write its 12 shards. "
             "Default: dataset/wheatley_csi/manifests/dryrun_tier_a/."
+        ),
+    )
+    parser.add_argument(
+        "--multiue-dryrun-output-root",
+        type=Path,
+        default=None,
+        help=(
+            "Where the Sprint 8 multi-UE dryrun should write its 2 "
+            "shards. Default: "
+            "dataset/wheatley_csi/manifests/dryrun_multiue/."
         ),
     )
     return parser.parse_args(argv)
@@ -207,6 +280,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     dryrun_output_root = args.dryrun_output_root or (
         repo_root / "dataset" / "wheatley_csi" / "manifests" / "dryrun_tier_a"
+    )
+    multiue_dryrun_output_root = args.multiue_dryrun_output_root or (
+        repo_root / "dataset" / "wheatley_csi" / "manifests" / "dryrun_multiue"
     )
 
     if not generator_script.is_file():
@@ -243,6 +319,15 @@ def main(argv: list[str] | None = None) -> int:
                 repo_root=repo_root,
                 generator_script=generator_script,
                 output_root=dryrun_output_root,
+            )
+        )
+
+    if not args.skip_multiue_dryrun:
+        steps.append(
+            step_multiue_dryrun(
+                repo_root=repo_root,
+                generator_script=generator_script,
+                output_root=multiue_dryrun_output_root,
             )
         )
 

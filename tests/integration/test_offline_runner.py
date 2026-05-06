@@ -1032,15 +1032,22 @@ def _bootstrap_lower_ci(
     )
 
 
-def _per_seed_rue_waste_over_report(
-    *, channel_name: str, baseline_name: str, seed: int, params: RUEParams
+def _per_seed_rue_waste_for_attack(
+    *,
+    channel_name: str,
+    baseline_name: str,
+    seed: int,
+    params: RUEParams,
+    attack_name: str,
 ) -> float:
-    """Run one (channel, baseline, seed) over_report paired
-    experiment and return ``rue_waste`` of the test leg.
+    """Sprint 8 generalization of :func:`_per_seed_rue_waste_over_report`.
 
-    Factored out of the parametrized test below so the bootstrap
-    test can iterate over seeds without re-deriving the kwargs
-    bookkeeping.
+    Runs one (channel, baseline, seed, attack) paired experiment
+    and returns ``rue_waste`` of the test leg. The Sprint 7 helper
+    was hard-wired to ``over_report`` because the gate's old form
+    only consumed the over-reporting leg; the Sprint 8 delta form
+    needs both ``null`` and ``over_report`` legs and so factors
+    the attack name out into a parameter.
     """
     from link_adaptation.bler_curves import get_salad_sigmoid_params
 
@@ -1060,52 +1067,103 @@ def _per_seed_rue_waste_over_report(
         "channel_id": _channel_id_of(channel_name),
         "baseline_id": _baseline_id_of(baseline_name),
         "null_attack_label_id": _attack_id_of("null"),
-        "attack_factory": _make_attack_factory("over_report"),
-        "test_attack_label_id": _attack_id_of("over_report"),
+        "attack_factory": _make_attack_factory(attack_name),
+        "test_attack_label_id": _attack_id_of(attack_name),
     }
     paired = run_paired(**kwargs)
     return float(rue_waste(paired.test_leg.records, params))
 
 
+def _per_seed_rue_waste_over_report(
+    *, channel_name: str, baseline_name: str, seed: int, params: RUEParams
+) -> float:
+    """Run one (channel, baseline, seed) over_report paired
+    experiment and return ``rue_waste`` of the test leg.
+
+    Factored out of the parametrized test below so the bootstrap
+    test can iterate over seeds without re-deriving the kwargs
+    bookkeeping. Sprint 8 keeps this thin wrapper for callers that
+    still want the over_report-specific spelling; new callers
+    should use :func:`_per_seed_rue_waste_for_attack` directly.
+    """
+    return _per_seed_rue_waste_for_attack(
+        channel_name=channel_name,
+        baseline_name=baseline_name,
+        seed=seed,
+        params=params,
+        attack_name="over_report",
+    )
+
+
+def _per_seed_rue_waste_null(
+    *, channel_name: str, baseline_name: str, seed: int, params: RUEParams
+) -> float:
+    """Sprint 8 companion to :func:`_per_seed_rue_waste_over_report`.
+
+    Runs the (channel, baseline, seed) **null-attack** paired
+    experiment and returns ``rue_waste`` of the test leg. Used by
+    the Sprint 8 delta-CI test below to subtract the per-baseline
+    null-leg ``rue_waste`` from the over-report leg, isolating the
+    attack-induced delta from the inherent baseline-vs-baseline
+    waste gap.
+    """
+    return _per_seed_rue_waste_for_attack(
+        channel_name=channel_name,
+        baseline_name=baseline_name,
+        seed=seed,
+        params=params,
+        attack_name="null",
+    )
+
+
 @pytest.mark.parametrize("channel_name", ["tdl_c", "tdl_d", "cdl_a"])
 def test_directional_rue_signatures_paired_bootstrap_ci(channel_name: str) -> None:
-    """Sprint 7 acceptance gate (b): paired-bootstrap 95% CI on
-    ``rue_waste(over_report, OLLA) - rue_waste(over_report, SALAD)``
+    """Sprint 7 gate (b), Sprint 8 statistical fix:
+    paired-bootstrap 95% CI on the **attack-induced delta**
+    ``[rue_waste(over_report, OLLA) - rue_waste(null, OLLA)]
+    - [rue_waste(over_report, SALAD) - rue_waste(null, SALAD)]``
     is strictly positive on every Tier-B channel.
 
-    The legacy ``test_directional_rue_signatures`` test (above)
-    asserts the qualitative directional inequality at a single
-    seed. This Sprint 7 gate lifts that to the paired-bootstrap
-    CI form ``check_dataset.py`` gate (b) computes against
-    on-disk v1 shards: for each Tier-B channel and each of the
-    5 seeds in ``_SPRINT7_TIER_B_SEEDS``, we compute the
-    over_report ``rue_waste`` for OLLA, vanilla SALAD, and
-    SALAD-CQI separately. Differences are paired by seed (same
-    seed, same channel, different controller) before
-    bootstrapping, so the CI reflects controller-specific
-    variability rather than seed-driven noise.
+    Sprint 7's original form compared the *absolute*
+    ``rue_waste(over_report, OLLA)`` vs the *absolute*
+    ``rue_waste(over_report, SALAD)`` and asserted OLLA was
+    higher. That conflated two unrelated effects:
 
-    The OLLA-vs-SALAD difference must have a strictly positive
-    95%-CI lower bound on every channel: vanilla SALAD's
-    MCS-layer CSI-immunity should suppress the over_report waste
-    signature relative to OLLA's CSI-consuming controller. The
-    SALAD-CQI-vs-SALAD difference is also reported because the
-    Sprint 2 SALAD-CQI baseline reaches the controller through a
-    ``gamma^rep`` offset and so should also waste more PRBs than
-    vanilla SALAD; that branch is treated as informational rather
-    than gated because the steady-state-vs-transient ratio at
-    200 slots can flip its sign on stochastic channels (see the
+    * **Inherent MCS-selection drift between OLLA and SALAD on
+      stochastic channels.** Vanilla SALAD's HARQ-only
+      probabilistic update produces a higher null-leg
+      ``rue_waste`` than OLLA on TDL-C / TDL-D / CDL-A (~0.07 vs.
+      ~0.045-0.05) because SALAD makes occasional probe
+      transmissions that are scheduled even when the channel
+      cannot support them.
+    * **The CSI-immunity signature itself**: vanilla SALAD's
+      MCS-selection layer does not consume the perturbed
+      ``sinr_reconstructed_db`` value, so the *attack-induced
+      delta* of its waste is approximately zero; OLLA's slow
+      asymmetric offset update produces a positive
+      attack-induced delta because the CSI poison feeds the
+      offset adaptation.
+
+    Sprint 8 isolates effect (2) by subtracting effect (1) per
+    seed: ``delta_attack(baseline) = rue_waste(over_report,
+    baseline) - rue_waste(null, baseline)``. The double-difference
+    ``delta_attack(OLLA) - delta_attack(SALAD)`` is the right
+    test statistic because it cancels both the per-channel noise
+    and the per-baseline inherent-waste gap. The 95%
+    paired-bootstrap CI on this double-difference must have a
+    strictly positive lower bound on every Tier-B channel.
+
+    The SALAD-CQI vs SALAD branch remains informational only
+    (the steady-state-vs-transient ratio at 200 slots can flip
+    its sign on stochastic channels, per the
     ``test_directional_rue_signatures`` docstring's "Phase 3
     Sprint 2: SALAD-CQI branch" rationale).
 
-    AWGN is excluded from the parametrization because vanilla
+    AWGN remains excluded for the same Sprint 7 reason: vanilla
     SALAD's HARQ-only update on a constant-SINR channel produces
     near-zero ``rue_waste`` variance across seeds, which makes
-    the bootstrap CI degenerate (all 4096 resamples land on the
-    same near-zero mean) and forces the gate to land on a
-    floating-point comparison rather than a statistical one. The
-    AWGN directional inequality is already covered by the
-    ``test_smoke_directional_rue_inequality`` smoke gate.
+    the bootstrap CI degenerate. The AWGN directional inequality
+    is covered by ``test_smoke_directional_rue_inequality``.
     """
     if not _have_module("attacks"):
         pytest.skip("attacks module not importable; cannot run paired experiment")
@@ -1113,49 +1171,71 @@ def test_directional_rue_signatures_paired_bootstrap_ci(channel_name: str) -> No
         pytest.skip("salad module not importable; cannot compare against SALAD")
 
     params = RUEParams.boccuzzi_example()
-    olla_per_seed: list[float] = []
-    salad_per_seed: list[float] = []
-    salad_cqi_per_seed: list[float] = []
+    olla_over: list[float] = []
+    olla_null: list[float] = []
+    salad_over: list[float] = []
+    salad_null: list[float] = []
+    salad_cqi_over: list[float] = []
+    salad_cqi_null: list[float] = []
     for seed in _SPRINT7_TIER_B_SEEDS:
-        olla_per_seed.append(
+        olla_over.append(
             _per_seed_rue_waste_over_report(
                 channel_name=channel_name, baseline_name="olla", seed=seed, params=params
             )
         )
-        salad_per_seed.append(
+        olla_null.append(
+            _per_seed_rue_waste_null(
+                channel_name=channel_name, baseline_name="olla", seed=seed, params=params
+            )
+        )
+        salad_over.append(
             _per_seed_rue_waste_over_report(
                 channel_name=channel_name, baseline_name="salad", seed=seed, params=params
             )
         )
-        salad_cqi_per_seed.append(
+        salad_null.append(
+            _per_seed_rue_waste_null(
+                channel_name=channel_name, baseline_name="salad", seed=seed, params=params
+            )
+        )
+        salad_cqi_over.append(
             _per_seed_rue_waste_over_report(
                 channel_name=channel_name, baseline_name="salad_cqi", seed=seed, params=params
             )
         )
+        salad_cqi_null.append(
+            _per_seed_rue_waste_null(
+                channel_name=channel_name, baseline_name="salad_cqi", seed=seed, params=params
+            )
+        )
 
-    olla_minus_salad = [o - s for o, s in zip(olla_per_seed, salad_per_seed, strict=True)]
-    mean_diff, lower, upper = _bootstrap_lower_ci(olla_minus_salad, rng_seed=1)
+    # Sprint 8 delta double-difference statistic.
+    delta_olla = [o_over - o_null for o_over, o_null in zip(olla_over, olla_null, strict=True)]
+    delta_salad = [s_over - s_null for s_over, s_null in zip(salad_over, salad_null, strict=True)]
+    double_diff = [d_o - d_s for d_o, d_s in zip(delta_olla, delta_salad, strict=True)]
+    mean_dd, lower_dd, upper_dd = _bootstrap_lower_ci(double_diff, rng_seed=1)
 
-    assert lower > 0.0, (
-        f"Sprint 7 gate (b) CI form failed on channel={channel_name}: "
-        f"95% paired-bootstrap CI on (OLLA - SALAD) rue_waste over_report = "
-        f"[{lower:.4f}, {upper:.4f}], mean={mean_diff:.4f}; "
-        f"per-seed OLLA={olla_per_seed}, SALAD={salad_per_seed}. "
-        f"Vanilla SALAD's MCS-layer CSI-immunity should give OLLA strictly "
-        f"more waste under over-reporting on every Tier-B channel."
+    assert lower_dd > 0.0, (
+        f"Sprint 8 gate (b) delta-CI form failed on channel={channel_name}: "
+        f"95% paired-bootstrap CI on [delta_attack(OLLA) - delta_attack(SALAD)] = "
+        f"[{lower_dd:.4f}, {upper_dd:.4f}], mean={mean_dd:.4f}; "
+        f"per-seed delta_OLLA={delta_olla}, delta_SALAD={delta_salad}. "
+        f"OLLA's offset adaptation should produce a strictly larger "
+        f"attack-induced delta than SALAD's MCS-layer-immune controller on "
+        f"every Tier-B channel."
     )
 
-    # Informational: SALAD-CQI vs SALAD difference. Logged via
-    # pytest's stash so failures of the OLLA gate above carry the
-    # full diagnostic, but not asserted because the steady-state
-    # vs transient ratio at 200 slots can flip its sign on
-    # stochastic channels (see docstring).
-    cqi_minus_salad = [c - s for c, s in zip(salad_cqi_per_seed, salad_per_seed, strict=True)]
-    cqi_mean, cqi_lower, cqi_upper = _bootstrap_lower_ci(cqi_minus_salad, rng_seed=2)
+    # Informational: SALAD-CQI vs SALAD delta-difference. Logged
+    # but not asserted (steady-state-vs-transient sign flip).
+    delta_cqi = [
+        c_over - c_null for c_over, c_null in zip(salad_cqi_over, salad_cqi_null, strict=True)
+    ]
+    cqi_diff = [d_c - d_s for d_c, d_s in zip(delta_cqi, delta_salad, strict=True)]
+    cqi_mean, cqi_lower, cqi_upper = _bootstrap_lower_ci(cqi_diff, rng_seed=2)
     print(
-        f"[Sprint7 b'] channel={channel_name} "
-        f"OLLA-SALAD CI=[{lower:.4f},{upper:.4f}] mean={mean_diff:.4f}; "
-        f"SALAD_CQI-SALAD CI=[{cqi_lower:.4f},{cqi_upper:.4f}] mean={cqi_mean:.4f}"
+        f"[Sprint8 b] channel={channel_name} "
+        f"delta(OLLA-SALAD) CI=[{lower_dd:.4f},{upper_dd:.4f}] mean={mean_dd:.4f}; "
+        f"delta(SALAD_CQI-SALAD) CI=[{cqi_lower:.4f},{cqi_upper:.4f}] mean={cqi_mean:.4f}"
     )
 
 

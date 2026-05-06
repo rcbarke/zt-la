@@ -1,0 +1,59 @@
+# =============================================================================
+# Phase 3 Sprint 8 -- Proportional-fair PRB allocator (multi-UE only)
+# =============================================================================
+# Wires the multi-UE PF allocator into the registry as a baseline so
+# the per-record ``baseline_id`` column (or, more precisely, the
+# sibling ``allocator_id`` column) can identify multi-UE PF shards
+# without scanning the manifest. PF is the Globecom 2026 MARL
+# paper's PF-equal-power baseline (Sec. V-C, Table I, J-bar_50 =
+# 0.9337) and is the anchor against which Sprint 7's gate (e)
+# Jain-fairness sanity check fires once Sprint 8's multi-UE block
+# lands in v1.yaml.
+#
+# Important deployment property
+# -----------------------------
+# In the Sprint 8 multi-UE harness, PF is an *allocator*, not an
+# inner controller. Each UE still selects an MCS with its own per-UE
+# inner controller (OLLA / SALAD / SALAD-CQI); PF only decides which
+# UE owns which PRBs each slot. The per-record ``baseline_id``
+# column therefore continues to record the inner controller, while
+# the ``allocator_id`` column (added in Sprint 8) carries the
+# PF/RR identity. The slot in :data:`harness.schema.\
+# BASELINE_REGISTRY` for ``pf`` is reserved as an alias for future
+# deployments where PF is a top-level scheduler that does not split
+# allocator from controller; Sprint 8 multi-UE shards do not stamp
+# this baseline_id.
+#
+# References
+# ----------
+# * src/harness/offline_runner.py :: ProportionalFairPRBAllocator
+# * src/harness/schema.py :: BASELINE_REGISTRY[5] = "pf"
+# * src/harness/schema.py :: ALLOCATOR_REGISTRY[1] = "pf"
+# * Globecom 2026 MARL paper (Dorcheh et al. 2026), Sec. V-C.
+# =============================================================================
+
+# Registry-stable name. Must equal BASELINE_REGISTRY[5] so the
+# offline runner's metadata block round-trips cleanly through HDF5.
+name: pf
+
+# Integer ID -- mirrored from src/harness/schema.py BASELINE_REGISTRY.
+baseline_id: 5
+
+# Hydra instantiation target. The Sprint 8 multi-UE runner
+# instantiates the allocator via this target rather than via an
+# allocator-specific factory.
+_target_: harness.offline_runner.ProportionalFairPRBAllocator
+
+# ---------------------------------------------------------------------
+# PF hyperparameters. Defaults match the Globecom 2026 MARL paper.
+# ---------------------------------------------------------------------
+
+# EWMA smoothing factor for per-UE throughput. 0.05 matches the
+# value used in the MARL paper's Sec. III-C; smaller beta means
+# longer memory and tighter long-run fairness.
+beta: 0.05
+
+# Small constant in the PF score denominator to avoid
+# division-by-zero on the first slot. 1.0 keeps the score on the
+# order of the spectral-efficiency numerator.
+epsilon: 1.0

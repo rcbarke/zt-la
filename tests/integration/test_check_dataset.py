@@ -97,7 +97,15 @@ def _manifest_entry(
     n_slots: int = 50,
     online_eligible: bool = True,
     error: str | None = None,
+    num_ues: int = 1,
+    allocator: str | None = None,
 ) -> dict[str, Any]:
+    """Build a synthetic manifest entry.
+
+    Sprint 8 adds the ``num_ues`` and ``allocator`` keyword
+    arguments so tests can construct multi-UE entries to exercise
+    gate (e). Defaults preserve the Sprint 7 single-UE shape.
+    """
     if error is None and shard_path.is_file():
         sha = check_dataset._sha256_of_file(shard_path)
     else:
@@ -121,6 +129,8 @@ def _manifest_entry(
             "traffic": traffic,
             "mobility": mobility,
             "seed": seed,
+            "num_ues": int(num_ues),
+            "allocator": allocator,
         },
         "error": error,
     }
@@ -135,7 +145,7 @@ def _write_manifest(
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest = {
         "manifest_format_version": "v1",
-        "schema_version": "1.2",
+        "schema_version": "1.3",
         "sweep_name": sweep_name,
         "git_commit": "deadbeef",
         "versions": {"sionna": "2.0.1"},
@@ -590,7 +600,7 @@ class TestGateG:
 
 
 # ---------------------------------------------------------------------------
-# Gate (e) -- skip path
+# Gate (e) -- skip path + multi-UE selection (Sprint 8)
 # ---------------------------------------------------------------------------
 
 
@@ -613,9 +623,127 @@ class TestGateE:
         assert result.skipped
         assert result.passed
 
+    def test_skips_when_pf_baseline_is_single_ue(self, tmp_path: Path) -> None:
+        """Sprint 8: gate (e) ONLY fires on multi-UE shards.
+
+        A manifest entry that records ``baseline=pf`` but is
+        single-UE (``num_ues=1, allocator=None``) must NOT trip
+        the gate -- the Sprint 7 placeholder selection criterion
+        would have falsely selected it.
+        """
+        shard = tmp_path / "x.h5"
+        _write_synth_shard(shard)
+        entry = _manifest_entry(
+            scenario_id="tierA__ch_awgn__atk_null__bl_pf__seed_0",
+            shard_path=shard,
+            tier="A",
+            channel="awgn",
+            attack="null",
+            baseline="pf",  # baseline name happens to be 'pf' but num_ues=1
+            seed=0,
+            num_ues=1,
+            allocator=None,
+        )
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_e_jain_fairness(manifest, manifest_dir=path.parent)
+        assert result.skipped, result.message
+
+    def test_passes_on_balanced_multiue_pf_shard(self, tmp_path: Path) -> None:
+        """Sprint 8: gate (e) fires on multi-UE PF shards with
+        ``allocator=pf`` and a Jain index in [0.85, 1.0].
+
+        The synthesized shard distributes PRBs equally across 4
+        UEs and marks every slot decoded, so Jain's index is
+        exactly 1.0 -- well inside the [0.85, 1.0] band.
+        """
+        shard = tmp_path / "mu.h5"
+        n_slots = 50
+        n_ues = 4
+        n_records = n_slots * n_ues
+        # Equal per-UE PRB allocation -> Jain index = 1.0.
+        ue_id = np.tile(np.arange(n_ues, dtype=np.uint8), n_slots)
+        re_alloc = np.full(n_records, 273 * 11, dtype=np.int64)
+        decoded = np.ones(n_records, dtype=np.uint8)
+        code_rate = np.full(n_records, 0.5, dtype=np.float64)
+        _write_synth_shard(
+            shard,
+            n_slots=n_records,
+            extra_columns={
+                "ue_id": ue_id,
+                "num_allocated_re": re_alloc,
+                "decoded": decoded,
+                "code_rate": code_rate,
+            },
+        )
+        entry = _manifest_entry(
+            scenario_id="tierA__ch_uc__atk_null__bl_olla__seed_0__nues_4__alloc_pf",
+            shard_path=shard,
+            tier="A",
+            channel="urban_canyon_multiue",
+            attack="null",
+            baseline="olla",  # inner controller, NOT 'pf'
+            seed=0,
+            num_ues=4,
+            allocator="pf",
+        )
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_e_jain_fairness(manifest, manifest_dir=path.parent)
+        assert result.passed, result.message
+        assert not result.skipped
+        per_shard = result.details["per_shard_jain"]
+        assert len(per_shard) == 1
+        assert per_shard[0] == pytest.approx(1.0, abs=1e-9)
+
+    def test_fails_on_severely_unfair_multiue_pf_shard(self, tmp_path: Path) -> None:
+        """Sprint 8: gate (e) fails when PF Jain falls below 0.85.
+
+        Concentrating all delivered bits on UE 0 (with three
+        completely starved UEs) gives Jain = 1/4 = 0.25, well
+        below the [0.85, 1.0] band.
+        """
+        shard = tmp_path / "mu.h5"
+        n_slots = 50
+        n_ues = 4
+        n_records = n_slots * n_ues
+        ue_id = np.tile(np.arange(n_ues, dtype=np.uint8), n_slots)
+        # Only UE 0 is allocated PRBs; UEs 1-3 are starved.
+        re_alloc = np.where(ue_id == 0, 273 * 11, 0).astype(np.int64)
+        decoded = np.ones(n_records, dtype=np.uint8)
+        code_rate = np.full(n_records, 0.5, dtype=np.float64)
+        _write_synth_shard(
+            shard,
+            n_slots=n_records,
+            extra_columns={
+                "ue_id": ue_id,
+                "num_allocated_re": re_alloc,
+                "decoded": decoded,
+                "code_rate": code_rate,
+            },
+        )
+        entry = _manifest_entry(
+            scenario_id="tierA__ch_uc__atk_null__bl_olla__seed_0__nues_4__alloc_pf",
+            shard_path=shard,
+            tier="A",
+            channel="urban_canyon_multiue",
+            attack="null",
+            baseline="olla",
+            seed=0,
+            num_ues=4,
+            allocator="pf",
+        )
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_e_jain_fairness(manifest, manifest_dir=path.parent)
+        assert not result.passed, result.message
+        per_shard = result.details["per_shard_jain"]
+        assert len(per_shard) == 1
+        assert per_shard[0] == pytest.approx(0.25, abs=1e-9)
+
 
 # ---------------------------------------------------------------------------
-# Gate (b) -- skip path
+# Gate (b) -- skip path + Sprint 8 delta-form (single-channel synth)
 # ---------------------------------------------------------------------------
 
 
@@ -636,6 +764,37 @@ class TestGateB:
         manifest = check_dataset.load_manifest(path)
         result = check_dataset.gate_b_directional_signatures(manifest, manifest_dir=path.parent)
         assert result.skipped, result.message
+
+    def test_skips_when_only_one_baseline_present(self, tmp_path: Path) -> None:
+        """Sprint 8: the delta form requires BOTH null and
+        over_report legs of BOTH OLLA and SALAD. A manifest
+        missing any of the four (baseline, attack) cells must
+        skip rather than pass.
+        """
+        # Only OLLA + null is present; over_report and SALAD legs
+        # are missing entirely.
+        shards = []
+        for seed in (0, 1):
+            shard = tmp_path / f"olla_null_{seed}.h5"
+            _write_synth_shard(shard)
+            shards.append(
+                _manifest_entry(
+                    scenario_id=f"tierB__ch_tdl_c__atk_null__bl_olla__seed_{seed}",
+                    shard_path=shard,
+                    tier="B",
+                    channel="tdl_c",
+                    attack="null",
+                    baseline="olla",
+                    seed=seed,
+                )
+            )
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=shards)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_b_directional_signatures(manifest, manifest_dir=path.parent)
+        assert result.passed
+        # Per-channel skip is recorded as 'skipped: True' in details.
+        per_channel = result.details["per_channel"]
+        assert per_channel["tdl_c"]["skipped"]
 
 
 # ---------------------------------------------------------------------------

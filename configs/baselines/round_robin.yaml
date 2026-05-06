@@ -1,0 +1,30 @@
+# =============================================================================
+# Phase 3 Sprint 8 -- Round-robin PRB allocator (multi-UE only)
+# =============================================================================
+# The PF ablation reference: every multi-UE Tier-A scenario runs in
+# both PF and round-robin so the Sprint 7 gate (e) Jain-fairness
+# anchor (PF Jain in [0.85, 1.0]) has a sibling baseline that
+# strictly drops fairness when the channel is not LoS-flat. RR's
+# Jain index is bounded above by PF's on any non-degenerate channel
+# (PF + LoS-flat collapses to RR, cf. the smoke fixture's
+# ``test_pf_jain_dominates_round_robin_on_same_channel_seed``); RR
+# is therefore the natural lower-PF fairness reference for any
+# verifier-training stratification on allocator.
+#
+# Same deployment property as ``pf.yaml``: this is an *allocator*,
+# not an inner controller. The per-record ``baseline_id`` column
+# records the inner controller (OLLA / SALAD); the ``allocator_id``
+# column carries the RR identity.
+#
+# References
+# ----------
+# * src/harness/offline_runner.py :: RoundRobinPRBAllocator
+# * src/harness/schema.py :: BASELINE_REGISTRY[6] = "round_robin"
+# * src/harness/schema.py :: ALLOCATOR_REGISTRY[2] = "round_robin"
+# =============================================================================
+
+name: round_robin
+baseline_id: 6
+_target_: harness.offline_runner.RoundRobinPRBAllocator
+
+# RR has no hyperparameters; the constructor is a zero-arg factory.

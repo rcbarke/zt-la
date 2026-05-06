@@ -1,0 +1,72 @@
+# =============================================================================
+# Phase 3 Sprint 8 -- Multi-UE dryrun sweep
+# =============================================================================
+# A 4-scenario subset of v1.yaml's tier_a_multiue block, used by
+# scripts/infra/preflight_v1.py to confirm the multi-UE dispatch path
+# works end-to-end before the overnight kicks off. Mirrors the
+# Sprint 6 dryrun_tier_a.yaml convention: smallest meaningful subset
+# that still exercises every code path the multi-UE block adds.
+#
+# Cardinality: 1 ch x 1 (attack, strength) x 1 bl x 2 alloc x 1 tr x
+# 1 mob x 1 seed = 2 scenarios. Two PF and round-robin runs at the
+# null leg of over_report (i.e., the over_report YAML's first
+# strength entry, 0 dB) on a single seed.
+#
+# Wall-clock budget (i9-14900K + RTX 4090)
+# ----------------------------------------
+# 2 scenarios * ~12 s urban-canyon path solving = ~24 s; the
+# Sprint 5 cache amortizes both scenarios onto a single RT
+# partition so the actual wall-clock is more like ~12 s + ~2 s
+# (harness step() loop x 2 baselines), or ~15 s. The dryrun
+# should finish in under 30 s on the reference hardware.
+#
+# What the dryrun guards against
+# -------------------------------
+# * UEContext / per-UE controller construction errors (a bare-
+#   minimum 4-UE run will surface any per-UE-state aliasing or
+#   allocator-registration bugs).
+# * Sprint 5 RT path-solver cache regressions specific to the
+#   num_vehicle_ues=4 case (the cache key does not include
+#   ue_id, so a single partition serves all four UE columns;
+#   the dryrun's 2 scenarios share the partition cleanly).
+# * Manifest scenario_tuple / provenance.json shape changes
+#   for multi-UE shards (gate_e and gate_g read these).
+# * Sprint 8 v1.3 schema's allocator_id column round-tripping
+#   through HDF5 (verified on every shard).
+# =============================================================================
+
+n_slots: 50
+output_root: dataset/wheatley_csi/manifests/dryrun_multiue/
+hdf5_compression: gzip
+
+# Single-UE seed lists are empty -- this dryrun is multi-UE only.
+seeds_tier_a: []
+seeds_tier_b: []
+
+seeds_tier_a_multiue:
+  - 0
+
+mobility_profiles:
+  - name: stationary
+    min_speed: 0.0
+    max_speed: 0.0
+
+# tier_a / tier_b empty so this dryrun is purely multi-UE.
+tier_a: null
+tier_b: null
+
+tier_a_multiue:
+  num_ues: 4
+  channels:
+    - urban_canyon_multiue
+  attacks:
+    - "null"
+  baselines:
+    - olla
+  allocators:
+    - pf
+    - round_robin
+  traffic:
+    - urllc_low_rate_udp
+  mobility:
+    - stationary

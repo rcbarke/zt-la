@@ -579,9 +579,18 @@ def test_multiue_records_round_trip_through_hdf5(tmp_path: Path) -> None:
         for rec in ue_records:
             assert int(rec.ue_id) == ue_id
 
-    # Metadata round-trip: schema_version bumped to 1.2 and
-    # num_ues was carried into run_metadata.
-    assert loaded_metadata["schema_version"] == "1.2"
+    # Metadata round-trip: schema_version reflects the current
+    # writer's version. Sprint 3 wrote "1.2"; Sprint 8 bumped to
+    # "1.3" with the new ``allocator_id`` column. The assertion
+    # accepts the Sprint 8 floor and flags any unexpected drift
+    # (a future Sprint that bumps to 1.4 should update this list,
+    # not relax the equality back to a substring check, so the
+    # version/column-set contract stays inspectable).
+    assert loaded_metadata["schema_version"] == "1.3", (
+        f"schema_version drift: got {loaded_metadata['schema_version']!r}, "
+        f"expected '1.3' (Sprint 8 allocator_id column). If a later sprint "
+        f"bumped the schema, update this assertion to the new floor."
+    )
     assert int(loaded_metadata["run_metadata"]["num_ues"]) == NUM_UES
 
 

@@ -223,6 +223,17 @@ def test_smoke_manifest_v1_format_fields(smoke_run_outputs: dict[str, Any]) -> N
         "traffic",
         "mobility",
         "seed",
+        # Sprint 8: every manifest entry's scenario_tuple carries
+        # num_ues / allocator so gate (e) (Jain fairness) and the
+        # downstream verifier-training stratification can filter
+        # multi-UE shards without scanning the manifest. Single-UE
+        # scenarios stamp ``num_ues=1, allocator=None``; these
+        # values are present on every entry irrespective of the
+        # tier or attack class, so the key set is identical for
+        # smoke shards (which are all single-UE) and for the v1
+        # manifest's multi-UE block.
+        "num_ues",
+        "allocator",
     }
     for entry in manifest["scenarios"]:
         if entry.get("error") is not None:

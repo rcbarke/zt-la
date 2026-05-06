@@ -271,7 +271,45 @@ def _build_provenance(
     The shape is fixed (the same key set in the same order) so
     ``json.dumps(d, sort_keys=True)`` from two runs of the same
     sweep YAML at the same git commit produces byte-equal output.
+
+    Sprint 8 byte-equality contract
+    -------------------------------
+    For single-UE scenarios (``num_ues == 1, allocator is None``)
+    the provenance is byte-identical to the Sprint 7 form: the
+    ``resolved_config`` dict carries no ``multiue`` block. The
+    Sprint 7 bit-equality anchor in gate (g) therefore continues
+    to validate against pre-Sprint-8 provenance JSONs without
+    re-tagging the anchor commit. Multi-UE scenarios carry an
+    explicit ``multiue`` sub-dict with ``num_ues`` and
+    ``allocator`` so downstream tooling can distinguish
+    "Sprint 7-style single-UE shard" from "Sprint 8 single-UE
+    shard happens to have num_ues=1" without re-reading the
+    sweep YAML.
     """
+    resolved_config: dict[str, Any] = {
+        "channel": {"name": spec.channel_name, "config": spec.channel_cfg},
+        "attack": {
+            "name": spec.attack_name,
+            "strength_field": spec.strength_field,
+            "strength_value": spec.strength_value,
+            "config": spec.attack_cfg,
+        },
+        "baseline": {"name": spec.baseline_name, "config": spec.baseline_cfg},
+        "traffic": {"name": spec.traffic_name, "config": spec.traffic_cfg},
+        "mobility": {
+            "name": spec.mobility_name,
+            "overlay": list(spec.mobility_overlay) if spec.mobility_overlay else None,
+        },
+    }
+    if int(spec.num_ues) > 1:
+        # Multi-UE branch: stamp the per-scenario UE count and
+        # allocator name. Single-UE scenarios skip this so gate (g)
+        # byte-equality holds for every Sprint 7 shard the v1 sweep
+        # carries forward.
+        resolved_config["multiue"] = {
+            "num_ues": int(spec.num_ues),
+            "allocator": spec.allocator,
+        }
     return {
         "scenario_id": spec.scenario_id,
         "schema_version": SCHEMA_VERSION,
@@ -288,21 +326,7 @@ def _build_provenance(
             "attack": int(spec.seed),
             "traffic": int(spec.seed),
         },
-        "resolved_config": {
-            "channel": {"name": spec.channel_name, "config": spec.channel_cfg},
-            "attack": {
-                "name": spec.attack_name,
-                "strength_field": spec.strength_field,
-                "strength_value": spec.strength_value,
-                "config": spec.attack_cfg,
-            },
-            "baseline": {"name": spec.baseline_name, "config": spec.baseline_cfg},
-            "traffic": {"name": spec.traffic_name, "config": spec.traffic_cfg},
-            "mobility": {
-                "name": spec.mobility_name,
-                "overlay": list(spec.mobility_overlay) if spec.mobility_overlay else None,
-            },
-        },
+        "resolved_config": resolved_config,
     }
 
 
@@ -394,27 +418,41 @@ def _run_one_scenario(
                 "traffic": spec.traffic_name,
                 "mobility": spec.mobility_name,
                 "seed": int(spec.seed),
+                "num_ues": int(spec.num_ues),
+                "allocator": spec.allocator,
             },
             "error": f"{type(exc).__name__}: {exc}",
+        }
+
+    # Sprint 8: single-UE scenarios produce a run_metadata dict
+    # that is byte-equivalent to Sprint 7's (no num_ues / allocator
+    # keys). Multi-UE scenarios add an explicit 'multiue' sub-dict
+    # so analyses that consume HDF5 run_metadata can stratify by
+    # num_ues / allocator without scanning the manifest.
+    run_meta: dict[str, Any] = {
+        "scenario_id": spec.scenario_id,
+        "tier": spec.tier,
+        "sweep_name": sweep_name,
+        "channel_name": spec.channel_name,
+        "attack_name": spec.attack_name,
+        "baseline_name": spec.baseline_name,
+        "traffic_name": spec.traffic_name,
+        "mobility_name": spec.mobility_name,
+        "strength_field": spec.strength_field,
+        "strength_value": spec.strength_value,
+        "seed": int(spec.seed),
+        "online_eligible": spec.online_eligible,
+    }
+    if int(spec.num_ues) > 1:
+        run_meta["multiue"] = {
+            "num_ues": int(spec.num_ues),
+            "allocator": spec.allocator,
         }
 
     save_trace_hdf5(
         shard_path,
         records,
-        run_metadata={
-            "scenario_id": spec.scenario_id,
-            "tier": spec.tier,
-            "sweep_name": sweep_name,
-            "channel_name": spec.channel_name,
-            "attack_name": spec.attack_name,
-            "baseline_name": spec.baseline_name,
-            "traffic_name": spec.traffic_name,
-            "mobility_name": spec.mobility_name,
-            "strength_field": spec.strength_field,
-            "strength_value": spec.strength_value,
-            "seed": int(spec.seed),
-            "online_eligible": spec.online_eligible,
-        },
+        run_metadata=run_meta,
         compression=spec.hdf5_compression,
     )
 
@@ -499,6 +537,12 @@ def _run_one_scenario(
     # changes. The keys mirror the YAML axis names in
     # configs/sweep/v1.yaml so a manifest reader can construct an
     # exact-match query against any axis combination.
+    #
+    # Sprint 8 extension: ``num_ues`` and ``allocator`` are stamped
+    # so gate (e) (Jain fairness) can filter on multi-UE shards
+    # without scanning the manifest. Single-UE shards record
+    # ``num_ues=1, allocator=None`` so the per-key dispatch in the
+    # gate stays unambiguous.
     scenario_tuple = {
         "channel": spec.channel_name,
         "attack": spec.attack_name,
@@ -508,6 +552,8 @@ def _run_one_scenario(
         "traffic": spec.traffic_name,
         "mobility": spec.mobility_name,
         "seed": int(spec.seed),
+        "num_ues": int(spec.num_ues),
+        "allocator": spec.allocator,
     }
 
     return {
@@ -527,11 +573,30 @@ def _run_one_scenario(
 
 def _execute_scenario(spec: ScenarioSpec) -> list[Any]:
     """Build runtime objects from a :class:`ScenarioSpec` and call
-    :func:`harness.run_offline`.
+    :func:`harness.run_offline` (single-UE) or
+    :func:`harness.run_offline_multiue` (Sprint 8 multi-UE).
 
     Local imports keep the module top-level light (so ``--help``
     works without sionna installed) and ensure each joblib worker
     only imports torch/sionna once.
+
+    Sprint 8 dispatch
+    -----------------
+    The two paths differ only in object construction; the trace
+    schema and acceptance gates are unchanged. The dispatch reads
+    ``spec.num_ues`` and ``spec.allocator``:
+
+    * ``num_ues == 1`` -> the single-UE path. Behavior is byte-
+      equivalent to Sprint 7 -- the sweep materializer guarantees
+      ``allocator is None`` whenever ``num_ues == 1``, the runner
+      delegates through :func:`harness.run_offline`, and every
+      record gets ``allocator_id=0`` (the ``"none"`` sentinel).
+    * ``num_ues > 1`` -> the multi-UE path. The runner builds
+      ``num_ues`` per-UE bundles, each with its own SINR source,
+      reporter, attack operator, and inner controller; the per-
+      slot PRB allocation is delegated to the configured allocator
+      (PF / round-robin). All UEs receive the same attack operator
+      (lockstep tampering -- see Sprint 8 strategy doc).
 
     The resulting record list is returned to ``_run_one_scenario``
     which then writes the HDF5 shard.
@@ -556,45 +621,38 @@ def _execute_scenario(spec: ScenarioSpec) -> list[Any]:
     baseline_id = _registry_id(BASELINE_REGISTRY, spec.baseline_name)
     attack_label_id = _registry_id(ATTACK_LABEL_REGISTRY, spec.attack_name)
 
-    # 2. Build the SINR source. Sprint 6 wired this to dispatch on
-    #    the channel YAML's ``source_family`` field:
-    #      * ``phy`` -> SionnaPHYDrivenSinrSource (TDL/CDL/AWGN)
-    #      * ``rt``  -> SionnaRTSinrSource (urban canyon / indoor /
-    #                  free-space LoS scene presets)
-    #      * ``analytic`` -> the Sprint 5 fallback (kept for unit
-    #                       tests and emergency-degraded runs only;
-    #                       the v1 dataset never goes through this
-    #                       branch).
-    #    See ``_build_sinr_source`` below for the dispatch logic.
-    sinr_source = _build_sinr_source(spec, np_random_seed=int(spec.seed))
-
-    # 3. Honest CSI reporter -- noise-free for the smoke; later
-    #    sprints may stamp a per-channel sigma_meas_db override.
-    reporter = HonestCSIReport(HonestCSIReportConfig(sigma_meas_db=0.0, seed=int(spec.seed)))
-
-    # 4. Attack operator. Hydra-instantiable for most attacks; a few
-    #    take a Python predicate that cannot be expressed in YAML.
-    attack = _build_attack(spec)
-
-    # 5. SALAD sigmoid params -- shared across baselines. Built once
-    #    per scenario (outside the per-slot loop) so the cost is
-    #    amortized.
+    # 2. SALAD sigmoid params -- shared across single-UE and multi-UE
+    #    branches because BLER curves are scheduling-config-level.
     sigmoid_params = get_salad_sigmoid_params(category="PDSCH", table_index=1, cbs=2000)
 
-    # 6. Controller (link-adaptation baseline).
-    controller = _build_controller(spec, sigmoid_params=sigmoid_params)
-
-    # 7. Scheduling config -- harness defaults match Boccuzzi's
-    #    example so the RUE regression gate continues to fire.
+    # 3. Scheduling config and URLLC schedule -- shared across UEs.
     sched_cfg = SchedulingConfig()
-
-    # 8. URLLC schedule from the traffic YAML.
     schedule_cfg = spec.traffic_cfg.get("schedule", {})
     period = int(schedule_cfg.get("period", 5))
     offset = int(schedule_cfg.get("offset", 0))
     urllc_schedule = PeriodicUrllcSchedule(period=period, offset=offset)
 
-    # 9. Drive the harness.
+    # 4. Sprint 8 dispatch ---------------------------------------------
+    if int(spec.num_ues) > 1:
+        records = _execute_multiue_scenario(
+            spec=spec,
+            channel_id=channel_id,
+            baseline_id=baseline_id,
+            attack_label_id=attack_label_id,
+            sigmoid_params=sigmoid_params,
+            sched_cfg=sched_cfg,
+            urllc_schedule=urllc_schedule,
+        )
+        # Defensive: silence unused-import warnings.
+        _ = (np, fire_in_window, never_fires)
+        return records
+
+    # 5. Single-UE legacy path. Byte-equivalent to Sprint 7.
+    sinr_source = _build_sinr_source(spec, np_random_seed=int(spec.seed))
+    reporter = HonestCSIReport(HonestCSIReportConfig(sigma_meas_db=0.0, seed=int(spec.seed)))
+    attack = _build_attack(spec)
+    controller = _build_controller(spec, sigmoid_params=sigmoid_params)
+
     result = run_offline(
         n_slots=int(spec.n_slots),
         sinr_source=sinr_source,
@@ -613,10 +671,163 @@ def _execute_scenario(spec: ScenarioSpec) -> list[Any]:
             "online_eligible": spec.online_eligible,
         },
     )
-    # Defensive: silence unused-import warnings for predicate factories
-    # that may be referenced by future YAML configs that pass a kind
-    # we have not added a branch for yet.
     _ = (np, fire_in_window, never_fires)
+    return list(result.records)
+
+
+def _execute_multiue_scenario(
+    spec: ScenarioSpec,
+    *,
+    channel_id: int,
+    baseline_id: int,
+    attack_label_id: int,
+    sigmoid_params: Any,
+    sched_cfg: Any,
+    urllc_schedule: Any,
+) -> list[Any]:
+    """Build per-UE bundles and run the multi-UE harness.
+
+    Sprint 8 multi-UE construction:
+
+    * **Channel** -- the multi-UE block accepts only RT channels
+      whose YAML declares ``source_family: rt`` and a
+      ``num_vehicle_ues`` matching ``spec.num_ues``. The runner
+      builds one :class:`channel.SionnaRTSinrSource` per UE pinned
+      to its ``ue_id``; the Sprint 5 RT path-solver cache amortizes
+      across UEs because the partition key does not include
+      ``ue_id``.
+    * **Reporter / attack / controller** -- one independent
+      instance per UE, all built from the same YAML so every UE
+      sees the same attack class and the same inner controller.
+      This is the lockstep-tampering convention Sprint 8 documents.
+    * **Allocator** -- resolved from ``spec.allocator``. PF and
+      round-robin are the two Sprint 8 allocators; both are
+      :class:`harness.PRBAllocator` instances and reset once at
+      run start.
+    * **HARQ RNG seed offsets** -- threaded by the runner so
+      ``ue_id == 0`` reproduces the legacy single-UE Bernoulli
+      stream and other UEs get distinct deterministic streams.
+    """
+    import numpy as np
+
+    from channel import SionnaRTSinrSource
+    from feedback.csi_report import HonestCSIReport, HonestCSIReportConfig
+    from harness import (
+        ProportionalFairPRBAllocator,
+        RoundRobinPRBAllocator,
+        UEContext,
+        run_offline_multiue,
+    )
+
+    # Validate the multi-UE channel YAML before paying for any heavy
+    # construction. The Sprint 8 runner only knows how to build the
+    # multi-UE path on top of an RT scene preset that exposes a
+    # ``num_vehicle_ues`` knob; PHY-driven and analytic channel
+    # YAMLs are explicitly out of scope.
+    if str(spec.channel_cfg.get("source_family", "")) != "rt":
+        raise ValueError(
+            f"_execute_multiue_scenario: spec.num_ues={spec.num_ues} > 1 but "
+            f"channel YAML for {spec.channel_name!r} has source_family="
+            f"{spec.channel_cfg.get('source_family', '<missing>')!r}. Multi-UE "
+            "scenarios require source_family='rt' (Sprint 8 scope)."
+        )
+    declared_ues = int(spec.channel_cfg.get("num_vehicle_ues", 0))
+    if declared_ues != int(spec.num_ues):
+        raise ValueError(
+            f"_execute_multiue_scenario: spec.num_ues={spec.num_ues} disagrees "
+            f"with channel YAML's num_vehicle_ues={declared_ues}. The two "
+            "must match so the RT scene preset materializes the right number "
+            "of UE trajectories."
+        )
+
+    # Build the RT scene config with the correct UE count. This
+    # bypasses the single-UE _rt_scene_preset_registry() shortcut
+    # (which forces num_vehicle_ues=1) so the multi-UE path can
+    # populate all four trajectories.
+    from channel import urban_street_canyon_preset
+
+    scene_preset = str(spec.channel_cfg.get("scene_preset", ""))
+    if scene_preset != "urban_street_canyon":
+        raise ValueError(
+            f"_execute_multiue_scenario: scene_preset={scene_preset!r} not "
+            "supported in Sprint 8 multi-UE; only 'urban_street_canyon' is "
+            "wired. Add a multi-UE-aware factory in src/channel/sionna_rt_scenes.py "
+            "before extending the multi-UE block to other scenes."
+        )
+    scene_config = urban_street_canyon_preset(num_vehicle_ues=int(spec.num_ues))
+    resource_grid = _build_default_resource_grid()
+    sinr_config = _build_sinr_config(spec)
+
+    # One source / reporter / attack / controller per UE. The
+    # SionnaRTSinrSource shares its path-solver output across the
+    # per-UE instances via the Sprint 5 cache because the partition
+    # key does not include ue_id; only the column index into the
+    # cached [num_slots, num_ut] SINR matrix differs.
+    ue_contexts: list[UEContext] = []
+    for ue_idx in range(int(spec.num_ues)):
+        ue_source = SionnaRTSinrSource(
+            scene_config=scene_config,
+            resource_grid=resource_grid,
+            num_slots=int(spec.n_slots),
+            seed=int(spec.seed),
+            sinr_config=sinr_config,
+            ue_id=int(ue_idx),
+        )
+        # Sprint 8 lockstep convention: every UE carries the same
+        # attack operator. The reporter and controller are still
+        # per-UE so each UE has its own measurement-noise RNG and
+        # its own controller state (OLLA offset, SALAD student
+        # SINR, etc.).
+        ue_reporter = HonestCSIReport(
+            HonestCSIReportConfig(sigma_meas_db=0.0, seed=int(spec.seed) + int(ue_idx))
+        )
+        ue_attack = _build_attack(spec)
+        ue_controller = _build_controller(spec, sigmoid_params=sigmoid_params)
+        ue_contexts.append(
+            UEContext(
+                sinr_source=ue_source,
+                reporter=ue_reporter,
+                attack=ue_attack,
+                controller=ue_controller,
+                rank=1,
+                ue_id=int(ue_idx),
+            )
+        )
+
+    # Resolve the allocator. PF is stateful; RR is essentially
+    # stateless. Both are reset by run_offline_multiue at run start.
+    if spec.allocator == "pf":
+        prb_allocator = ProportionalFairPRBAllocator()
+        allocator_id = 1
+    elif spec.allocator == "round_robin":
+        prb_allocator = RoundRobinPRBAllocator()
+        allocator_id = 2
+    else:
+        raise ValueError(
+            f"_execute_multiue_scenario: spec.allocator={spec.allocator!r} not "
+            "in the Sprint 8 allocator registry; expected 'pf' or 'round_robin'."
+        )
+
+    result = run_offline_multiue(
+        n_slots=int(spec.n_slots),
+        ue_contexts=ue_contexts,
+        sigmoid_params=sigmoid_params,
+        sched_cfg=sched_cfg,
+        urllc_schedule=urllc_schedule,
+        prb_allocator=prb_allocator,
+        seed=int(spec.seed),
+        channel_id=channel_id,
+        baseline_id=baseline_id,
+        attack_label_id=attack_label_id,
+        allocator_id=allocator_id,
+        extra_metadata={
+            "tier": spec.tier,
+            "online_eligible": spec.online_eligible,
+            "num_ues": int(spec.num_ues),
+            "allocator": spec.allocator,
+        },
+    )
+    _ = np  # silence unused-import warning
     return list(result.records)
 
 

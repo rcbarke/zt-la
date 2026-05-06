@@ -146,6 +146,26 @@ class ScenarioSpec:
         for v1, ``.../smoke/`` for smoke). Each scenario's shard
         lands at ``<output_root>/<scenario_id>.h5`` and the
         provenance JSON next to it.
+    num_ues
+        Per-cell UE count (Phase 3 Sprint 8). ``1`` (the default)
+        keeps the single-UE :func:`harness.run_offline` dispatch
+        path bit-equivalent to Sprint 7 -- every Sprint 7 scenario
+        materializes with ``num_ues=1`` and so produces byte-equal
+        output to its pre-Sprint-8 form. ``> 1`` triggers the
+        :func:`harness.run_offline_multiue` dispatch and stamps
+        ``num_ues`` into the ``scenario_tuple`` for downstream
+        manifest queries.
+    allocator
+        Optional name of the multi-UE PRB allocator (Phase 3
+        Sprint 8). One of ``"pf"``, ``"round_robin"``, or ``None``
+        for the single-UE legacy path. Resolves to a concrete
+        :class:`harness.offline_runner.PRBAllocator` instance in
+        the runner. ``None`` is the only legal value when
+        ``num_ues == 1``; ``num_ues > 1`` requires a non-``None``
+        allocator. Stamped as ``allocator`` in the
+        ``scenario_tuple`` and contributes to ``scenario_id`` only
+        when ``num_ues > 1`` so single-UE scenario IDs do not
+        change.
     """
 
     tier: str
@@ -165,6 +185,8 @@ class ScenarioSpec:
     n_slots: int
     hdf5_compression: str | None
     output_root: str
+    num_ues: int = 1
+    allocator: str | None = None
 
     @property
     def scenario_id(self) -> str:
@@ -173,6 +195,13 @@ class ScenarioSpec:
         Encodes every axis of variation so two distinct scenarios
         never collide. Used as the basename for the HDF5 shard and
         the provenance JSON. Deterministic given the (frozen) spec.
+
+        Sprint 8 contract: when ``num_ues == 1`` (and ``allocator
+        is None``), the ID is byte-identical to the pre-Sprint-8
+        form. The multi-UE branch appends ``nues_<N>`` and
+        ``alloc_<name>`` segments so multi-UE scenarios cannot
+        collide with each other or with their single-UE
+        counterparts.
         """
         return scenario_id(
             tier=self.tier,
@@ -184,6 +213,8 @@ class ScenarioSpec:
             traffic=self.traffic_name,
             mobility=self.mobility_name,
             seed=self.seed,
+            num_ues=self.num_ues,
+            allocator=self.allocator,
         )
 
     @property
@@ -240,8 +271,7 @@ def load_component_yaml(group: str, name: str, configs_root: Path) -> dict[str, 
     path = configs_root / group / f"{name}.yaml"
     if not path.is_file():
         raise SweepLoadError(
-            f"sweep materializer: missing component YAML "
-            f"{path} (group={group!r}, name={name!r})"
+            f"sweep materializer: missing component YAML {path} (group={group!r}, name={name!r})"
         )
     try:
         with path.open("r", encoding="utf-8") as fh:
@@ -296,6 +326,8 @@ def scenario_id(
     traffic: str,
     mobility: str,
     seed: int,
+    num_ues: int = 1,
+    allocator: str | None = None,
 ) -> str:
     """Build the canonical scenario-ID string.
 
@@ -303,6 +335,12 @@ def scenario_id(
     output. Strength values are formatted to one decimal for floats
     (``9.0`` -> ``"9p0"``) and as integers for ints (``1`` ->
     ``"1"``); the ``strength_field`` prefix disambiguates the unit.
+
+    Sprint 8 adds two optional axes for the multi-UE block. The
+    ``num_ues`` and ``allocator`` segments are **only** appended
+    when ``num_ues > 1`` so every Sprint 7 single-UE scenario_id
+    stays byte-identical to its pre-Sprint-8 form (the bit-equality
+    anchor in gate (g) is preserved).
     """
     if isinstance(strength_value, float):
         sval = f"{strength_value:.1f}"
@@ -318,6 +356,15 @@ def scenario_id(
         f"mob_{mobility}",
         f"seed_{int(seed)}",
     ]
+    if int(num_ues) > 1:
+        # Multi-UE branch: append the UE count and allocator name
+        # so two scenarios that differ only in allocator do not
+        # collide on the filesystem. Single-UE scenarios skip these
+        # segments to preserve scenario_id byte-equivalence with
+        # Sprint 7.
+        parts.append(f"nues_{int(num_ues)}")
+        if allocator is not None:
+            parts.append(f"alloc_{allocator}")
     raw = "__".join(parts)
     return _sanitize_id(raw)
 
@@ -368,7 +415,7 @@ def _resolve_attack_entry(entry: Any) -> tuple[str, dict[str, Any] | None]:
     if isinstance(entry, dict):
         if "name" not in entry:
             raise SweepLoadError(
-                f"sweep materializer: attack dict entry must have a 'name' key, " f"got {entry!r}"
+                f"sweep materializer: attack dict entry must have a 'name' key, got {entry!r}"
             )
         name = str(entry["name"])
         overrides = {k: v for k, v in entry.items() if k != "name"}
@@ -390,8 +437,7 @@ def _strength_grid(attack_cfg: dict[str, Any], override: dict[str, Any] | None) 
     if "strength_grid" in attack_cfg:
         return list(attack_cfg["strength_grid"])
     raise SweepLoadError(
-        f"sweep materializer: attack YAML missing 'strength_grid' "
-        f"(name={attack_cfg.get('name')!r})"
+        f"sweep materializer: attack YAML missing 'strength_grid' (name={attack_cfg.get('name')!r})"
     )
 
 
@@ -525,15 +571,30 @@ def _validate_mobility_profiles(profiles: list[dict[str, Any]]) -> dict[str, dic
 
 @dataclass
 class _TierBlock:
-    """One tier's grid axes -- internal scratchpad for materialization."""
+    """One tier's grid axes -- internal scratchpad for materialization.
 
-    name: str  # "A" or "B"
+    Sprint 8 adds two optional axes used only by the multi-UE block
+    (``tier_a_multiue`` in the sweep YAML):
+
+    * ``num_ues`` -- the per-cell UE count stamped onto every spec
+      this block produces. ``1`` is the single-UE-tier sentinel and
+      preserves Sprint 7 byte-equivalence for the existing
+      ``tier_a`` / ``tier_b`` blocks (which never set this field
+      and therefore inherit the default).
+    * ``allocators`` -- list of allocator names (``["pf",
+      "round_robin"]``) that the materializer expands as a Cartesian
+      axis. Empty for single-UE blocks (no allocator axis).
+    """
+
+    name: str  # "A", "B", or "A_multiue"
     channels: list[str] = field(default_factory=list)
     attacks: list[Any] = field(default_factory=list)
     baselines: list[str] = field(default_factory=list)
     traffic: list[str] = field(default_factory=list)
     mobility: list[str] = field(default_factory=list)
     seeds: list[int] = field(default_factory=list)
+    num_ues: int = 1
+    allocators: list[str] = field(default_factory=list)
 
 
 def _build_tier_block(
@@ -541,7 +602,14 @@ def _build_tier_block(
     raw_block: dict[str, Any] | None,
     seeds: list[int],
 ) -> _TierBlock:
-    """Normalize a sweep YAML tier block into a :class:`_TierBlock`."""
+    """Normalize a sweep YAML tier block into a :class:`_TierBlock`.
+
+    Sprint 8 reads two new optional fields if present:
+    ``num_ues`` (default ``1``) and ``allocators`` (default ``[]``).
+    Single-UE blocks (``tier_a`` / ``tier_b``) never set these, so
+    their materialization is byte-equivalent to Sprint 7. The
+    multi-UE block (``tier_a_multiue``) sets both.
+    """
     if raw_block is None:
         raw_block = {}
     return _TierBlock(
@@ -552,6 +620,8 @@ def _build_tier_block(
         traffic=list(raw_block.get("traffic") or []),
         mobility=list(raw_block.get("mobility") or []),
         seeds=[int(s) for s in seeds],
+        num_ues=int(raw_block.get("num_ues", 1)),
+        allocators=list(raw_block.get("allocators") or []),
     )
 
 
@@ -570,6 +640,14 @@ def _materialize_tier(
     to zero rows -- the caller concatenates Tier-A and Tier-B output
     to get the full sweep, and an empty tier simply contributes no
     rows.
+
+    Sprint 8 adds a multi-UE branch: when ``tier.num_ues > 1``, the
+    materializer additionally iterates over ``tier.allocators`` as
+    an outermost-but-one axis (just inside ``channels``) and stamps
+    ``num_ues`` and ``allocator`` onto every produced spec. Single-
+    UE blocks (``num_ues == 1``, ``allocators == []``) materialize
+    in exactly the Sprint 7 byte-equivalent shape: the allocator
+    loop iterates once with ``allocator=None``.
     """
     if not tier.seeds or any(
         len(axis) == 0
@@ -581,6 +659,11 @@ def _materialize_tier(
             tier.mobility,
         )
     ):
+        return []
+    # Sprint 8: a multi-UE block with no allocators declared is a
+    # degenerate empty grid -- skip it cleanly so the v1 build does
+    # not crash on a half-filled YAML.
+    if int(tier.num_ues) > 1 and not tier.allocators:
         return []
 
     scenarios: list[ScenarioSpec] = []
@@ -604,49 +687,71 @@ def _materialize_tier(
         name, override = _resolve_attack_entry(entry)
         attack_cache[name] = (load_component_yaml("attacks", name, configs_root), override)
 
+    # Sprint 8: single-UE blocks have an empty allocators list and
+    # iterate the allocator axis exactly once with allocator=None.
+    # Multi-UE blocks iterate over their declared allocator names.
+    # The materializer never reads allocator YAMLs from disk because
+    # allocator selection is purely runtime construction (the runner
+    # builds the PRBAllocator instance from the name); a sibling
+    # configs/baselines/{pf,round_robin}.yaml exists for registry
+    # bookkeeping only.
+    allocator_axis: list[str | None] = [None] if int(tier.num_ues) == 1 else list(tier.allocators)
+
+    # Strip the public-facing "_multiue" suffix from the tier name
+    # so produced specs carry tier="A" (matching Sprint 7's tier
+    # vocabulary). The multi-UE-ness is recoverable from the spec's
+    # num_ues / allocator fields.
+    tier_letter = tier.name.split("_", 1)[0]
+
     # Iterate axes in a stable order so two materializations of the
     # same sweep YAML produce byte-equal lists. Order matches the
     # axis declaration in v1.yaml: channels x attacks x baselines x
     # traffic x mobility x seeds, with strength expansion innermost.
+    # Sprint 8: the allocator axis sits between channels and attacks
+    # so multi-UE specs are grouped by (channel, allocator) for
+    # downstream stratified analyses.
     for ch_name in tier.channels:
         ch_cfg = channel_cache[ch_name]
-        for attack_entry in tier.attacks:
-            atk_name, override = _resolve_attack_entry(attack_entry)
-            atk_cfg, _ = attack_cache[atk_name]
-            for bl_name in tier.baselines:
-                bl_cfg = baseline_cache[bl_name]
-                for tr_name in tier.traffic:
-                    tr_cfg = traffic_cache[tr_name]
-                    for mob_name in tier.mobility:
-                        if mob_name not in mobility_index:
-                            raise SweepLoadError(
-                                f"sweep materializer: tier {tier.name} references "
-                                f"unknown mobility profile {mob_name!r}; declared "
-                                f"profiles are {sorted(mobility_index)!r}"
-                            )
-                        mobility = mobility_index[mob_name]
-                        ch_cfg_overlaid, overlay = _maybe_overlay_mobility(ch_cfg, mobility)
-                        for seed in tier.seeds:
-                            scenarios.extend(
-                                _expand_strength_axis(
-                                    tier=tier.name,
-                                    channel_name=ch_name,
-                                    channel_cfg=ch_cfg_overlaid,
-                                    attack_name=atk_name,
-                                    attack_cfg=atk_cfg,
-                                    attack_override=override,
-                                    baseline_name=bl_name,
-                                    baseline_cfg=bl_cfg,
-                                    traffic_name=tr_name,
-                                    traffic_cfg=tr_cfg,
-                                    mobility_name=mob_name,
-                                    mobility_overlay=overlay,
-                                    seed=int(seed),
-                                    n_slots=int(n_slots),
-                                    hdf5_compression=hdf5_compression,
-                                    output_root=output_root,
+        for allocator_name in allocator_axis:
+            for attack_entry in tier.attacks:
+                atk_name, override = _resolve_attack_entry(attack_entry)
+                atk_cfg, _ = attack_cache[atk_name]
+                for bl_name in tier.baselines:
+                    bl_cfg = baseline_cache[bl_name]
+                    for tr_name in tier.traffic:
+                        tr_cfg = traffic_cache[tr_name]
+                        for mob_name in tier.mobility:
+                            if mob_name not in mobility_index:
+                                raise SweepLoadError(
+                                    f"sweep materializer: tier {tier.name} references "
+                                    f"unknown mobility profile {mob_name!r}; declared "
+                                    f"profiles are {sorted(mobility_index)!r}"
                                 )
-                            )
+                            mobility = mobility_index[mob_name]
+                            ch_cfg_overlaid, overlay = _maybe_overlay_mobility(ch_cfg, mobility)
+                            for seed in tier.seeds:
+                                scenarios.extend(
+                                    _expand_strength_axis(
+                                        tier=tier_letter,
+                                        channel_name=ch_name,
+                                        channel_cfg=ch_cfg_overlaid,
+                                        attack_name=atk_name,
+                                        attack_cfg=atk_cfg,
+                                        attack_override=override,
+                                        baseline_name=bl_name,
+                                        baseline_cfg=bl_cfg,
+                                        traffic_name=tr_name,
+                                        traffic_cfg=tr_cfg,
+                                        mobility_name=mob_name,
+                                        mobility_overlay=overlay,
+                                        seed=int(seed),
+                                        n_slots=int(n_slots),
+                                        hdf5_compression=hdf5_compression,
+                                        output_root=output_root,
+                                        num_ues=int(tier.num_ues),
+                                        allocator=allocator_name,
+                                    )
+                                )
     return scenarios
 
 
@@ -668,8 +773,15 @@ def _expand_strength_axis(
     n_slots: int,
     hdf5_compression: str | None,
     output_root: str,
+    num_ues: int = 1,
+    allocator: str | None = None,
 ) -> list[ScenarioSpec]:
-    """Inner-most axis: expand strength_grid (or codebook_sweep)."""
+    """Inner-most axis: expand strength_grid (or codebook_sweep).
+
+    Sprint 8 forwards the new ``num_ues`` and ``allocator`` fields
+    onto every produced :class:`ScenarioSpec` without otherwise
+    affecting the strength-grid expansion logic.
+    """
     strength_field = str(attack_cfg.get("strength_field", "strength_db"))
 
     # PMI uses codebook_sweep instead of strength_grid by convention.
@@ -708,6 +820,8 @@ def _expand_strength_axis(
                     n_slots=int(n_slots),
                     hdf5_compression=hdf5_compression,
                     output_root=output_root,
+                    num_ues=int(num_ues),
+                    allocator=allocator,
                 )
             )
         return out
@@ -738,6 +852,8 @@ def _expand_strength_axis(
                 n_slots=int(n_slots),
                 hdf5_compression=hdf5_compression,
                 output_root=output_root,
+                num_ues=int(num_ues),
+                allocator=allocator,
             )
         )
     return out
@@ -784,11 +900,27 @@ def materialize_sweep(
 
     seeds_a = list(sweep_cfg.get("seeds_tier_a") or [])
     seeds_b = list(sweep_cfg.get("seeds_tier_b") or [])
+    # Sprint 8: distinct seed list for the multi-UE block. Defaults
+    # to the single-UE Tier-A seeds if absent so a sweep YAML that
+    # adds a tier_a_multiue block without spelling out the seeds
+    # still materializes -- this keeps the smoke YAML's "no
+    # tier_a_multiue at all" contract working without forcing a
+    # placeholder seed list.
+    seeds_a_multiue = list(sweep_cfg.get("seeds_tier_a_multiue") or seeds_a)
 
     mobility_index = _validate_mobility_profiles(list(sweep_cfg.get("mobility_profiles") or []))
 
     tier_a = _build_tier_block("A", sweep_cfg.get("tier_a"), seeds_a)
     tier_b = _build_tier_block("B", sweep_cfg.get("tier_b"), seeds_b)
+    # Sprint 8: a third tier block. The internal name carries the
+    # ``_multiue`` suffix so :func:`_materialize_tier` can tell the
+    # blocks apart (in particular the diagnostic in the
+    # SweepLoadError messages); the produced specs strip the suffix
+    # and stamp ``tier="A"`` so downstream filters that expect
+    # tier in {A, B} still match.
+    tier_a_multiue = _build_tier_block(
+        "A_multiue", sweep_cfg.get("tier_a_multiue"), seeds_a_multiue
+    )
 
     scenarios: list[ScenarioSpec] = []
     scenarios.extend(
@@ -804,6 +936,16 @@ def materialize_sweep(
     scenarios.extend(
         _materialize_tier(
             tier_b,
+            configs_root=configs_root,
+            mobility_index=mobility_index,
+            n_slots=n_slots,
+            hdf5_compression=hdf5_compression,
+            output_root=output_root,
+        )
+    )
+    scenarios.extend(
+        _materialize_tier(
+            tier_a_multiue,
             configs_root=configs_root,
             mobility_index=mobility_index,
             n_slots=n_slots,

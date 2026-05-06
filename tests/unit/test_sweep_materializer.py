@@ -109,19 +109,58 @@ class TestNullAttackResolution:
     def test_null_resolves_in_v1(self, v1_cfg: dict, configs_root: Path) -> None:
         scenarios = materialize_sweep(v1_cfg, configs_root=configs_root)
         nulls = [s for s in scenarios if s.attack_name == "null"]
-        # Post-Sprint-5.5 v1.yaml (rev. post-smoke seed expansion):
-        #   Tier-A: 4 ch x 1 atk x 3 bl x 2 tr x 2 mob x 1 sd  =  48
-        #   Tier-B: 3 ch x 1 atk x 3 bl x 1 tr x 1 mob x 5 sd  =  45
-        #                                              total  =  93
-        # The 5-seed Tier-B (vs the original 2-seed) is the
-        # post-smoke expansion documented in v1.yaml's "seeds_tier_b"
-        # block: with smoke headroom concentrated on Tier-B SISO,
-        # Sprint 5 widened to 5 seeds for n=5 paired-bootstrap CIs on
-        # Sprint 7's directional-inequality gates.
-        assert len(nulls) == 93, (
-            f"v1 null-attack count drifted: got {len(nulls)}, expected 93. "
-            f"If configs/sweep/v1.yaml's seeds_tier_b or tier axis lists "
-            f"changed, recompute and update this assertion."
+
+        # Sprint 8 v1.yaml composition (single-UE block unchanged
+        # from Sprint 7):
+        #   Tier-A:           4 ch x 1 atk x 3 bl x 2 tr x 2 mob x 1 sd  = 48
+        #   Tier-B:           3 ch x 1 atk x 3 bl x 1 tr x 1 mob x 5 sd  = 45
+        #                                                        total  = 93
+        # The single-UE assertion below is a hard pin -- those axes
+        # are the v1 baseline and a drift here is a regression worth
+        # surfacing immediately.
+        single_ue_nulls = [s for s in nulls if s.num_ues == 1]
+        assert len(single_ue_nulls) == 93, (
+            f"v1 single-UE null-attack count drifted: got {len(single_ue_nulls)}, "
+            f"expected 93. If configs/sweep/v1.yaml's seeds_tier_b or tier_a / "
+            f"tier_b axis lists changed, recompute and update this assertion."
+        )
+
+        # Multi-UE block: Sprint 8 introduced the tier_a_multiue axes
+        # but operators may legitimately customize the (baseline,
+        # allocator, seed) lists for their workstation budget. Compute
+        # the expected count from the YAML rather than hard-pinning so
+        # the assertion does not spuriously fire when the operator
+        # adds salad_cqi, drops an allocator, etc. The hard contract
+        # we DO want to enforce is the cardinality formula:
+        #   n = |channels| x 1(null grid) x |baselines| x |allocators|
+        #       x |traffic| x |mobility| x |seeds|
+        multiue_nulls = [s for s in nulls if s.num_ues > 1]
+        mu_block = v1_cfg.get("tier_a_multiue") or {}
+        if mu_block:
+            seeds_mu = list(v1_cfg.get("seeds_tier_a_multiue") or v1_cfg.get("seeds_tier_a") or [])
+            expected_mu = (
+                len(mu_block.get("channels") or [])
+                * 1  # null attack has a single-entry strength_grid
+                * len(mu_block.get("baselines") or [])
+                * len(mu_block.get("allocators") or [])
+                * len(mu_block.get("traffic") or [])
+                * len(mu_block.get("mobility") or [])
+                * len(seeds_mu)
+            )
+        else:
+            expected_mu = 0
+        assert len(multiue_nulls) == expected_mu, (
+            f"v1 multi-UE null-attack count mismatched the YAML: got "
+            f"{len(multiue_nulls)}, computed {expected_mu} from the "
+            f"tier_a_multiue block (channels x baselines x allocators x "
+            f"traffic x mobility x seeds). If this assertion fails, the "
+            f"materializer is double-counting OR the YAML has structurally "
+            f"changed -- inspect both before relaxing the check."
+        )
+
+        assert len(nulls) == 93 + expected_mu, (
+            f"v1 total null-attack count: got {len(nulls)}, expected "
+            f"{93 + expected_mu} (93 single-UE + {expected_mu} multi-UE)."
         )
 
     def test_unquoted_null_would_fail(self, configs_root: Path, tmp_path: Path) -> None:

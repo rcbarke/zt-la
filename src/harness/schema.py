@@ -55,12 +55,14 @@ from typing import Any
 import numpy as np
 
 __all__ = [
+    "ALLOCATOR_REGISTRY",
     "ATTACK_LABEL_REGISTRY",
     "BASELINE_REGISTRY",
     "CHANNEL_REGISTRY",
     "DTYPE_MAP",
     "SCHEMA_VERSION",
     "WheatleyCSIRecord",
+    "default_allocator_registry",
     "default_attack_label_registry",
     "default_baseline_registry",
     "default_channel_registry",
@@ -87,7 +89,16 @@ __all__ = [
 #: so the multi-UE runner can stamp every (slot, UE) pair into a
 #: single trace. Single-UE writers default ``ue_id`` to ``0`` and
 #: are bit-identical to ``1.1`` writers in every other column.
-SCHEMA_VERSION: str = "1.2"
+#: ``1.3`` -- Phase 3 Sprint 8 extension. Adds the ``allocator_id``
+#: column so multi-UE shards distinguish PF / round-robin / "no
+#: allocator" (single-UE) without re-reading the manifest. Single-UE
+#: writers default ``allocator_id`` to ``0`` (the "none" sentinel)
+#: and remain bit-identical to ``1.2`` writers in every other
+#: column. Sprint 8 also adds ``pf`` and ``round_robin`` to
+#: :data:`BASELINE_REGISTRY` so per-UE inner-controller traces can
+#: still record an OLLA / SALAD baseline_id while a sibling
+#: allocator_id captures the multi-UE allocation policy.
+SCHEMA_VERSION: str = "1.3"
 
 
 #: Default attack-label integer enum. Mirrors :mod:`attacks` and the
@@ -138,13 +149,18 @@ ATTACK_LABEL_REGISTRY: dict[int, str] = {
 #: ``urban_street_canyon_preset`` for ground-truth CFR rather than the
 #: 3GPP TR 38.901 statistical CDL profile. Distinct ID so the offline
 #: HDF5 trace round-trips the source-family discriminator without
-#: needing a sibling column.
+#: needing a sibling column. Sprint 8 adds ``urban_canyon_multiue``:
+#: the explicit 4-vehicle multi-UE urban-canyon scene that the
+#: Sprint 8 ``tier_a_multiue`` block uses. Distinct ``channel_id``
+#: from ``cdl_a_rt`` so the runner can tell single-UE-forced and
+#: multi-UE 4-vehicle urban-canyon shards apart at read time.
 CHANNEL_REGISTRY: dict[int, str] = {
     0: "awgn",
     1: "tdl_c",
     2: "tdl_d",
     3: "cdl_a",
     4: "cdl_a_rt",
+    5: "urban_canyon_multiue",
 }
 
 
@@ -154,13 +170,51 @@ CHANNEL_REGISTRY: dict[int, str] = {
 #: SALAD variant that consumes the CSI report as a gamma^rep offset
 #: per Wiesmayr et al. 2025, Sec. III-A Remark, so the harness can
 #: distinguish vanilla SALAD's MCS-layer immunity from SALAD-CQI's
-#: OLLA-style susceptibility under direct CSI tampering.
+#: OLLA-style susceptibility under direct CSI tampering. Phase 3
+#: Sprint 8 adds ``pf`` and ``round_robin`` so the multi-UE runner's
+#: per-slot allocator surfaces in the registry alongside the inner
+#: controller. Note: in multi-UE traces, the per-record
+#: ``baseline_id`` column continues to record the *inner controller*
+#: (one of OLLA / SALAD / SALAD-CQI / hard-guard-OLLA / PPO-ZT-LA);
+#: the ``pf`` / ``round_robin`` IDs are addressed exclusively
+#: through the new sibling :data:`ALLOCATOR_REGISTRY` and the
+#: corresponding ``allocator_id`` column. Slots 5 and 6 are
+#: nonetheless reserved here so a future "PF as first-class
+#: scheduler" deployment that does not split allocator from
+#: controller has a stable name in the registry.
 BASELINE_REGISTRY: dict[int, str] = {
     0: "olla",
     1: "salad",
     2: "hard_guard_olla",
     3: "ppo_zt_la",
     4: "salad_cqi",
+    5: "pf",
+    6: "round_robin",
+}
+
+
+#: Default PRB-allocator integer enum (Phase 3 Sprint 8). The
+#: ``allocator_id`` column on every per-slot record indexes into
+#: this dict. Single-UE traces use the ``"none"`` sentinel so the
+#: column is always written and old single-UE shards are still
+#: distinguishable from new ones at read time. The integer IDs
+#: are intentionally distinct from :data:`BASELINE_REGISTRY` slots
+#: (5 and 6 there are reserved aliases; the canonical multi-UE
+#: shards use these allocator IDs):
+#:
+#: * ``0: none``        -- single-UE legacy path; the runner's
+#:   internal :class:`harness.offline_runner._FullCellPRBAllocator`
+#:   gives every PRB to UE 0.
+#: * ``1: pf``          -- :class:`harness.offline_runner.\
+#:   ProportionalFairPRBAllocator`. Wires through Globecom 2026
+#:   MARL paper's PF-equal-power baseline (Sec. V-C, Table I).
+#: * ``2: round_robin`` -- :class:`harness.offline_runner.\
+#:   RoundRobinPRBAllocator`. Used as the multi-UE PF ablation
+#:   reference per Sprint 8's gate (e) anchor.
+ALLOCATOR_REGISTRY: dict[int, str] = {
+    0: "none",
+    1: "pf",
+    2: "round_robin",
 }
 
 
@@ -379,6 +433,17 @@ class WheatleyCSIRecord:
     the SRK harness Sprint 3 targets is a single-cell, low-UE
     setting."""
 
+    allocator_id: int = 0
+    """PRB-allocator identifier (Phase 3 Sprint 8). Indexes into
+    :data:`ALLOCATOR_REGISTRY`. Single-UE legacy callers leave
+    this at ``0`` (the ``"none"`` sentinel) so legacy single-UE
+    shards remain bit-identical to Sprint 3 schema 1.2 traces in
+    every other column; multi-UE callers stamp it with ``1`` for
+    PF or ``2`` for round-robin so analyses can stratify multi-UE
+    shards by allocator without scanning the manifest. Stored as
+    ``uint8`` on disk; the registry's three slots (and any near-
+    term extension to PF variants) fit comfortably."""
+
 
 # ---------------------------------------------------------------------------
 # Field dtype catalog
@@ -435,6 +500,10 @@ DTYPE_MAP: dict[str, np.dtype] = {
     # the dtype can be widened without altering reader code paths
     # that integer-cast the column.
     "ue_id": np.dtype(np.uint8),
+    # -- Phase 3 Sprint 8 extension ----------------------------------
+    # allocator_id indexes ALLOCATOR_REGISTRY. Single-UE traces use
+    # 0 (the "none" sentinel); multi-UE PF/RR traces use 1/2.
+    "allocator_id": np.dtype(np.uint8),
 }
 
 
@@ -518,6 +587,7 @@ def save_trace_hdf5(
     attack_label_registry: dict[int, str] | None = None,
     channel_registry: dict[int, str] | None = None,
     baseline_registry: dict[int, str] | None = None,
+    allocator_registry: dict[int, str] | None = None,
     compression: str | None = "gzip",
 ) -> None:
     """Write a list of records to a single HDF5 file.
@@ -530,7 +600,8 @@ def save_trace_hdf5(
         List of :class:`WheatleyCSIRecord`. May be empty.
     run_metadata
         Optional free-form metadata dict (must be JSON-serializable).
-    attack_label_registry, channel_registry, baseline_registry
+    attack_label_registry, channel_registry, baseline_registry, \
+allocator_registry
         Override the module-level defaults if the caller used a
         non-default mapping. Persisted verbatim as JSON in the HDF5
         root attributes so reads are self-describing.
@@ -563,6 +634,9 @@ def save_trace_hdf5(
         )
         f.attrs["baseline_registry"] = json.dumps(
             _stringify_keys(baseline_registry or BASELINE_REGISTRY)
+        )
+        f.attrs["allocator_registry"] = json.dumps(
+            _stringify_keys(allocator_registry or ALLOCATOR_REGISTRY)
         )
         f.attrs["run_metadata"] = json.dumps(metadata)
         f.attrs["n_records"] = len(records)
@@ -601,11 +675,37 @@ def load_trace_hdf5(
         attack_registry = _intify_keys(json.loads(str(f.attrs.get("attack_label_registry", "{}"))))
         channel_registry = _intify_keys(json.loads(str(f.attrs.get("channel_registry", "{}"))))
         baseline_registry = _intify_keys(json.loads(str(f.attrs.get("baseline_registry", "{}"))))
+        # Sprint 8 added the allocator registry. Older shards
+        # (schema 1.0..1.2) did not write the attribute; readers fall
+        # back to the canonical Sprint 8 default so schema 1.2 shards
+        # round-trip cleanly through the new reader without rewriting
+        # the on-disk shard.
+        if "allocator_registry" in f.attrs:
+            allocator_registry = _intify_keys(
+                json.loads(str(f.attrs.get("allocator_registry", "{}")))
+            )
+        else:
+            allocator_registry = dict(ALLOCATOR_REGISTRY)
         run_metadata = json.loads(str(f.attrs.get("run_metadata", "{}")))
 
         columns: dict[str, np.ndarray] = {}
         for name in DTYPE_MAP:
             if name not in f:
+                # Sprint 8: ``allocator_id`` is new in schema 1.3.
+                # Older shards (schema 1.2 and earlier) do not carry
+                # the column; synthesize a zero-filled column so
+                # ``records_from_columns`` does not raise. The
+                # zero-fill is the ``"none"`` allocator sentinel,
+                # which is the correct semantic for any single-UE
+                # legacy shard the reader is being asked to consume.
+                if name == "allocator_id":
+                    n_rows = (
+                        int(np.asarray(next(iter(columns.values()))).shape[0])
+                        if columns
+                        else int(f.attrs.get("n_records", 0))
+                    )
+                    columns[name] = np.zeros(n_rows, dtype=DTYPE_MAP[name])
+                    continue
                 raise KeyError(f"load_trace_hdf5: required dataset '{name}' missing from {path}")
             # Phase 3 Sprint 7 housekeeping: force heap-owned
             # arrays inside the ``with h5py.File(...)`` block so
@@ -628,6 +728,7 @@ def load_trace_hdf5(
         "attack_label_registry": attack_registry,
         "channel_registry": channel_registry,
         "baseline_registry": baseline_registry,
+        "allocator_registry": allocator_registry,
     }
     return records, metadata
 
@@ -699,3 +800,14 @@ def default_baseline_registry() -> dict[int, str]:
 def default_channel_registry() -> dict[int, str]:
     """Return a fresh copy of :data:`CHANNEL_REGISTRY`."""
     return dict(CHANNEL_REGISTRY)
+
+
+def default_allocator_registry() -> dict[int, str]:
+    """Return a fresh copy of :data:`ALLOCATOR_REGISTRY` (Sprint 8).
+
+    The allocator registry is consumed by the multi-UE runner to
+    stamp ``allocator_id`` on every record. Single-UE traces use
+    the ``"none"`` sentinel (id ``0``) so the registry is also
+    safe to consult from single-UE code paths.
+    """
+    return dict(ALLOCATOR_REGISTRY)
