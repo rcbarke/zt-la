@@ -1,0 +1,84 @@
+# =============================================================================
+# Phase 3 Sprint 6 -- CDL-A (Sionna RT scene-driven variant)
+# =============================================================================
+# RT-flavor sibling of ``configs/channels/cdl_a.yaml``. Same nominal
+# channel name in the registry (so downstream attack/baseline contrasts
+# can hold the channel "shape" fixed and vary only the SINR-source
+# family), but driven by Sionna RT's ``urban_street_canyon_preset``
+# rather than the 3GPP TR 38.901 statistical CDL profile.
+#
+# Why a separate YAML rather than flipping ``cdl_a.yaml`` to ``rt``
+# ----------------------------------------------------------------
+# * Reproducibility lineage: the v1 grid (configs/sweep/v1.yaml) was
+#   sized against a CDL-A=PHY-driven cardinality. Flipping the
+#   existing ``cdl_a.yaml`` to RT would silently change every
+#   Sprint 4-7 acceptance gate's CDL-A signature. Adding ``cdl_a_rt``
+#   as a new entry preserves the v1 grid's CDL-A semantics and lets
+#   future sprints opt in by replacing or augmenting the channel
+#   list.
+# * Calibration gate: ``configs/sweep/dryrun_tier_a.yaml`` adds this
+#   channel so ``tests/integration/test_tier_a_dryrun.py::
+#   test_rt_path_solver_cache_hit_rate`` fires non-vacuously on
+#   Sprint 6+. The dryrun is the right place for the gate because
+#   the RT path-solver cache amortization story (Sprint 5) was
+#   designed around the dryrun's (channel, mobility, seed) partition
+#   shape.
+# * Wall-clock budget: RT path-solving is expensive (~8-12 s per
+#   urban-canyon partition). Adding a dedicated RT channel lets
+#   ``scripts/infra/extrapolate_tier_a.py`` cleanly split RT from
+#   PHY in the per-channel mean it projects, so a future v1.yaml
+#   that opts CDL-A onto ``rt`` has an empirical wall-clock to
+#   point at.
+#
+# Dispatch
+# --------
+# The runner (``scripts/01_generate_wheatley_csi.py::_build_sinr_source``)
+# reads ``source_family`` and ``scene_preset``:
+#
+#   source_family: rt
+#   scene_preset:  urban_street_canyon  -> urban_street_canyon_preset()
+#
+# The preset factory's ``num_vehicle_ues`` is forced to 1 by the
+# runner (SISO single-UE matches the rest of the v1 grid).
+#
+# Tier flag
+# ---------
+# Tier A, online_eligible: false. RT scenes do not currently round-trip
+# through the SRK CUDA channel emulator (which expects a tap-delay CIR,
+# not a scene). The Sprint 6 SRK CIR translator can convert RT exports
+# into SRK CIRs, but the live runner-side wiring for that handoff is
+# Sprint 9 territory.
+#
+# References
+# ----------
+# * src/channel/sionna_rt_scenes.py :: urban_street_canyon_preset
+# * src/channel/sionna_rt_scenes.py :: SionnaRTSinrSource
+# * scripts/01_generate_wheatley_csi.py :: _build_rt_driven_sinr_source
+# * tests/integration/test_tier_a_dryrun.py :: test_rt_path_solver_cache_hit_rate
+# =============================================================================
+
+# Registry-stable name. Maps onto the new CHANNEL_REGISTRY[4] slot
+# so the offline runner's metadata block round-trips cleanly. The
+# integer ID is distinct from cdl_a (registry slot 3) so an HDF5
+# trace can distinguish PHY-driven from RT-driven CDL-A without a
+# sibling column.
+name: cdl_a_rt
+channel_id: 4
+source_family: rt
+scene_preset: urban_street_canyon
+
+tier: A
+online_eligible: false
+
+# RT-driven channels do not carry a Hydra ``channel_config`` block
+# (the scene geometry comes from the preset factory, not from a
+# YAML-instantiable dataclass). The runner reads ``scene_preset``
+# above and dispatches accordingly.
+
+# Mean SNR slightly below the PHY-driven cdl_a.yaml (which uses
+# 11.0 dB) -- urban-canyon RT path loss is more aggressive than
+# the analytic CDL-A surrogate, per the SionnaRTSinrSource
+# docstring's note ("the urban canyon preset benefits from a higher
+# mean because RT path-loss is more aggressive than the analytic
+# surrogates"). 12.0 dB matches the Phase 2 fixture defaults.
+mean_snr_db_grid: [12.0]

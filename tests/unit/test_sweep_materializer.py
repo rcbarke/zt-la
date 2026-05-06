@@ -109,10 +109,20 @@ class TestNullAttackResolution:
     def test_null_resolves_in_v1(self, v1_cfg: dict, configs_root: Path) -> None:
         scenarios = materialize_sweep(v1_cfg, configs_root=configs_root)
         nulls = [s for s in scenarios if s.attack_name == "null"]
-        # v1 has 4 channels x 3 baselines x 2 traffic x 2 mobility x
-        # 1 seed Tier-A null + 3 channels x 3 baselines x 1 traffic x
-        # 1 mobility x 2 seeds Tier-B null = 48 + 18 = 66.
-        assert len(nulls) == 66
+        # Post-Sprint-5.5 v1.yaml (rev. post-smoke seed expansion):
+        #   Tier-A: 4 ch x 1 atk x 3 bl x 2 tr x 2 mob x 1 sd  =  48
+        #   Tier-B: 3 ch x 1 atk x 3 bl x 1 tr x 1 mob x 5 sd  =  45
+        #                                              total  =  93
+        # The 5-seed Tier-B (vs the original 2-seed) is the
+        # post-smoke expansion documented in v1.yaml's "seeds_tier_b"
+        # block: with smoke headroom concentrated on Tier-B SISO,
+        # Sprint 5 widened to 5 seeds for n=5 paired-bootstrap CIs on
+        # Sprint 7's directional-inequality gates.
+        assert len(nulls) == 93, (
+            f"v1 null-attack count drifted: got {len(nulls)}, expected 93. "
+            f"If configs/sweep/v1.yaml's seeds_tier_b or tier axis lists "
+            f"changed, recompute and update this assertion."
+        )
 
     def test_unquoted_null_would_fail(self, configs_root: Path, tmp_path: Path) -> None:
         """If a sweep YAML wrote ``- null`` (unquoted), PyYAML would
@@ -485,22 +495,30 @@ class TestHelpers:
 
 class TestV1Sweep:
     """Smoke check on the canonical v1 sweep -- the cardinality
-    must match docs/reproducing_results.md Sec. 3.1's ~2,300
-    scenario budget so any future axis change to v1.yaml that
-    blows out the budget surfaces here.
+    must match the post-Sprint-5.5 v1.yaml header annotation
+    (Tier-A ~1,872 + Tier-B ~1,305 = ~3,177 scenarios) so any
+    future axis change to v1.yaml that blows out the budget
+    surfaces here.
     """
 
     def test_v1_cardinality_in_budget(self, v1_cfg: dict, configs_root: Path) -> None:
         scenarios = materialize_sweep(v1_cfg, configs_root=configs_root)
-        # docs/reproducing_results.md says ~2,300 (Tier-A ~1,800 +
-        # Tier-B ~500). We allow a small +/- 25% wiggle room because
-        # the precise cardinality depends on the strength grids in
-        # the per-attack YAMLs.
+        # Post-Sprint-5.5 v1.yaml header math (configs/sweep/v1.yaml):
+        #   Tier-A: 4 ch x 39 (atk,strength) x 3 bl x 2 tr x 2 mob x 1 sd = 1872
+        #   Tier-B: 3 ch x 29 (atk,strength) x 3 bl x 1 tr x 1 mob x 5 sd = 1305
+        #                                                         total  = 3177
+        # We allow +/- 25% wiggle (2400-4000) because each attack
+        # YAML carries its own strength_grid and a future tweak to
+        # one of those grids should not break the unit test as long
+        # as the overall scenario count stays inside the overnight
+        # budget envelope.
         n = len(scenarios)
-        assert 1500 <= n <= 3000, (
-            f"v1 sweep produced {n} scenarios; docs/reproducing_results.md "
-            f"Sec. 3.1 budgets ~2,300. Either v1.yaml drifted or a per-attack "
-            f"strength grid changed -- update the budget docs to match."
+        assert 2400 <= n <= 4000, (
+            f"v1 sweep produced {n} scenarios; configs/sweep/v1.yaml "
+            f"header annotates ~3,177 (Tier-A ~1,872 + Tier-B ~1,305). "
+            f"Either v1.yaml drifted (axis added/removed) or a per-attack "
+            f"strength grid changed -- recompute Tier-A x Tier-B and "
+            f"update the budget bounds here plus v1.yaml's annotation."
         )
 
     def test_v1_tier_split(self, v1_cfg: dict, configs_root: Path) -> None:

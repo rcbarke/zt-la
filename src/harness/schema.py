@@ -132,12 +132,19 @@ ATTACK_LABEL_REGISTRY: dict[int, str] = {
 
 
 #: Default channel-name integer enum. Aligns with the four channels
-#: enumerated in ``docs/threat_model.md`` Table I.
+#: enumerated in ``docs/threat_model.md`` Table I, plus the Sprint 6
+#: ``cdl_a_rt`` entry: an RT-driven sibling of ``cdl_a`` that shares
+#: the multipath-rich SISO "shape" but uses Sionna RT's
+#: ``urban_street_canyon_preset`` for ground-truth CFR rather than the
+#: 3GPP TR 38.901 statistical CDL profile. Distinct ID so the offline
+#: HDF5 trace round-trips the source-family discriminator without
+#: needing a sibling column.
 CHANNEL_REGISTRY: dict[int, str] = {
     0: "awgn",
     1: "tdl_c",
     2: "tdl_d",
     3: "cdl_a",
+    4: "cdl_a_rt",
 }
 
 

@@ -484,14 +484,16 @@ def _execute_scenario(spec: ScenarioSpec) -> list[Any]:
     baseline_id = _registry_id(BASELINE_REGISTRY, spec.baseline_name)
     attack_label_id = _registry_id(ATTACK_LABEL_REGISTRY, spec.attack_name)
 
-    # 2. Build the SINR source. Sprint 5 supports the analytic
-    #    fallbacks (Constant for AWGN, Stochastic for TDL/CDL); the
-    #    Sionna PHY / RT path is enabled by replacing this branch
-    #    with a SionnaPHYDrivenSinrSource / SionnaRTSinrSource
-    #    construction in Sprint 6+. The smoke and v1 acceptance
-    #    gates do not require the full PHY-driven channel because
-    #    the directional inequalities they test only depend on the
-    #    channel-grounded SINR being a stable per-slot signal.
+    # 2. Build the SINR source. Sprint 6 wired this to dispatch on
+    #    the channel YAML's ``source_family`` field:
+    #      * ``phy`` -> SionnaPHYDrivenSinrSource (TDL/CDL/AWGN)
+    #      * ``rt``  -> SionnaRTSinrSource (urban canyon / indoor /
+    #                  free-space LoS scene presets)
+    #      * ``analytic`` -> the Sprint 5 fallback (kept for unit
+    #                       tests and emergency-degraded runs only;
+    #                       the v1 dataset never goes through this
+    #                       branch).
+    #    See ``_build_sinr_source`` below for the dispatch logic.
     sinr_source = _build_sinr_source(spec, np_random_seed=int(spec.seed))
 
     # 3. Honest CSI reporter -- noise-free for the smoke; later
@@ -561,13 +563,89 @@ def _registry_id(registry: dict[int, str], name: str) -> int:
 def _build_sinr_source(spec: ScenarioSpec, *, np_random_seed: int) -> Any:
     """Build the SINR source for one scenario.
 
-    Sprint 5 uses analytic sources for both Tier-A and Tier-B because
-    the harness's directional acceptance gates only require a stable
-    per-slot SINR signal, and the analytic sources let the smoke
-    finish under five minutes without provisioning Sionna PHY at the
-    test bench. Sprint 6+ swaps in
-    :class:`channel.sionna_models.SionnaPHYDrivenSinrSource` and
-    :class:`channel.sionna_rt_scenes.SionnaRTSinrSource` here.
+    Dispatches on the channel YAML's ``source_family`` field:
+
+    * ``"phy"``  -> :class:`channel.sionna_models.SionnaPHYDrivenSinrSource`,
+                    backed by Sionna PHY's TDL / CDL / AWGN models. The
+                    YAML's ``channel_config`` block (``_target_`` +
+                    fields) is instantiated via ``hydra.utils.instantiate``
+                    and handed to the source unchanged. This is the
+                    default for every channel YAML in
+                    ``configs/channels/`` as of Sprint 6 -- AWGN, TDL-C,
+                    TDL-D, CDL-A, and CDL-A-RT all stamp ``phy`` or
+                    ``rt`` rather than the analytic fallback so the v1
+                    dataset is grounded.
+
+    * ``"rt"``   -> :class:`channel.sionna_rt_scenes.SionnaRTSinrSource`,
+                    backed by a Sionna RT scene. The YAML's
+                    ``scene_preset`` field selects between the existing
+                    factories: ``urban_street_canyon`` /
+                    ``indoor_anechoic`` / ``free_space_los``. The path
+                    solver runs once per ``(scene, mobility, seed)``
+                    partition (Sprint 5 amortization contract); the
+                    Tier-A dry-run's ``test_rt_path_solver_cache_hit_rate``
+                    gate fires off this branch.
+
+    * ``"analytic"`` (or missing) -> the legacy Sprint 5 fallback:
+                    :class:`harness.ConstantSinrSource` for AWGN,
+                    :class:`harness.StochasticSinrSource` otherwise.
+                    Retained so unit tests and emergency-degraded runs
+                    (e.g. a host without Sionna PHY) can still produce
+                    a manifest, and so the smoke / v1 acceptance gates
+                    that pre-date Sprint 6 keep a paper trail of what
+                    the analytic baseline produced.
+
+    Sprint 6 mandate: v1-grade dataset generation MUST go through the
+    PHY or RT branch, not the analytic fallback. Generating the v1
+    overnight against the analytic fallback would mean the CDL-A and
+    TDL rows of the resulting RUE / attack-impact tables are
+    Gaussian-noise fictions rather than channel-grounded measurements
+    -- exactly the regression Closing the Loop Sec. V calls out as the
+    failure mode of "calculated substitute" SINR. The materializer
+    enforces this: every channel YAML in ``configs/channels/`` stamps
+    a non-analytic ``source_family`` field, so a v1 sweep through this
+    function only hits the analytic branch if a YAML drift removes the
+    field.
+
+    Parameters
+    ----------
+    spec
+        Resolved scenario spec from
+        :func:`harness.sweep.materialize_sweep`. The
+        ``spec.channel_cfg`` carries the resolved channel YAML
+        contents -- ``source_family``, ``channel_config`` (PHY) or
+        ``scene_preset`` (RT), ``mean_snr_db_grid``, etc.
+    np_random_seed
+        Per-scenario seed. Forwarded to the SINR source's ``seed``
+        constructor argument so paired honest-vs-attacked legs (which
+        share this scenario's seed) see bit-identical channel-grounded
+        trajectories.
+    """
+    source_family = str(spec.channel_cfg.get("source_family", "analytic")).lower()
+
+    if source_family == "phy":
+        return _build_phy_driven_sinr_source(spec, np_random_seed=np_random_seed)
+    if source_family == "rt":
+        return _build_rt_driven_sinr_source(spec, np_random_seed=np_random_seed)
+    if source_family == "analytic":
+        return _build_analytic_sinr_source(spec, np_random_seed=np_random_seed)
+
+    raise ValueError(
+        f"unknown source_family={source_family!r} in channel YAML for "
+        f"channel_name={spec.channel_name!r}; expected one of "
+        "{'analytic', 'phy', 'rt'}. Edit "
+        "configs/channels/<name>.yaml to set a valid source_family."
+    )
+
+
+def _build_analytic_sinr_source(spec: ScenarioSpec, *, np_random_seed: int) -> Any:
+    """Legacy Sprint 5 analytic fallback.
+
+    Mathematically correct only for AWGN (which is constant unit-gain
+    by construction); for TDL/CDL it is a Gaussian surrogate. Retained
+    for emergency-degraded runs and unit tests that cannot import the
+    Sionna stack; the v1 dataset never goes through this path because
+    every shipped channel YAML stamps a non-analytic source_family.
     """
     from harness import ConstantSinrSource, StochasticSinrSource
 
@@ -578,11 +656,167 @@ def _build_sinr_source(spec: ScenarioSpec, *, np_random_seed: int) -> Any:
     if channel_name == "awgn":
         return ConstantSinrSource(sinr_db_const=mean)
 
-    # Lightly stochastic for TDL/CDL. The std-dev defaults are the
-    # ones the smoke test in tests/integration/test_offline_runner.py
-    # uses; downstream PHY-driven swap-in will replace these.
+    # Lightly stochastic for TDL/CDL. Std-dev defaults match the
+    # Sprint 5 smoke test fixture in tests/integration/test_offline_runner.py.
     std_db = {"tdl_c": 1.5, "tdl_d": 1.0, "cdl_a": 1.5}.get(channel_name, 1.0)
     return StochasticSinrSource(mean_db=mean, std_db=std_db, seed=int(np_random_seed))
+
+
+# Default OFDM numerology for the PHY / RT-driven SINR sources. Mirrors
+# the test fixtures in tests/integration/test_sionna_phy_source.py and
+# tests/integration/test_sionna_rt_scenes.py. 14 OFDM symbols / 64
+# subcarriers / 30 kHz spacing keeps generate_cfr wall time well under
+# a second per call while still covering one full slot, and matches the
+# Sprint 4 acceptance fixture so behavior is comparable across the
+# dataset and the existing PHY/RT integration tests.
+_DEFAULT_RG_NUM_OFDM_SYMBOLS = 14
+_DEFAULT_RG_FFT_SIZE = 64
+_DEFAULT_RG_SUBCARRIER_SPACING_HZ = 30e3
+_DEFAULT_RG_NUM_TX = 1
+_DEFAULT_RG_NUM_STREAMS_PER_TX = 1
+
+
+def _build_default_resource_grid() -> Any:
+    """Build the default OFDM resource grid for PHY / RT SINR sources.
+
+    Lazy-imports Sionna so a host without the DSP stack can still hit
+    the analytic branch of :func:`_build_sinr_source`.
+    """
+    from sionna.phy.ofdm import ResourceGrid  # local to avoid eager torch import
+
+    return ResourceGrid(
+        num_ofdm_symbols=_DEFAULT_RG_NUM_OFDM_SYMBOLS,
+        fft_size=_DEFAULT_RG_FFT_SIZE,
+        subcarrier_spacing=_DEFAULT_RG_SUBCARRIER_SPACING_HZ,
+        num_tx=_DEFAULT_RG_NUM_TX,
+        num_streams_per_tx=_DEFAULT_RG_NUM_STREAMS_PER_TX,
+    )
+
+
+def _build_sinr_config(spec: ScenarioSpec) -> Any:
+    """Construct a :class:`PhyDrivenSinrConfig` from the channel YAML.
+
+    Uses the first entry of ``mean_snr_db_grid`` (consistent with the
+    analytic fallback's behavior) and the EESM defaults baked into
+    :class:`PhyDrivenSinrConfig`. A future channel YAML revision can
+    add a ``sinr_config`` block to override the EESM reduction /
+    reference MCS; until then the defaults match the Sprint 4
+    acceptance fixture.
+    """
+    from channel import PhyDrivenSinrConfig
+
+    grid = spec.channel_cfg.get("mean_snr_db_grid", [12.0])
+    mean_db = float(grid[0]) if grid else 12.0
+    return PhyDrivenSinrConfig(mean_snr_db=mean_db)
+
+
+def _build_phy_driven_sinr_source(spec: ScenarioSpec, *, np_random_seed: int) -> Any:
+    """Construct a :class:`SionnaPHYDrivenSinrSource` from ``spec``.
+
+    Instantiates the YAML's ``channel_config`` block via
+    ``hydra.utils.instantiate`` so the runner does not need to know
+    whether it got an :class:`AWGNConfig`, :class:`TDLConfig`, or
+    :class:`CDLConfig`. The source's ``__post_init__`` runs
+    ``generate_cfr`` for ``n_slots`` slots up front; subsequent
+    ``reset(seed)`` calls (one per paired-leg) re-run with the new
+    seed so honest and attacked legs share the same channel-grounded
+    trajectory.
+    """
+    # Validate the channel_config block BEFORE the heavy imports so a
+    # YAML-shape error surfaces clearly on hosts that lack hydra /
+    # sionna (the error-gate unit tests in
+    # tests/unit/test_build_sinr_source.py rely on this ordering).
+    channel_config_block = spec.channel_cfg.get("channel_config")
+    if not isinstance(channel_config_block, dict) or "_target_" not in channel_config_block:
+        raise ValueError(
+            f"channel YAML for channel_name={spec.channel_name!r} declared "
+            "source_family='phy' but is missing the 'channel_config' "
+            "_target_ block (expected a Hydra-instantiable mapping)."
+        )
+
+    import hydra.utils as hutils
+
+    from channel import SionnaPHYDrivenSinrSource
+
+    channel_config = hutils.instantiate(channel_config_block)
+    resource_grid = _build_default_resource_grid()
+    return SionnaPHYDrivenSinrSource(
+        channel_config=channel_config,
+        resource_grid=resource_grid,
+        num_slots=int(spec.n_slots),
+        seed=int(np_random_seed),
+        sinr_config=_build_sinr_config(spec),
+        ue_id=0,
+    )
+
+
+# Registry of RT scene preset factories. Each entry maps a YAML
+# ``scene_preset`` value onto a zero-arg callable that returns an
+# :class:`RTSceneConfig`. We keep this as a registry rather than a
+# free-form Hydra ``_target_`` block because the preset factories
+# encode trajectories and BS placements that are not naturally
+# expressible in YAML; the YAML chooses *which* preset and the
+# factory does the geometry.
+def _rt_scene_preset_registry() -> dict[str, Any]:
+    """Lazy-built registry of RT scene presets.
+
+    Defined as a function so the Sionna RT import is paid only when
+    the runner actually dispatches to the RT branch.
+    """
+    from channel import (
+        free_space_los_preset,
+        indoor_anechoic_preset,
+        urban_street_canyon_preset,
+    )
+
+    return {
+        "urban_street_canyon": lambda: urban_street_canyon_preset(num_vehicle_ues=1),
+        "indoor_anechoic": indoor_anechoic_preset,
+        "free_space_los": free_space_los_preset,
+    }
+
+
+def _build_rt_driven_sinr_source(spec: ScenarioSpec, *, np_random_seed: int) -> Any:
+    """Construct a :class:`SionnaRTSinrSource` from ``spec``.
+
+    Looks up the ``scene_preset`` field on the channel YAML against
+    the preset registry and calls the matching factory to materialize
+    an :class:`RTSceneConfig`. The resulting source's path solver
+    runs once per ``(scene, mobility, seed)`` partition through the
+    process-local cache; the Sprint 5 amortization contract therefore
+    holds for the runner just as it does for the standalone
+    integration tests.
+    """
+    # Cheap field validation BEFORE the heavy import so YAML-shape
+    # errors surface on hosts that lack sionna (the error-gate unit
+    # tests rely on this ordering).
+    scene_preset = spec.channel_cfg.get("scene_preset")
+    if not isinstance(scene_preset, str) or not scene_preset:
+        raise ValueError(
+            f"channel YAML for channel_name={spec.channel_name!r} declared "
+            "source_family='rt' but is missing or has empty 'scene_preset' "
+            "field. Set scene_preset to one of "
+            "{'urban_street_canyon', 'indoor_anechoic', 'free_space_los'}."
+        )
+
+    from channel import SionnaRTSinrSource
+
+    registry = _rt_scene_preset_registry()
+    if scene_preset not in registry:
+        raise ValueError(
+            f"unknown scene_preset={scene_preset!r} for channel_name="
+            f"{spec.channel_name!r}; expected one of {sorted(registry)!r}."
+        )
+    scene_config = registry[scene_preset]()
+    resource_grid = _build_default_resource_grid()
+    return SionnaRTSinrSource(
+        scene_config=scene_config,
+        resource_grid=resource_grid,
+        num_slots=int(spec.n_slots),
+        seed=int(np_random_seed),
+        sinr_config=_build_sinr_config(spec),
+        ue_id=0,
+    )
 
 
 def _build_attack(spec: ScenarioSpec) -> Any:

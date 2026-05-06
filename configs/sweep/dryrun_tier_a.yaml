@@ -111,9 +111,22 @@ mobility_profiles:
 # evaluation surface. Per ``ScenarioSpec.online_eligible`` the
 # ``tier == "A"`` flag dominates, so the resulting scenarios are
 # correctly marked ``online_eligible: false``.
+#
+# Phase 3 Sprint 6 addition: ``cdl_a_rt`` is the RT-driven sibling
+# of cdl_a (configs/channels/cdl_a_rt.yaml). Adding it here makes
+# tests/integration/test_tier_a_dryrun.py::test_rt_path_solver_cache_hit_rate
+# fire non-vacuously -- the runner's RT branch is exercised by 4
+# scenarios sharing one (scene, mobility, seed) partition, so the
+# Sprint 5 path-solver amortization contract (1 invocation + N-1
+# cache hits) becomes empirically observable in the dryrun's
+# provenance.json files. Pre-Sprint-6 the gate skipped because no
+# v1 channel used source_family: rt; that prediction was honored
+# by leaving v1.yaml's CDL-A on the PHY-driven path and adding a
+# dedicated RT entry here for calibration only.
 tier_a:
   channels:
     - cdl_a
+    - cdl_a_rt
     - tdl_c
   attacks:
     # "null" is quoted (PyYAML keyword collision with Python None);
