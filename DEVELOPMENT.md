@@ -279,15 +279,49 @@ regress against. Once gates (a)–(g) pass, Wheatley-CSI v1 is frozen: the
 manifest gets a version tag, a release archive is written, and the manifest
 hash is the input to every downstream Phase 5 / Phase 7 / Phase 9 run.
 
+Source basis: `DEVELOPMENT.md` and `SPRINT8_NOTES.md`.
+
+## Phase 3 — Wheatley-CSI Dataset Generation (rev. post-smoke)
+
+**Sprint 7 — manifest, HDF5 sharding, and CI-based acceptance gates.** ~1.5 days. Land the manifest format in `dataset/wheatley_csi/manifests/v1/manifest.json`: a JSON document that lists every scenario shard with its SHA-256, its scenario tuple (channel, attack, strength, baseline, mobility, traffic, seeds), its `online_eligible` flag, the slot count, the Phase 3 schema version, and the git commit hash that produced it. The acceptance gates are run by `scripts/infra/check_dataset.py manifest.json` and consist of: (a) the **Boccuzzi RUE regression** must hold on the AWGN+OLLA+null shards at the documented assumptions, with the gate tightened from the Phase 2 `0.47 ± 0.02` point-estimate band to a paired-bootstrap 95% CI on `RUE_avg` over the 5 Tier-B seeds (lower CI bound ≥ 0.45, upper CI bound ≤ 0.49), inheriting the Phase 2 factory `RUEParams.boccuzzi_example()` Sprint 5 already validated; (b) the **directional-signature gate** is corrected in Sprint 8 from an absolute-waste comparison to an attack-induced-delta comparison. For each Tier-B channel and seed, compute `delta_attack(baseline) = rue_waste(over_report, baseline) - rue_waste(null, baseline)`, then assert that the lower bound of the 95% paired-bootstrap CI on `delta_attack(OLLA) - delta_attack(SALAD)` is strictly positive. This preserves the intended SALAD-immunity claim without incorrectly requiring vanilla SALAD’s absolute null-leg `rue_waste` to be lower than OLLA’s; (c) the **RI-tampering signature gate** asserts that under `ri_inflate.6dB` on a multi-rank Tier-A scenario, the rank-honest-vs-attacked column shows ≥ 90% perturbation coverage — the test that vanilla SALAD's MCS-immunity does not generalize to rank decisions; (d) the **HARQ-tampering signature gate** asserts that under `harq_tamper.p=0.20` on vanilla SALAD, the `mcs` column diverges from the paired null leg in mean absolute distance with the lower 95% CI bound strictly greater than the corresponding `harq_tamper.p=0.05` divergence; (e) the **multi-UE Jain-fairness sanity** now fires non-vacuously by selecting shards with `scenario_tuple.get("num_ues", 1) > 1`, `scenario_tuple.get("allocator") == "pf"`, and `attack == "null"`, then computing Jain’s index from per-UE delivered bits over the run window; (f) **manifest-checksum integrity** verifies every shard's recorded SHA-256 against its on-disk content; and (g) the **bit-equality regression gate** verifies that re-running `scripts/01_generate_wheatley_csi.py --smoke` against the Sprint-5-tagged commit (`c8970bf5...`) produces 12 provenance.json files byte-equal to the ones written by the live Sprint 5 smoke run (`wall_clock_seconds=0.0` sentinel intact, sorted keys, trailing newline, all axes recorded). Once gates (a)–(g) pass, Wheatley-CSI v1 is frozen: the manifest gets a version tag, a release archive is written, and the manifest hash is the input to every downstream Phase 5 / Phase 7 / Phase 9 run.
+
 ## Phase 3 Sprint 8 — Multi-UE scenarios, Sprint 7 gate fix, and v1 validation
 
-**Sprint 8 — multi-UE scenario plumbing + Sprint 7 CI gate fix + v1 validation.** ~1.5–2 days, plus overnight validation. Sprint 8 closes two blockers before freezing Wheatley-CSI v1: first, Sprint 7 gate (b) is statistically mis-specified because it compares absolute `rue_waste` between OLLA and SALAD even though vanilla SALAD can have a higher null-leg waste than OLLA under the chosen MCS-selection behavior; second, `v1.yaml` still lacks the multi-UE Tier-A scenarios needed for the 4-vehicle urban-canyon evaluation and for the non-vacuous Jain-fairness gate. The Sprint 8 fix is to replace the absolute-waste comparison with an attack-induced delta comparison: for each Tier-B channel and seed, compute `delta_attack(baseline) = rue_waste(over_report, baseline) - rue_waste(null, baseline)`, then assert that the 95% paired-bootstrap CI on `delta_attack(OLLA) - delta_attack(SALAD)` has a strictly positive lower bound. This encodes the actual Sprint 1 finding: OLLA consumes the perturbed CSI report and shifts its operating point, while vanilla SALAD is structurally CSI-immune at the MCS layer.
+**Sprint 8 — multi-UE scenario plumbing + Sprint 7 CI gate fix + v1 validation.** ~1.5–2 days, plus overnight validation. Sprint 8 closes two blockers before freezing Wheatley-CSI v1: first, Sprint 7 gate (b) is statistically mis-specified because it compares absolute `rue_waste` between OLLA and SALAD even though vanilla SALAD can have a higher null-leg waste than OLLA under the chosen MCS-selection behavior; second, `v1.yaml` still lacks the multi-UE Tier-A scenarios needed for the 4-vehicle urban-canyon evaluation and for the non-vacuous Jain-fairness gate. The Sprint 8 correction replaces the absolute-waste comparison with an attack-induced delta comparison: for each Tier-B channel and seed, compute `delta_attack(baseline) = rue_waste(over_report, baseline) - rue_waste(null, baseline)`, then assert that the 95% paired-bootstrap CI on `delta_attack(OLLA) - delta_attack(SALAD)` has a strictly positive lower bound. This encodes the actual Sprint 1 finding: OLLA consumes the perturbed CSI report and shifts its operating point, while vanilla SALAD is structurally CSI-immune at the MCS layer.
 
 Concretely, Sprint 8 lands seven deliverables. **D1** updates both `scripts/infra/check_dataset.py` and `tests/integration/test_offline_runner.py` so Sprint 7 gate (b) and the paired offline test use the attack-induced double-difference rather than absolute `rue_waste`. **D2** extends the dataset generator with `num_ues` and `allocator` fields on `ScenarioSpec`; `num_ues=1` preserves Sprint 7 byte-equivalence through `run_offline`, while `num_ues>1` dispatches to `run_offline_multiue`. **D3** adds allocator labels `pf` and `round_robin` as registry-backed multi-UE allocation modes while keeping the inner-controller baseline as OLLA or SALAD. **D4** adds a new `tier_a_multiue` block to `configs/sweep/v1.yaml` covering the 4-UE urban-canyon scene with PF/RR allocation and null, over-report, RI-inflate, and HARQ-tamper attacks. **D5** updates gate (e) so Jain fairness is computed from per-UE delivered bits on non-vacuous multi-UE PF/null shards. **D6** updates `preflight_v1.py` to include a dedicated multi-UE dry run. **D7** adds `scripts/infra/validate_v1.sh` as the single Phase 3 closing workflow.
 
-The multi-UE semantics are lockstep rather than single-rogue for Sprint 8. In attacked multi-UE scenarios, every UE carries the configured attack operator. This models a coordinated or mass-tampering condition, such as compromised UE-side firmware or an AP-/relay-side man-in-the-middle that perturbs CSI-RS-derived feedback before it reaches the gNB. This is intentionally stronger and cleaner than the one-rogue-UE case: a single rogue UE can make PF fairness shifts look like opportunistic reallocation artifacts, while lockstep tampering exposes controller-level mis-adaptation across the whole cell. The single-rogue-UE variant is reserved for Phase 4+ heterogeneous attack sweeps once the sweep YAML schema grows a per-UE attack axis.
+### Sprint 7 gate (b) statistical fix
 
-For Sionna RT scenes with `num_ut > 1`, the runner builds one `SionnaRTSinrSource` per UE using `ue_id=i`; Sprint 5’s shared path-solver cache still amortizes the expensive ray-tracing call because the cache key excludes `ue_id` and returns the full `[num_slots, num_ut]` SINR matrix. The sweep materializer expands `tier_a_multiue` over `(channel, attack, strength, baseline, allocator, traffic, mobility, seed)`, stamps `num_ues=4`, records `allocator_id` as a sibling to the inner-controller `baseline_id`, and keeps all RT multi-UE scenarios `online_eligible=False` because they are outside Sprint 6’s SRK-eligible CIR-translator scope.
+The gate moves from “absolute waste” to “attack-induced delta of waste, paired by seed within baseline, then differenced across baselines.”
+
+For each Tier-B channel and each seed in `_SPRINT7_TIER_B_SEEDS = (0, 1, 2, 3, 4)`, compute four `rue_waste` values: `(null, OLLA)`, `(over_report, OLLA)`, `(null, SALAD)`, and `(over_report, SALAD)`. The two attack-induced deltas are:
+
+```text
+delta_OLLA  = rue_waste(over_report, OLLA)  - rue_waste(null, OLLA)
+delta_SALAD = rue_waste(over_report, SALAD) - rue_waste(null, SALAD)
+```
+
+The gate then asserts that `delta_OLLA - delta_SALAD` has a strictly positive 95% paired-bootstrap CI lower bound on every Tier-B channel.
+
+This is the right statistic because vanilla SALAD’s MCS layer is structurally CSI-immune, so its `delta_SALAD` should remain small in expectation regardless of the attack strength. OLLA’s offset update is asymmetric and slow-to-compensate, so its `delta_OLLA` should be positive and larger under over-reporting. The difference of deltas is therefore the empirical anchor of the SALAD-CSI-immunity finding.
+
+The corrected gate does **not** assert anything about the absolute `rue_waste` of either baseline. SALAD’s null-leg waste being above OLLA’s null-leg waste is allowed and observed on TDL-C, TDL-D, and CDL-A; it is a property of the SALAD MCS-selection algorithm under the chosen sigmoid-BLER simulator and is unrelated to attack response.
+
+`_paired_bootstrap_ci` remains unchanged. The Sprint 7 form fed it `[(o - s) for (o, s) in zip(olla_per_seed, salad_per_seed)]`. The Sprint 8 form feeds it `[(do - ds) for (do, ds) in zip(delta_olla_per_seed, delta_salad_per_seed)]`, where each delta is itself a paired attack-vs-null difference within a fixed `(channel, baseline, seed)` cell. The resulting CI is over the per-seed double-difference; `rng_seed=1` is preserved so the bootstrap output is byte-equal to Sprint 7 wherever the underlying samples are identical.
+
+### Multi-UE scenario plumbing
+
+Two optional fields are added to `ScenarioSpec`:
+
+* `num_ues: int = 1` — per-cell UE count. `1` preserves Sprint 7 byte-equivalence; `>1` triggers the multi-UE branch.
+* `allocator: str | None = None` — one of `"pf"`, `"round_robin"`, or `None`. `None` keeps the single-UE `_FullCellPRBAllocator`; named values resolve to `ProportionalFairPRBAllocator` or `RoundRobinPRBAllocator`.
+
+In multi-UE scenarios, every UE carries the configured attack operator. This lockstep / mass-tampering convention models a coordinated attack where the entire cell’s CSI feedback is corrupted — for example, a compromised UE-side firmware update rolled out to a fleet, or an AP-/relay-side man-in-the-middle that perturbs CSI-RS-derived feedback before it reaches the gNB. Lockstep tampering is stronger and cleaner than the one-rogue-UE case because a single rogue UE can make PF fairness shifts look like opportunistic reallocation artifacts, while lockstep tampering exposes controller-level mis-adaptation across the full cell. The single-rogue-UE variant is reserved for Phase 4+ heterogeneous attack sweeps once the sweep YAML schema grows a per-UE attack axis.
+
+For `num_ues > 1` on a Sionna RT scene preset, the runner builds one `SionnaRTSinrSource` per UE with `ue_id=i`. Sprint 5’s shared RT path-solver cache still amortizes the expensive ray-tracing call because the partition key `(scene_id, num_slots, seed, sinr_id, device)` excludes `ue_id`; the cache returns the full `[num_slots, num_ut]` SINR matrix and each per-UE source indexes its own column.
+
+A new top-level `tier_a_multiue` block is added to `configs/sweep/v1.yaml`:
 
 ```yaml
 tier_a_multiue:
@@ -302,15 +336,41 @@ tier_a_multiue:
 seeds_tier_a_multiue: [0, 1]
 ```
 
-The expected v1 increase is small but larger than the earlier estimate: Tier-A single-UE remains ~1,872 scenarios, Tier-B single-UE remains ~1,305 scenarios, and the new Tier-A multi-UE block adds 136 scenarios: `1 channel × 17 attack-strength entries × 2 baselines × 2 allocators × 1 traffic × 1 mobility × 2 seeds`. Total v1 cardinality rises to ~3,313 scenarios, about a 4% increase. The 17 attack-strength entries come from `null=1`, `over_report=6`, `ri_inflate=4`, and `harq_tamper=6`.
+The materializer expands this into one `ScenarioSpec` per `(channel, attack, strength, baseline, allocator, traffic, mobility, seed)` cell, stamps `num_ues=4` on every spec, and stores the named allocator separately from the inner-controller baseline. Every spec in this block has `tier="A"` and `online_eligible=False`, because RT multi-UE scenes are outside Sprint 6’s SRK-eligible CIR-translator scope.
+
+The `baseline_id` recorded into every HDF5 record remains the inner-controller baseline (`olla` / `salad`), so gate (b) and other inner-controller-anchored gates continue to match their existing shard sets. The allocator surfaces in `scenario_tuple["allocator"]` and as a sibling `allocator_id` column on the records (`uint8`, drawn from the allocator registry: `0=none`, `1=pf`, `2=round_robin`). The `num_ues` value lands in `scenario_tuple["num_ues"]` so gate (e) can filter on it without re-reading the manifest.
+
+### Expected v1 cardinality after Sprint 8
+
+* Tier A single-UE, unchanged: ~1,872 scenarios.
+* Tier B single-UE, unchanged: ~1,305 scenarios.
+* Tier A multi-UE, new: `1 channel × 17 attack-strength entries × 2 baselines × 2 allocators × 1 traffic × 1 mobility × 2 seeds = 136 scenarios`.
+
+Total v1 cardinality rises to ~3,313 scenarios, about a 4% increase. The 17 attack-strength entries come from the existing per-attack strength grids: `null=1`, `over_report=6`, `ri_inflate=4`, and `harq_tamper=6`.
 
 The 4-vehicle urban-canyon RT path solver dominates the new wall-clock. With Sprint 5’s shared cache amortizing across attack, baseline, allocator, and traffic axes, the 136 multi-UE scenarios share roughly two RT partitions, one per seed. On the i9-14900K + RTX 4090 reference workstation, the multi-UE block is expected to add roughly 30–60 minutes on top of the ~7–11 hour single-UE Tier-A budget. The multi-UE block is therefore GPU-bound on the urban-canyon path solver rather than CPU-bound on the harness `step()` loop.
 
-Gate (e) now selects shards by `scenario_tuple.get("num_ues", 1) > 1`, `scenario_tuple.get("allocator") == "pf"`, and `attack == "null"`, then computes Jain’s index from per-UE delivered bits over the run window. This replaces Sprint 7’s vacuous selector, which looked for PF as a baseline rather than as an allocator.
+### Gate (e) Jain-fairness fix-up
 
-Sprint 8 standardizes the validation path through `scripts/infra/validate_v1.sh`. The script runs lint first, then the smoke sweep, Tier-A dry run, multi-UE dry run, `preflight_v1.py`, the full v1 build, the seven dataset gates, and finally the freeze step:
+Sprint 7 gate (e) previously selected shards whose `baseline` field matched `("pf", "proportional_fair")`. With Sprint 8’s allocator registry, multi-UE shards record their allocator as `scenario_tuple["allocator"]`, sibling to `baseline`. Gate (e) now selects multi-UE shards by:
+
+```python
+scenario_tuple.get("num_ues", 1) > 1
+scenario_tuple.get("allocator") == "pf"
+attack == "null"
+```
+
+The Jain index is computed from per-UE delivered bits over the run window. This selector survives the Phase 5+ extension to attacked multi-UE shards because it does not over-fit on the attack axis.
+
+### Validation workflow: `scripts/infra/validate_v1.sh`
+
+`validate_v1.sh` is the Phase 3 closing artifact. It runs lint first, then the smoke sweep, Tier-A dry run, multi-UE dry run, `preflight_v1.py`, the full v1 build, the seven dataset gates, and the freeze step:
 
 ```bash
+# 0. Lint / format
+ruff check
+ruff format --check
+
 # 1. Smoke (12 scenarios; ~30 s)
 python scripts/01_generate_wheatley_csi.py --smoke
 
@@ -337,18 +397,59 @@ python scripts/infra/freeze_v1_release.py \
     dataset/wheatley_csi/manifests/v1/manifest.json
 ```
 
-Each step exits non-zero on failure and `set -e` short-circuits the script, so CI cannot silently continue after a failed smoke, dry run, manifest check, or acceptance gate. This script is the Phase 3 closing artifact: once it passes, `freeze_v1_release.py` writes the frozen release archive under `dataset/wheatley_csi/manifests/v1/release/`, and that archive becomes the input to Phase 4 attack-impact analysis, Phase 5 verifier training, and Phase 7 PPO replay-buffer construction.
+Each step exits non-zero on failure and `set -e` short-circuits the script. The lint and format gates run first so a CI run that fails style checks never burns the overnight wall-clock.
 
-Sprint 8 adds the following implementation files: `scripts/infra/validate_v1.sh`, `src/metrics/fairness.py`, `configs/sweep/dryrun_multiue.yaml`, `configs/baselines/pf.yaml`, `configs/baselines/round_robin.yaml`, and `configs/channels/urban_canyon_multiue.yaml`. It edits `scripts/01_generate_wheatley_csi.py`, `scripts/infra/check_dataset.py`, `scripts/infra/preflight_v1.py`, `src/harness/schema.py`, `src/harness/sweep.py`, and `configs/sweep/v1.yaml`.
+### Sprint 8 implementation files
 
-Sprint 8 adds the following test coverage: `tests/unit/test_fairness.py` for Jain-index and per-UE delivered-bit aggregation; `tests/unit/test_sweep_materializer_multiue.py` for multi-UE materialization, allocator stamping, deterministic ordering, and scenario-id uniqueness; `tests/integration/test_multiue_scenario_dispatch.py` for single-UE byte-equivalence, multi-UE record count, per-UE attack stamping, and allocator selection; edits to `tests/integration/test_offline_runner.py` for the attack-induced-delta CI form; and edits to `tests/integration/test_check_dataset.py` for the corrected gate (b) plus a non-vacuous gate (e) multi-UE test. All edited and new Python files must pass `ruff check` and `ruff format --check` cleanly before the overnight validation run.
+Sprint 8 edits:
+
+* `scripts/01_generate_wheatley_csi.py`
+* `scripts/infra/check_dataset.py`
+* `scripts/infra/preflight_v1.py`
+* `src/harness/schema.py`
+* `src/harness/sweep.py`
+* `configs/sweep/v1.yaml`
+* `tests/integration/test_offline_runner.py`
+* `tests/integration/test_check_dataset.py`
+
+Sprint 8 adds:
+
+* `scripts/infra/validate_v1.sh`
+* `src/metrics/fairness.py`
+* `configs/sweep/dryrun_multiue.yaml`
+* `configs/baselines/pf.yaml`
+* `configs/baselines/round_robin.yaml`
+* `configs/channels/urban_canyon_multiue.yaml`
+* `tests/integration/test_multiue_scenario_dispatch.py`
+* `tests/unit/test_fairness.py`
+* `tests/unit/test_sweep_materializer_multiue.py`
+
+All edited and new Python files must pass `ruff check` and `ruff format --check` cleanly before the overnight validation run.
+
+### Sprint 8 test additions
+
+* `tests/unit/test_fairness.py` — 12 tests for Jain index, per-UE delivered-bits aggregation, and edge cases.
+* `tests/unit/test_sweep_materializer_multiue.py` — 8 tests for `num_ues` propagation, allocator stamping, deterministic ordering, and Jain scenario-id uniqueness.
+* `tests/integration/test_multiue_scenario_dispatch.py` — 6 tests for single-UE byte-equivalence, multi-UE record count, per-UE attack stamping, and allocator selection.
+* `tests/integration/test_offline_runner.py` — replace the failing paired-bootstrap CI tests with the attack-induced-delta CI form.
+* `tests/integration/test_check_dataset.py` — update gate (b) tests to assert the attack-induced-delta form and add the non-vacuous gate (e) multi-UE test.
+
+### What this leaves to Phase 3 close
+
+After Sprint 8, Phase 3 closes by running `scripts/infra/validate_v1.sh`. The output is the frozen v1 release archive at:
+
+```text
+dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__<short-sha>.json
+```
+
+That release archive is the input Phase 4+ trains and evaluates against; no further harness work is required to land Phase 3.
 
 #### What this leaves to Phase 4 and beyond
 
-Phase 4 (RQ1 attack-impact analysis) replays the frozen Wheatley-CSI v1 traces through `scripts/02_run_attack_impact.py` and produces the BLER / outage / MCS-stability / RUE / Jain-fairness figures of the paper's Fig. 3(a, d) and the multi-UE scheduler-impact analysis. No new harness work should be required: Phase 3 now closes with `scripts/infra/validate_v1.sh`, which runs the smoke, Tier-A dry run, multi-UE dry run, full v1 sweep, acceptance gates, and freeze step before downstream phases consume the release archive. The post-smoke Tier-B 5-seed mass gives Phase 4's RUE curves native paired-CI shading, while Sprint 8's corrected gate (b) ensures the OLLA-vs-SALAD claim is based on attack-induced waste deltas rather than misleading absolute waste comparisons.
+Phase 4 (RQ1 attack-impact analysis) replays the frozen Wheatley-CSI v1 traces through `scripts/02_run_attack_impact.py` and produces the BLER / outage / MCS-stability / RUE / Jain-fairness figures of the paper's Fig. 3(a, d) and the multi-UE scheduler-impact analysis. No new harness work should be required: Phase 3 now closes with `scripts/infra/validate_v1.sh`, which runs the smoke, Tier-A dry run, multi-UE dry run, full v1 sweep, acceptance gates, and freeze step before downstream phases consume the release archive. The post-smoke Tier-B 5-seed mass gives Phase 4’s RUE curves native paired-CI shading, while Sprint 8’s corrected gate (b) ensures the OLLA-vs-SALAD claim is based on attack-induced waste deltas rather than misleading absolute waste comparisons.
 
-Phase 5 (the verifier) consumes the trace shards directly through the schema's HDF5 reader and trains the four ablation configurations against the tampering-class labels Phase 3 produces. The multi-rank columns landed in Sprint 0 remain the features the verifier's RI-plausibility head will read, and Sprint 8's multi-UE Tier-A shards add the missing lockstep-tampering mass: all UEs under coordinated attack, allocator-visible fairness movement, and cell-wide resource-displacement signatures. This matters because the verifier should not only learn whether a report is inconsistent with the channel; it should also learn whether corrupted reports cause scheduler-time harm at the cell level.
+Phase 5 (the verifier) consumes the trace shards directly through the schema’s HDF5 reader and trains the four ablation configurations against the tampering-class labels Phase 3 produces. The multi-rank columns landed in Sprint 0 remain the features the verifier’s RI-plausibility head will read, and Sprint 8’s multi-UE Tier-A shards add the missing lockstep-tampering mass: all UEs under coordinated attack, allocator-visible fairness movement, and cell-wide resource-displacement signatures. This matters because the verifier should not only learn whether a report is inconsistent with the channel; it should also learn whether corrupted reports cause scheduler-time harm at the cell level.
 
-Phase 7 (PPO) uses the same shards as offline replay buffers and uses the verifier checkpoint from Phase 5 to score reported CSI online. The multi-UE / scene-aware Tier-A scenarios are now first-class Phase 7 inputs rather than future work: they are where PPO's reward landscape becomes interesting because the controller must trade BLER, MCS stability, RUE waste, Jain fairness, and bounded action under coordinated multi-UE tampering. Phase 9 (SRK online) remains restricted to the Tier-B subset by manifest lookup, runs the CIR translator on each scenario's exported CIR using Sprint 6's batch-aware path, and replays one or two SRK-eligible scenarios against the live SRK gNB. Sprint 8 does not expand SRK eligibility; it makes the offline v1 dataset complete without pretending SRK can support the full multi-UE / RT-scene envelope.
+Phase 7 (PPO) uses the same shards as offline replay buffers and uses the verifier checkpoint from Phase 5 to score reported CSI online. The multi-UE / scene-aware Tier-A scenarios are now first-class Phase 7 inputs rather than future work: they are where PPO’s reward landscape becomes interesting because the controller must trade BLER, MCS stability, RUE waste, Jain fairness, and bounded action under coordinated multi-UE tampering. Phase 9 (SRK online) remains restricted to the Tier-B subset by manifest lookup, runs the CIR translator on each scenario’s exported CIR using Sprint 6’s batch-aware path, and replays one or two SRK-eligible scenarios against the live SRK gNB. Sprint 8 does not expand SRK eligibility; it makes the offline v1 dataset complete without pretending SRK can support the full multi-UE / RT-scene envelope.
 
-The highest-leverage Phase 3 design decisions are now: (1) the **tiered offline / SRK-eligible split** — committing to MU-MIMO / scene-aware / multi-UE offline rather than artificially throttling to SRK's SISO single-UE envelope, which unlocks the verifier's RI-plausibility ablation and the PPO actor's rank-bounded action space; (2) **HARQ tampering as a first-class attack class** — committing to evaluate the displaced threat surface that the SALAD-immunity finding from Phase 2 surfaces; (3) **CI-based acceptance gates** — tightening RUE and directional-signature claims from point estimates to paired-bootstrap-CI form; and (4) **Sprint 8's attack-induced-delta correction and multi-UE closure** — replacing the flawed absolute `rue_waste` comparison with the statistic the claim actually needs, while adding the 4-UE urban-canyon PF/RR scenarios that make the Jain-fairness gate non-vacuous. This last change is visible to Phase 4 / 5 / 7 because the downstream phases now consume a v1 archive with real multi-UE scheduler-displacement traces, not just single-UE attack-response traces.
+The highest-leverage Phase 3 design decisions are now: (1) the **tiered offline / SRK-eligible split** — committing to MU-MIMO / scene-aware / multi-UE offline rather than artificially throttling to SRK’s SISO single-UE envelope, which unlocks the verifier’s RI-plausibility ablation and the PPO actor’s rank-bounded action space; (2) **HARQ tampering as a first-class attack class** — committing to evaluate the displaced threat surface that the SALAD-immunity finding from Phase 2 surfaces; (3) **CI-based acceptance gates** — tightening RUE and directional-signature claims from point estimates to paired-bootstrap-CI form; and (4) **Sprint 8’s attack-induced-delta correction and multi-UE closure** — replacing the flawed absolute `rue_waste` comparison with the statistic the claim actually needs, while adding the 4-UE urban-canyon PF/RR scenarios that make the Jain-fairness gate non-vacuous. This last change is visible to Phase 4 / 5 / 7 because downstream phases now consume a v1 archive with real multi-UE scheduler-displacement traces, not just single-UE attack-response traces.
