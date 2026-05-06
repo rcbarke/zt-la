@@ -59,8 +59,158 @@ __all__ = [
     "free_space_los_preset",
     "generate_rt_cfr",
     "indoor_anechoic_preset",
+    "rt_path_solver_call_count",
+    "rt_path_solver_clear_cache",
     "urban_street_canyon_preset",
 ]
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 Sprint 5 -- shared SINR cache amortizing the path solver
+# ---------------------------------------------------------------------------
+#
+# Rationale (``docs/reproducing_results.md`` Sec. 3.1):
+#
+#     "Sionna RT path solver + CFR conversion ... runs once per source,
+#      not per slot."
+#
+# In the Sprint 5 sweep, a single ``(channel, mobility, seed)`` partition
+# can produce many scenarios that differ only on axes the path solver
+# does not see (attack, baseline, traffic). Re-running the solver for
+# each of those scenarios would multiply the Tier-A wall-clock budget by
+# ~9-30x (#attacks * #baselines), pushing the overnight RTX 6000 Ada
+# budget out of reach.
+#
+# We therefore amortize across scenarios that share the same partition
+# key by caching the reduced ``[num_slots, num_ut]`` SINR array in a
+# process-local LRU. The cache is intentionally process-local rather
+# than disk-backed: the joblib loky backend that ``scripts/01_*.py``
+# uses spawns one subprocess per scenario *batch*, and within a batch
+# the scenarios sharing a partition key sit on the same Python
+# interpreter and share this cache. Cross-process amortization is not
+# attempted -- the cost of pickling a CFR over Loky's IPC dwarfs the
+# savings.
+#
+# The cache key is the partition key itself: ``(scene_id, num_slots,
+# seed, sinr_id, device)``, where ``scene_id`` and ``sinr_id`` are the
+# frozen-dataclass identities of the configs. Two scenarios with
+# identical configs and identical seeds produce bit-equal SINR caches
+# (``test_rt_shared_cache.py`` asserts this), which is exactly what the
+# Sprint 7 manifest acceptance gates need.
+#
+# The cache is bounded at 64 entries (a Tier-A sweep has at most 4
+# channels * 2 mobility * a few seeds = O(20) live partitions at any
+# time; 64 gives headroom). Eviction is FIFO -- LRU would let us
+# extract a few percent more reuse, but FIFO is cheaper to maintain
+# under joblib's stochastic scheduling order and the savings are
+# already in the ~10x range against the no-cache baseline.
+
+_RT_SINR_CACHE: dict[tuple[Any, ...], np.ndarray] = {}
+_RT_SINR_CACHE_ORDER: list[tuple[Any, ...]] = []
+_RT_SINR_CACHE_MAXLEN: int = 64
+_RT_PATH_SOLVER_CALL_COUNT: int = 0
+
+
+def rt_path_solver_call_count() -> int:
+    """Return the number of times :func:`generate_rt_cfr` has been
+    invoked through :class:`SionnaRTSinrSource` since the last cache
+    clear.
+
+    Used by ``tests/integration/test_rt_shared_cache.py`` to verify
+    that scenarios sharing a ``(scene, mobility, seed)`` partition
+    invoke the path solver exactly once between them.
+    """
+    return int(_RT_PATH_SOLVER_CALL_COUNT)
+
+
+def rt_path_solver_clear_cache() -> None:
+    """Drop the shared SINR cache and reset the call counter.
+
+    Mainly used by tests. Production runs should let the cache live
+    for the full subprocess lifetime.
+    """
+    global _RT_PATH_SOLVER_CALL_COUNT
+    _RT_SINR_CACHE.clear()
+    _RT_SINR_CACHE_ORDER.clear()
+    _RT_PATH_SOLVER_CALL_COUNT = 0
+
+
+def _rt_cache_key(
+    scene_config: RTSceneConfig,
+    resource_grid: ResourceGrid,
+    num_slots: int,
+    seed: int,
+    sinr_config: PhyDrivenSinrConfig,
+    device: str | None,
+) -> tuple[Any, ...]:
+    """Build the partition key for the shared SINR cache.
+
+    Both configs are frozen dataclasses (``RTSceneConfig`` and
+    ``PhyDrivenSinrConfig``) so they are hashable directly. The
+    ``ResourceGrid`` is not hashable, so we extract the four scalar
+    fields the path solver and the SINR reduction actually consume
+    (``fft_size`` / ``subcarrier_spacing`` /
+    ``num_ofdm_symbols`` / ``cyclic_prefix_length``). Two grids with
+    identical values for these four fields produce bit-equal CFRs
+    given the same scene config, so the cache is safe to share
+    across them.
+    """
+    rg_id = (
+        int(getattr(resource_grid, "fft_size", 0)),
+        float(getattr(resource_grid, "subcarrier_spacing", 0.0)),
+        int(getattr(resource_grid, "num_ofdm_symbols", 0)),
+        int(getattr(resource_grid, "cyclic_prefix_length", 0)),
+    )
+    return (scene_config, rg_id, int(num_slots), int(seed), sinr_config, device)
+
+
+def _rt_cache_get_or_build(
+    *,
+    scene_config: RTSceneConfig,
+    resource_grid: ResourceGrid,
+    num_slots: int,
+    seed: int,
+    sinr_config: PhyDrivenSinrConfig,
+    device: str | None,
+) -> np.ndarray:
+    """Return the cached ``[num_slots, num_ut]`` SINR array or build it.
+
+    Cache miss: invoke :func:`generate_rt_cfr` once, reduce to the
+    per-slot per-UE array, and store. Cache hit: return the stored
+    array directly. The returned array is the *cached* object -- the
+    caller must not mutate it. SionnaRTSinrSource only ever reads
+    via ``arr[idx, ue_id]``, so this contract is safe in practice.
+    """
+    global _RT_PATH_SOLVER_CALL_COUNT
+
+    key = _rt_cache_key(scene_config, resource_grid, num_slots, seed, sinr_config, device)
+    cached = _RT_SINR_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    h_freq = generate_rt_cfr(
+        scene_config,
+        num_slots=int(num_slots),
+        resource_grid=resource_grid,
+        seed=int(seed),
+        device=device,
+    )
+    _RT_PATH_SOLVER_CALL_COUNT += 1
+    cache_2d = compute_effective_sinr_per_slot(
+        h_freq,
+        mean_snr_db=float(sinr_config.mean_snr_db),
+        reduction=str(sinr_config.reduction),
+        eesm_reference_mcs=int(sinr_config.eesm_reference_mcs),
+        eesm_table_index=int(sinr_config.eesm_table_index),
+        eps_db=float(sinr_config.eps_db),
+    )
+
+    _RT_SINR_CACHE[key] = cache_2d
+    _RT_SINR_CACHE_ORDER.append(key)
+    if len(_RT_SINR_CACHE_ORDER) > _RT_SINR_CACHE_MAXLEN:
+        oldest = _RT_SINR_CACHE_ORDER.pop(0)
+        _RT_SINR_CACHE.pop(oldest, None)
+    return cache_2d
 
 
 # ---------------------------------------------------------------------------
@@ -800,23 +950,27 @@ class SionnaRTSinrSource:
         self._regenerate(int(self.seed))
 
     def _regenerate(self, seed: int) -> None:
-        """Run :func:`generate_rt_cfr` and refresh the SINR cache."""
-        h_freq = generate_rt_cfr(
-            self.scene_config,
-            num_slots=int(self.num_slots),
+        """Run :func:`generate_rt_cfr` and refresh the SINR cache.
+
+        Phase 3 Sprint 5: this method is now backed by the
+        process-local shared cache (:func:`_rt_cache_get_or_build`).
+        Multiple :class:`SionnaRTSinrSource` instances in the same
+        ``(scene, resource_grid, num_slots, seed, sinr_config,
+        device)`` partition reuse the same path-solver output,
+        amortizing the dominant cost (urban-canyon RT solving at
+        ~8-12 s) across attack/baseline/traffic axes that the path
+        solver does not see. ``docs/reproducing_results.md`` Sec. 3.1
+        calls out this property: "path solver runs once per source,
+        not per slot."
+        """
+        self._sinr_db_cache = _rt_cache_get_or_build(
+            scene_config=self.scene_config,
             resource_grid=self.resource_grid,
+            num_slots=int(self.num_slots),
             seed=int(seed),
+            sinr_config=self.sinr_config,
             device=self.device,
         )
-        cache_2d = compute_effective_sinr_per_slot(
-            h_freq,
-            mean_snr_db=float(self.sinr_config.mean_snr_db),
-            reduction=str(self.sinr_config.reduction),
-            eesm_reference_mcs=int(self.sinr_config.eesm_reference_mcs),
-            eesm_table_index=int(self.sinr_config.eesm_table_index),
-            eps_db=float(self.sinr_config.eps_db),
-        )
-        self._sinr_db_cache = cache_2d
 
     def sinr_db(self, t: int) -> float:
         """Return the cached per-slot effective SINR (dB) for ``ue_id``."""

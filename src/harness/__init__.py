@@ -16,8 +16,10 @@ Phase 2 Sprint 5 lands:
 * :mod:`harness.paired_experiment` -- ``run_paired`` for the RQ1
   honest-vs-attacked methodology.
 
-Phase 7 will populate :mod:`harness.srk_runner` and Phase 3 will
-populate :mod:`harness.sweep`.
+Phase 7 will populate :mod:`harness.srk_runner` and Phase 3 Sprint 5
+populates :mod:`harness.sweep` -- the Hydra-driven materializer that
+turns a sweep YAML into a flat list of :class:`ScenarioSpec` rows
+ready for ``joblib.Parallel`` dispatch.
 """
 
 from __future__ import annotations
@@ -59,6 +61,14 @@ from harness.schema import (
     records_to_columns,
     save_trace_hdf5,
 )
+from harness.sweep import (
+    ScenarioSpec,
+    SweepLoadError,
+    load_component_yaml,
+    load_sweep_yaml,
+    materialize_sweep,
+    scenario_id,
+)
 
 __all__ = [
     "ATTACK_LABEL_REGISTRY",
@@ -73,17 +83,22 @@ __all__ = [
     "PeriodicUrllcSchedule",
     "ProportionalFairPRBAllocator",
     "RoundRobinPRBAllocator",
+    "ScenarioSpec",
     "SchedulingConfig",
     "SharedCIRChannel",
     "SinrSource",
     "StochasticSinrSource",
+    "SweepLoadError",
     "UEContext",
     "UrllcPacketSchedule",
     "WheatleyCSIRecord",
     "default_attack_label_registry",
     "default_baseline_registry",
     "default_channel_registry",
+    "load_component_yaml",
+    "load_sweep_yaml",
     "load_trace_hdf5",
+    "materialize_sweep",
     "record_to_dict",
     "records_from_columns",
     "records_to_columns",
@@ -91,5 +106,6 @@ __all__ = [
     "run_offline_multiue",
     "run_paired",
     "save_trace_hdf5",
+    "scenario_id",
     "step",
 ]

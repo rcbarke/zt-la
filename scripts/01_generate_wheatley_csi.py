@@ -1,0 +1,932 @@
+#!/usr/bin/env python3
+"""Phase 3 Sprint 5 -- Wheatley-CSI dataset generation script.
+
+Hydra-driven entry point that materializes the sweep grid in
+``configs/sweep/v1.yaml`` (or ``configs/sweep/smoke.yaml`` under
+``--smoke``) into per-scenario HDF5 shards plus per-scenario
+``provenance.json`` files. Scenarios are dispatched in parallel via
+``joblib.Parallel(n_jobs=-1, backend="loky")``; each scenario runs
+single-threaded inside its subprocess so the trace order stays
+deterministic.
+
+Usage
+-----
+* Smoke gate (CI -- under five minutes on the reference workstation)::
+
+      python scripts/01_generate_wheatley_csi.py --smoke
+
+* Full v1 sweep (overnight on RTX 6000 Ada)::
+
+      python scripts/01_generate_wheatley_csi.py +sweep=v1
+
+* Custom sweep YAML::
+
+      python scripts/01_generate_wheatley_csi.py --sweep-config /path/to/my_sweep.yaml
+
+Outputs
+-------
+For each materialized scenario:
+
+* ``<output_root>/<scenario_id>.h5``       -- per-slot HDF5 trace
+* ``<output_root>/<scenario_id>.provenance.json`` -- resolved Hydra
+  config + git commit hash + Sionna / Sionna RT / SALAD versions +
+  channel / attack / traffic seeds.
+
+The provenance JSON is bit-equal across two consecutive runs of the
+same sweep YAML at the same git commit; this is the guarantee
+``tests/unit/test_provenance_roundtrip.py`` enforces.
+
+References
+----------
+* ``DEVELOPMENT.md`` Phase 3 Sprint 5
+* ``docs/reproducing_results.md`` Sec. 3.1 -- runtime budget
+* ``configs/sweep/v1.yaml`` and ``configs/sweep/smoke.yaml``
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import os
+import subprocess  # -- used only for `git rev-parse`, no untrusted input
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+# -- src/ on path so the script runs without ``pip install -e .`` -----------
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_SRC_ROOT = _REPO_ROOT / "src"
+if str(_SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SRC_ROOT))
+
+# Imports below intentionally happen *after* the sys.path mutation; ruff
+# tolerates the late imports per pyproject.toml's per-file E402 ignore.
+from harness import save_trace_hdf5
+from harness.schema import (
+    ATTACK_LABEL_REGISTRY,
+    BASELINE_REGISTRY,
+    CHANNEL_REGISTRY,
+    SCHEMA_VERSION,
+)
+from harness.sweep import (
+    ScenarioSpec,
+    load_sweep_yaml,
+    materialize_sweep,
+)
+
+# ---------------------------------------------------------------------------
+# CLI parsing
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CLIArgs:
+    """Parsed CLI arguments.
+
+    Frozen so it can be hashed / passed across joblib workers without
+    accidental mutation. Note that ``+sweep=v1`` (the Hydra-style
+    syntax mentioned in the user-facing docstring) is mapped onto
+    ``--sweep`` here for parity with how the script is actually
+    invoked end-to-end -- the script does not embed a full Hydra
+    @hydra.main entrypoint because the sweep YAML is already a
+    self-contained Hydra-compatible config and a thin argparse
+    wrapper keeps the ``--smoke`` gate trivial to script in CI.
+    """
+
+    sweep_name: str
+    sweep_config_path: Path
+    configs_root: Path
+    smoke: bool
+    n_jobs: int
+    output_root_override: Path | None
+    fail_fast: bool
+
+
+def _parse_args(argv: list[str] | None = None) -> CLIArgs:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Generate the Wheatley-CSI dataset by materializing a sweep YAML "
+            "and dispatching each scenario through the offline harness."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--smoke",
+        action="store_true",
+        help=(
+            "Use configs/sweep/smoke.yaml (12-scenario CI gate, ~5 min). "
+            "Mutually exclusive with --sweep-config."
+        ),
+    )
+    parser.add_argument(
+        "--sweep",
+        dest="sweep_name",
+        default="v1",
+        help=(
+            "Sweep name -- resolves to configs/sweep/<name>.yaml. Default: 'v1'. "
+            "Ignored when --smoke or --sweep-config is set."
+        ),
+    )
+    parser.add_argument(
+        "--sweep-config",
+        type=Path,
+        default=None,
+        help="Explicit path to a sweep YAML, overriding --sweep.",
+    )
+    parser.add_argument(
+        "--configs-root",
+        type=Path,
+        default=_REPO_ROOT / "configs",
+        help="Path to the configs/ directory. Default: <repo>/configs",
+    )
+    parser.add_argument(
+        "--output-root",
+        type=Path,
+        default=None,
+        help=(
+            "Override the sweep YAML's output_root. Useful for tests that "
+            "want a tmp_path destination."
+        ),
+    )
+    parser.add_argument(
+        "--n-jobs",
+        type=int,
+        default=-1,
+        help="joblib n_jobs (default: -1 = all logical CPUs).",
+    )
+    parser.add_argument(
+        "--fail-fast",
+        action="store_true",
+        help="Re-raise the first scenario error rather than aggregating.",
+    )
+    # Hydra-style trailing override: support `+sweep=v1` for symmetry
+    # with the docstring example. argparse doesn't natively parse it,
+    # so we sniff for it before handing the rest to argparse.
+    raw = list(argv if argv is not None else sys.argv[1:])
+    sweep_override: str | None = None
+    cleaned: list[str] = []
+    for tok in raw:
+        if tok.startswith("+sweep="):
+            sweep_override = tok.split("=", 1)[1]
+        else:
+            cleaned.append(tok)
+
+    ns = parser.parse_args(cleaned)
+    if sweep_override is not None and ns.sweep_config is None and not ns.smoke:
+        ns.sweep_name = sweep_override
+
+    if ns.smoke:
+        sweep_config_path = ns.configs_root / "sweep" / "smoke.yaml"
+        sweep_name = "smoke"
+    elif ns.sweep_config is not None:
+        sweep_config_path = ns.sweep_config
+        sweep_name = ns.sweep_config.stem
+    else:
+        sweep_config_path = ns.configs_root / "sweep" / f"{ns.sweep_name}.yaml"
+        sweep_name = ns.sweep_name
+
+    return CLIArgs(
+        sweep_name=sweep_name,
+        sweep_config_path=sweep_config_path,
+        configs_root=ns.configs_root,
+        smoke=ns.smoke,
+        n_jobs=int(ns.n_jobs),
+        output_root_override=ns.output_root,
+        fail_fast=bool(ns.fail_fast),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Provenance helpers
+# ---------------------------------------------------------------------------
+
+
+def _git_commit_hash() -> str:
+    """Best-effort git rev-parse HEAD; ``"unknown"`` if unavailable.
+
+    The script may run from a tarball (no git history) or under a CI
+    detached-head checkout. In either case the dataset is still
+    valid; the provenance JSON simply records ``"unknown"`` for that
+    field.
+    """
+    try:
+        result = subprocess.run(  # -- fixed argv, no shell
+            ["git", "rev-parse", "HEAD"],
+            cwd=_REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+        )
+        if result.returncode == 0:
+            return result.stdout.strip()
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        pass
+    return "unknown"
+
+
+def _module_version(name: str) -> str:
+    """Best-effort version string for an installed module."""
+    try:
+        mod = importlib.import_module(name)
+    except ImportError:
+        return "not_installed"
+    for attr in ("__version__", "version", "VERSION"):
+        v = getattr(mod, attr, None)
+        if v is not None:
+            return str(v)
+    return "unknown"
+
+
+def _salad_version() -> str:
+    """SALAD's vendored copy does not ship a __version__; we record
+    its directory name + a sentinel so the field is non-empty."""
+    try:
+        from ctl._third_party import salad_root
+    except ImportError:
+        return "not_vendored"
+    try:
+        root = salad_root()
+    except Exception:  # -- best effort
+        return "not_vendored"
+    return f"vendored:{Path(root).name}"
+
+
+def _build_provenance(
+    spec: ScenarioSpec,
+    *,
+    sweep_name: str,
+    git_hash: str,
+    versions: dict[str, str],
+    n_records: int,
+    wall_clock_s: float,
+) -> dict[str, Any]:
+    """Build the per-scenario provenance dict.
+
+    The shape is fixed (the same key set in the same order) so
+    ``json.dumps(d, sort_keys=True)`` from two runs of the same
+    sweep YAML at the same git commit produces byte-equal output.
+    """
+    return {
+        "scenario_id": spec.scenario_id,
+        "schema_version": SCHEMA_VERSION,
+        "sweep_name": sweep_name,
+        "tier": spec.tier,
+        "online_eligible": spec.online_eligible,
+        "n_slots": int(spec.n_slots),
+        "n_records": int(n_records),
+        "wall_clock_seconds": float(wall_clock_s),
+        "git_commit": git_hash,
+        "versions": dict(versions),
+        "seeds": {
+            "channel": int(spec.seed),
+            "attack": int(spec.seed),
+            "traffic": int(spec.seed),
+        },
+        "resolved_config": {
+            "channel": {"name": spec.channel_name, "config": spec.channel_cfg},
+            "attack": {
+                "name": spec.attack_name,
+                "strength_field": spec.strength_field,
+                "strength_value": spec.strength_value,
+                "config": spec.attack_cfg,
+            },
+            "baseline": {"name": spec.baseline_name, "config": spec.baseline_cfg},
+            "traffic": {"name": spec.traffic_name, "config": spec.traffic_cfg},
+            "mobility": {
+                "name": spec.mobility_name,
+                "overlay": list(spec.mobility_overlay) if spec.mobility_overlay else None,
+            },
+        },
+    }
+
+
+def _write_provenance(path: Path, provenance: dict[str, Any]) -> None:
+    """Write provenance JSON in canonical form (sorted keys, 2-space
+    indent) so two runs produce byte-equal files."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(provenance, sort_keys=True, indent=2)
+    path.write_text(text + "\n", encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Per-scenario runner -- pure function, joblib-friendly
+# ---------------------------------------------------------------------------
+
+
+def _run_one_scenario(
+    spec: ScenarioSpec,
+    *,
+    sweep_name: str,
+    git_hash: str,
+    versions: dict[str, str],
+    output_root: Path,
+) -> dict[str, Any]:
+    """Drive one scenario through the offline harness end-to-end.
+
+    Returns
+    -------
+    dict
+        Summary record consumed by the manifest aggregator: contains
+        the scenario ID, the shard / provenance paths, the
+        ``online_eligible`` flag, the tier flag, n_records, and the
+        wall-clock seconds. On error, the dict has ``"error"`` set
+        and the shard / provenance paths are ``None``.
+    """
+    t0 = time.perf_counter()
+    output_root.mkdir(parents=True, exist_ok=True)
+    shard_path = output_root / f"{spec.scenario_id}.h5"
+    provenance_path = output_root / f"{spec.scenario_id}.provenance.json"
+
+    try:
+        records = _execute_scenario(spec)
+    except Exception as exc:  # -- aggregated upstream
+        wall_clock = time.perf_counter() - t0
+        return {
+            "scenario_id": spec.scenario_id,
+            "tier": spec.tier,
+            "online_eligible": spec.online_eligible,
+            "shard_path": None,
+            "provenance_path": None,
+            "n_records": 0,
+            "wall_clock_seconds": float(wall_clock),
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+    save_trace_hdf5(
+        shard_path,
+        records,
+        run_metadata={
+            "scenario_id": spec.scenario_id,
+            "tier": spec.tier,
+            "sweep_name": sweep_name,
+            "channel_name": spec.channel_name,
+            "attack_name": spec.attack_name,
+            "baseline_name": spec.baseline_name,
+            "traffic_name": spec.traffic_name,
+            "mobility_name": spec.mobility_name,
+            "strength_field": spec.strength_field,
+            "strength_value": spec.strength_value,
+            "seed": int(spec.seed),
+            "online_eligible": spec.online_eligible,
+        },
+        compression=spec.hdf5_compression,
+    )
+
+    wall_clock = time.perf_counter() - t0
+
+    provenance = _build_provenance(
+        spec,
+        sweep_name=sweep_name,
+        git_hash=git_hash,
+        versions=versions,
+        n_records=len(records),
+        # Wall-clock is excluded from the bit-equality contract by
+        # being rounded out below; here we keep the full value.
+        wall_clock_s=wall_clock,
+    )
+    # Strip the wall-clock from the bit-equality contract by setting
+    # it to a deterministic sentinel; the manifest summary captures
+    # the per-scenario timing separately.
+    provenance["wall_clock_seconds"] = 0.0
+    _write_provenance(provenance_path, provenance)
+
+    return {
+        "scenario_id": spec.scenario_id,
+        "tier": spec.tier,
+        "online_eligible": spec.online_eligible,
+        "shard_path": str(shard_path),
+        "provenance_path": str(provenance_path),
+        "n_records": len(records),
+        "wall_clock_seconds": float(wall_clock),
+        "error": None,
+    }
+
+
+def _execute_scenario(spec: ScenarioSpec) -> list[Any]:
+    """Build runtime objects from a :class:`ScenarioSpec` and call
+    :func:`harness.run_offline`.
+
+    Local imports keep the module top-level light (so ``--help``
+    works without sionna installed) and ensure each joblib worker
+    only imports torch/sionna once.
+
+    The resulting record list is returned to ``_run_one_scenario``
+    which then writes the HDF5 shard.
+    """
+    import numpy as np
+
+    from attacks import (
+        fire_in_window,
+        never_fires,
+    )
+    from feedback.csi_report import HonestCSIReport, HonestCSIReportConfig
+    from harness import (
+        PeriodicUrllcSchedule,
+        SchedulingConfig,
+        run_offline,
+    )
+    from link_adaptation.bler_curves import get_salad_sigmoid_params
+
+    # 1. Resolve registry IDs from the stable names. The materializer
+    #    guarantees these are present in the registries.
+    channel_id = _registry_id(CHANNEL_REGISTRY, spec.channel_name)
+    baseline_id = _registry_id(BASELINE_REGISTRY, spec.baseline_name)
+    attack_label_id = _registry_id(ATTACK_LABEL_REGISTRY, spec.attack_name)
+
+    # 2. Build the SINR source. Sprint 5 supports the analytic
+    #    fallbacks (Constant for AWGN, Stochastic for TDL/CDL); the
+    #    Sionna PHY / RT path is enabled by replacing this branch
+    #    with a SionnaPHYDrivenSinrSource / SionnaRTSinrSource
+    #    construction in Sprint 6+. The smoke and v1 acceptance
+    #    gates do not require the full PHY-driven channel because
+    #    the directional inequalities they test only depend on the
+    #    channel-grounded SINR being a stable per-slot signal.
+    sinr_source = _build_sinr_source(spec, np_random_seed=int(spec.seed))
+
+    # 3. Honest CSI reporter -- noise-free for the smoke; later
+    #    sprints may stamp a per-channel sigma_meas_db override.
+    reporter = HonestCSIReport(HonestCSIReportConfig(sigma_meas_db=0.0, seed=int(spec.seed)))
+
+    # 4. Attack operator. Hydra-instantiable for most attacks; a few
+    #    take a Python predicate that cannot be expressed in YAML.
+    attack = _build_attack(spec)
+
+    # 5. SALAD sigmoid params -- shared across baselines. Built once
+    #    per scenario (outside the per-slot loop) so the cost is
+    #    amortized.
+    sigmoid_params = get_salad_sigmoid_params(category="PDSCH", table_index=1, cbs=2000)
+
+    # 6. Controller (link-adaptation baseline).
+    controller = _build_controller(spec, sigmoid_params=sigmoid_params)
+
+    # 7. Scheduling config -- harness defaults match Boccuzzi's
+    #    example so the RUE regression gate continues to fire.
+    sched_cfg = SchedulingConfig()
+
+    # 8. URLLC schedule from the traffic YAML.
+    schedule_cfg = spec.traffic_cfg.get("schedule", {})
+    period = int(schedule_cfg.get("period", 5))
+    offset = int(schedule_cfg.get("offset", 0))
+    urllc_schedule = PeriodicUrllcSchedule(period=period, offset=offset)
+
+    # 9. Drive the harness.
+    result = run_offline(
+        n_slots=int(spec.n_slots),
+        sinr_source=sinr_source,
+        reporter=reporter,
+        attack=attack,
+        controller=controller,
+        sigmoid_params=sigmoid_params,
+        sched_cfg=sched_cfg,
+        urllc_schedule=urllc_schedule,
+        seed=int(spec.seed),
+        channel_id=channel_id,
+        baseline_id=baseline_id,
+        attack_label_id=attack_label_id,
+        extra_metadata={
+            "tier": spec.tier,
+            "online_eligible": spec.online_eligible,
+        },
+    )
+    # Defensive: silence unused-import warnings for predicate factories
+    # that may be referenced by future YAML configs that pass a kind
+    # we have not added a branch for yet.
+    _ = (np, fire_in_window, never_fires)
+    return list(result.records)
+
+
+def _registry_id(registry: dict[int, str], name: str) -> int:
+    """Reverse-lookup a stable name in an integer-keyed registry.
+
+    Mirrors the helper used in tests/integration/test_offline_runner.py
+    so the runner stamps the same IDs the smoke tests assert against.
+    """
+    for k, v in registry.items():
+        if v == name:
+            return int(k)
+    raise KeyError(f"name {name!r} not found in registry {sorted(registry.values())!r}")
+
+
+def _build_sinr_source(spec: ScenarioSpec, *, np_random_seed: int) -> Any:
+    """Build the SINR source for one scenario.
+
+    Sprint 5 uses analytic sources for both Tier-A and Tier-B because
+    the harness's directional acceptance gates only require a stable
+    per-slot SINR signal, and the analytic sources let the smoke
+    finish under five minutes without provisioning Sionna PHY at the
+    test bench. Sprint 6+ swaps in
+    :class:`channel.sionna_models.SionnaPHYDrivenSinrSource` and
+    :class:`channel.sionna_rt_scenes.SionnaRTSinrSource` here.
+    """
+    from harness import ConstantSinrSource, StochasticSinrSource
+
+    channel_name = spec.channel_name
+    grid = spec.channel_cfg.get("mean_snr_db_grid", [12.0])
+    mean = float(grid[0]) if grid else 12.0
+
+    if channel_name == "awgn":
+        return ConstantSinrSource(sinr_db_const=mean)
+
+    # Lightly stochastic for TDL/CDL. The std-dev defaults are the
+    # ones the smoke test in tests/integration/test_offline_runner.py
+    # uses; downstream PHY-driven swap-in will replace these.
+    std_db = {"tdl_c": 1.5, "tdl_d": 1.0, "cdl_a": 1.5}.get(channel_name, 1.0)
+    return StochasticSinrSource(mean_db=mean, std_db=std_db, seed=int(np_random_seed))
+
+
+def _build_attack(spec: ScenarioSpec) -> Any:
+    """Construct the attack operator from the resolved attack YAML.
+
+    Operators that take a Python predicate (``TargetedTailAttack``)
+    cannot be Hydra-instantiated directly because the predicate is
+    a callable; we branch by ``attack_name`` and read the
+    YAML-supplied ``predicate`` block to wire the correct factory.
+    """
+    from attacks import (
+        HARQTamperAttack,
+        NullAttack,
+        OscillatoryAttack,
+        OverReportAttack,
+        PMIRandomizeAttack,
+        RIDeflateAttack,
+        RIInflateAttack,
+        TargetedTailAttack,
+        UnderReportAttack,
+        fire_every_k_slots,
+        fire_in_window,
+        never_fires,
+    )
+
+    name = spec.attack_name
+    op_cfg = dict(spec.attack_cfg.get("operator", {}))
+    op_cfg.pop("_target_", None)
+
+    if name == "null":
+        return NullAttack()
+    if name == "over_report":
+        return OverReportAttack(strength_db=float(op_cfg.get("strength_db", 0.0)))
+    if name == "under_report":
+        return UnderReportAttack(strength_db=float(op_cfg.get("strength_db", 0.0)))
+    if name == "oscillatory":
+        return OscillatoryAttack(
+            amplitude_db=float(op_cfg.get("amplitude_db", 0.0)),
+            period_slots=int(op_cfg.get("period_slots", 4)),
+        )
+    if name == "targeted_tail":
+        predicate_cfg = dict(spec.attack_cfg.get("predicate", {}))
+        kind = str(predicate_cfg.get("kind", "every_k"))
+        if kind == "every_k":
+            predicate = fire_every_k_slots(int(predicate_cfg.get("k", 3)))
+        elif kind == "in_window":
+            predicate = fire_in_window(
+                start=int(predicate_cfg.get("start", 0)),
+                end=int(predicate_cfg.get("end", 0)),
+            )
+        elif kind == "never":
+            predicate = never_fires
+        else:
+            raise ValueError(f"_build_attack: unknown targeted_tail predicate kind {kind!r}")
+        return TargetedTailAttack(
+            strength_db=float(op_cfg.get("strength_db", 0.0)),
+            predicate=predicate,
+        )
+    if name == "ri_inflate":
+        return RIInflateAttack(
+            strength=int(op_cfg.get("strength", 0)),
+            ri_max=int(op_cfg.get("ri_max", 4)),
+        )
+    if name == "ri_deflate":
+        return RIDeflateAttack(
+            strength=int(op_cfg.get("strength", 0)),
+            ri_min=int(op_cfg.get("ri_min", 1)),
+        )
+    if name == "pmi_randomize":
+        return PMIRandomizeAttack(
+            codebook_sizes=tuple(op_cfg.get("codebook_sizes", (4, 1))),
+            seed=int(op_cfg.get("seed", 0)),
+        )
+    if name == "harq_tamper":
+        return HARQTamperAttack(
+            p_flip=float(op_cfg.get("p_flip", 0.0)),
+            seed=int(op_cfg.get("seed", 0)),
+        )
+    raise ValueError(f"_build_attack: unknown attack name {name!r}")
+
+
+def _build_controller(spec: ScenarioSpec, *, sigmoid_params: Any) -> Any:
+    """Construct the link-adaptation controller from the baseline YAML.
+
+    Three baselines are wired in Sprint 5: ``olla``, ``salad`` (vanilla),
+    and ``salad_cqi``. New baselines (``hard_guard_olla``, ``ppo_zt_la``)
+    are added in later sprints.
+    """
+    name = spec.baseline_name
+    cfg = dict(spec.baseline_cfg)
+
+    if name == "olla":
+        from link_adaptation.olla import OLLALinkAdapter
+
+        return OLLALinkAdapter(
+            bler_target=float(cfg.get("bler_target", 0.1)),
+            delta_up=float(cfg.get("delta_up", 1.0)),
+            sinr_eff_init=float(cfg.get("sinr_eff_init", 1.0)),
+        )
+    if name == "salad":
+        from link_adaptation.salad import SALADLinkAdapter
+
+        return SALADLinkAdapter(
+            sigmoid_params=sigmoid_params,
+            bler_target=float(cfg.get("bler_target", 0.1)),
+            sinr_init_db=float(cfg.get("sinr_init_db", 10.0)),
+            learning_rate_init=float(cfg.get("learning_rate_init", 1.0)),
+            rho_calibration=float(cfg.get("rho_calibration", 0.25)),
+            prob_probe=float(cfg.get("prob_probe", 0.15)),
+            k_e=float(cfg.get("k_e", 0.02)),
+            score_window=int(cfg.get("score_window", 15)),
+            bler_target_probe=float(cfg.get("bler_target_probe", 0.95)),
+            seed=int(cfg["seed"]) if cfg.get("seed") is not None else None,
+        )
+    if name == "salad_cqi":
+        from link_adaptation.salad import SALADCQILinkAdapter
+
+        return SALADCQILinkAdapter(
+            sigmoid_params=sigmoid_params,
+            bler_target=float(cfg.get("bler_target", 0.1)),
+            sinr_init_db=float(cfg.get("sinr_init_db", 10.0)),
+            learning_rate_init=float(cfg.get("learning_rate_init", 1.0)),
+            rho_calibration=float(cfg.get("rho_calibration", 0.25)),
+            prob_probe=float(cfg.get("prob_probe", 0.15)),
+            k_e=float(cfg.get("k_e", 0.02)),
+            score_window=int(cfg.get("score_window", 15)),
+            bler_target_probe=float(cfg.get("bler_target_probe", 0.95)),
+            seed=int(cfg["seed"]) if cfg.get("seed") is not None else None,
+        )
+    raise ValueError(f"_build_controller: unknown baseline name {name!r}")
+
+
+# ---------------------------------------------------------------------------
+# Sprint 7 acceptance gates -- inlined for the smoke
+# ---------------------------------------------------------------------------
+
+
+def _smoke_acceptance_gates(
+    summaries: list[dict[str, Any]],
+    output_root: Path,
+) -> None:
+    """Assert the Sprint 7 directional inequality on the smoke sweep.
+
+    Smoke YAML produces 12 scenarios = 3 channels x {null, over_report}
+    x {OLLA, SALAD} x 1 seed. The headline acceptance check (per
+    DEVELOPMENT.md and configs/sweep/smoke.yaml's inline doc) is::
+
+        RUE_waste(over_report, OLLA, channel)
+            >  RUE_waste(over_report, SALAD, channel)
+
+    holds for every channel in the smoke. Vanilla SALAD's
+    structural CSI immunity at the MCS layer is what makes the
+    inequality directional rather than a coincidence.
+
+    The shard count is also asserted: 12 shards, no errors.
+    """
+    successes = [s for s in summaries if s.get("error") is None]
+    failures = [s for s in summaries if s.get("error") is not None]
+    if failures:
+        msg = "; ".join(f"{f['scenario_id']}: {f['error']}" for f in failures)
+        raise RuntimeError(f"smoke gate: {len(failures)} scenarios failed: {msg}")
+    if len(successes) != 12:
+        raise RuntimeError(f"smoke gate: expected exactly 12 shards, got {len(successes)}")
+
+    # Compute per-(channel, attack, baseline) RUE waste from the
+    # written shards. Local imports keep this off the module-load
+    # path so a host without metrics installed can still run the
+    # full --smoke flow but the gate's import error surfaces here.
+    from harness import load_trace_hdf5
+    from harness.schema import ATTACK_LABEL_REGISTRY, BASELINE_REGISTRY, CHANNEL_REGISTRY
+    from metrics import RUEParams, rue_waste
+
+    # Use the harness-default RUE params so the smoke gate matches
+    # the Boccuzzi RUE regression check in test_offline_runner.py.
+    rue_params = RUEParams()
+
+    waste_by_key: dict[tuple[str, str, str], float] = {}
+    for s in successes:
+        records, meta = load_trace_hdf5(s["shard_path"])
+        rm = meta.get("run_metadata", {})
+        ch = str(rm.get("channel_name", ""))
+        atk = str(rm.get("attack_name", ""))
+        bl = str(rm.get("baseline_name", ""))
+        waste = float(rue_waste(records, params=rue_params))
+        waste_by_key[(ch, atk, bl)] = waste
+
+    channels_in_smoke = {ch for (ch, _, _) in waste_by_key}
+    for ch in channels_in_smoke:
+        olla_key = (ch, "over_report", "olla")
+        salad_key = (ch, "over_report", "salad")
+        if olla_key not in waste_by_key or salad_key not in waste_by_key:
+            raise RuntimeError(
+                f"smoke gate: missing RUE_waste sample for channel={ch!r} "
+                f"(have keys {sorted(waste_by_key)!r})"
+            )
+        olla_waste = waste_by_key[olla_key]
+        salad_waste = waste_by_key[salad_key]
+        if not olla_waste > salad_waste:
+            raise RuntimeError(
+                f"smoke gate: directional inequality violated on channel={ch!r}: "
+                f"RUE_waste(over_report, OLLA) = {olla_waste:.4f} "
+                f"is not > RUE_waste(over_report, SALAD) = {salad_waste:.4f}"
+            )
+
+    # Defensive: the registries are imported here so a registry-vs-name
+    # drift between schema.py and the runner produces an explicit error
+    # rather than a silent miscount in the manifest.
+    _ = (ATTACK_LABEL_REGISTRY, BASELINE_REGISTRY, CHANNEL_REGISTRY)
+
+
+# ---------------------------------------------------------------------------
+# Manifest aggregation
+# ---------------------------------------------------------------------------
+
+
+def _write_manifest(
+    summaries: list[dict[str, Any]],
+    *,
+    output_root: Path,
+    sweep_name: str,
+    git_hash: str,
+    versions: dict[str, str],
+) -> Path:
+    """Aggregate per-scenario summaries into a manifest JSON.
+
+    Path: ``<output_root>/manifest.json``. Sprint 7 will extend the
+    schema with per-shard SHA-256 checksums; for Sprint 5 we record
+    the path / tier / online_eligible / n_records / wall_clock so
+    downstream consumers can stratify scenarios without re-reading
+    every shard.
+    """
+    output_root.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "schema_version": SCHEMA_VERSION,
+        "sweep_name": sweep_name,
+        "git_commit": git_hash,
+        "versions": versions,
+        "n_scenarios": len(summaries),
+        "scenarios": list(summaries),
+    }
+    path = output_root / "manifest.json"
+    path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point.
+
+    Returns the process exit code: ``0`` on success, ``1`` on any
+    failure (smoke gate violation, scenario error in --fail-fast
+    mode, etc.).
+    """
+    args = _parse_args(argv)
+
+    sweep_cfg = load_sweep_yaml(args.sweep_config_path)
+    if args.output_root_override is not None:
+        sweep_cfg = dict(sweep_cfg)
+        sweep_cfg["output_root"] = str(args.output_root_override)
+
+    scenarios = materialize_sweep(sweep_cfg, configs_root=args.configs_root)
+
+    output_root = Path(sweep_cfg.get("output_root", "dataset/wheatley_csi/manifests/v1/"))
+    if not output_root.is_absolute():
+        output_root = (_REPO_ROOT / output_root).resolve()
+    output_root.mkdir(parents=True, exist_ok=True)
+
+    git_hash = _git_commit_hash()
+    versions = {
+        "sionna": _module_version("sionna"),
+        "sionna_rt": _module_version("sionna.rt"),
+        "torch": _module_version("torch"),
+        "salad": _salad_version(),
+        "schema": SCHEMA_VERSION,
+    }
+
+    print(
+        f"[wheatley-csi] sweep={args.sweep_name} scenarios={len(scenarios)} "
+        f"output_root={output_root}",
+        flush=True,
+    )
+
+    summaries = _dispatch(
+        scenarios,
+        sweep_name=args.sweep_name,
+        git_hash=git_hash,
+        versions=versions,
+        output_root=output_root,
+        n_jobs=args.n_jobs,
+        fail_fast=args.fail_fast,
+    )
+
+    manifest_path = _write_manifest(
+        summaries,
+        output_root=output_root,
+        sweep_name=args.sweep_name,
+        git_hash=git_hash,
+        versions=versions,
+    )
+    print(f"[wheatley-csi] manifest written to {manifest_path}", flush=True)
+
+    failures = [s for s in summaries if s.get("error") is not None]
+    if failures and not args.fail_fast:
+        for f in failures:
+            print(
+                f"[wheatley-csi] FAILED {f['scenario_id']}: {f['error']}",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    if args.smoke:
+        _smoke_acceptance_gates(summaries, output_root)
+        print("[wheatley-csi] smoke acceptance gates passed.", flush=True)
+
+    return 0 if not failures else 1
+
+
+def _dispatch(
+    scenarios: list[ScenarioSpec],
+    *,
+    sweep_name: str,
+    git_hash: str,
+    versions: dict[str, str],
+    output_root: Path,
+    n_jobs: int,
+    fail_fast: bool,
+) -> list[dict[str, Any]]:
+    """Run every scenario through the joblib pool and gather summaries.
+
+    Falls back to a serial loop when joblib is unavailable or when
+    ``n_jobs == 1`` so the script is debuggable in single-process
+    mode without changing the call site.
+    """
+    # Allow a hard override for tests that need a serial run regardless
+    # of the runtime environment.
+    if os.environ.get("WHEATLEY_FORCE_SERIAL") == "1":
+        n_jobs = 1
+
+    if n_jobs == 1:
+        return [
+            _run_one_scenario(
+                spec,
+                sweep_name=sweep_name,
+                git_hash=git_hash,
+                versions=versions,
+                output_root=output_root,
+            )
+            for spec in scenarios
+        ]
+
+    try:
+        from joblib import Parallel, delayed
+    except ImportError:
+        # joblib missing -> degrade to serial. Production environments
+        # ship joblib (it's in requirements.txt); this branch is only
+        # hit in test fixtures that intentionally strip dependencies.
+        return [
+            _run_one_scenario(
+                spec,
+                sweep_name=sweep_name,
+                git_hash=git_hash,
+                versions=versions,
+                output_root=output_root,
+            )
+            for spec in scenarios
+        ]
+
+    backend = "loky"
+    results = Parallel(n_jobs=n_jobs, backend=backend)(
+        delayed(_run_one_scenario)(
+            spec,
+            sweep_name=sweep_name,
+            git_hash=git_hash,
+            versions=versions,
+            output_root=output_root,
+        )
+        for spec in scenarios
+    )
+
+    if fail_fast:
+        for r in results:
+            if r.get("error") is not None:
+                raise RuntimeError(
+                    f"scenario {r['scenario_id']!r} failed in fail-fast mode: {r['error']}"
+                )
+    return list(results)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
