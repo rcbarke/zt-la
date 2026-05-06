@@ -61,6 +61,8 @@ __all__ = [
     "indoor_anechoic_preset",
     "rt_path_solver_call_count",
     "rt_path_solver_clear_cache",
+    "rt_path_solver_hit_count",
+    "rt_path_solver_hit_rate",
     "urban_street_canyon_preset",
 ]
 
@@ -109,6 +111,15 @@ _RT_SINR_CACHE: dict[tuple[Any, ...], np.ndarray] = {}
 _RT_SINR_CACHE_ORDER: list[tuple[Any, ...]] = []
 _RT_SINR_CACHE_MAXLEN: int = 64
 _RT_PATH_SOLVER_CALL_COUNT: int = 0
+# Phase 3 Sprint 5.5 -- hit counter, sibling to the miss counter
+# above. Tier-A wall-clock scales with cache miss-rate (each miss
+# triggers a path-solver invocation), so the hit-rate is the gating
+# signal Sprint 5.5's dry-run reads to confirm scenarios sharing a
+# (scene, mobility, seed) partition actually amortize the solver.
+# Hits are incremented on every cache return in
+# :func:`_rt_cache_get_or_build`; ``clear_cache`` resets both
+# counters so tests start from a clean slate.
+_RT_PATH_SOLVER_HIT_COUNT: int = 0
 
 
 def rt_path_solver_call_count() -> int:
@@ -123,16 +134,47 @@ def rt_path_solver_call_count() -> int:
     return int(_RT_PATH_SOLVER_CALL_COUNT)
 
 
+def rt_path_solver_hit_count() -> int:
+    """Return the number of times :func:`_rt_cache_get_or_build` has
+    served a request from the cache since the last cache clear.
+
+    Sibling of :func:`rt_path_solver_call_count` (which counts
+    misses). The ratio ``hits / (hits + misses)`` is the cache hit-
+    rate, exposed via :func:`rt_path_solver_hit_rate` and gated by
+    ``tests/integration/test_tier_a_dryrun.py`` (Sprint 5.5).
+    """
+    return int(_RT_PATH_SOLVER_HIT_COUNT)
+
+
+def rt_path_solver_hit_rate() -> float:
+    """Return the cache hit-rate ``hits / (hits + misses)``.
+
+    Returns ``float("nan")`` when the cache has not been touched
+    yet (both counters at zero) so callers can distinguish "the
+    solver was exercised and missed everything" (rate ``0.0``) from
+    "the solver was never invoked" (rate ``NaN``). The Sprint 5.5
+    Tier-A dry-run gate treats the NaN case as "RT path is not yet
+    wired in this sprint" rather than as a hit-rate violation; once
+    Sprint 6 swaps :class:`SionnaRTSinrSource` into the runner, the
+    NaN case disappears in production runs.
+    """
+    total = int(_RT_PATH_SOLVER_HIT_COUNT) + int(_RT_PATH_SOLVER_CALL_COUNT)
+    if total == 0:
+        return float("nan")
+    return float(_RT_PATH_SOLVER_HIT_COUNT) / float(total)
+
+
 def rt_path_solver_clear_cache() -> None:
     """Drop the shared SINR cache and reset the call counter.
 
     Mainly used by tests. Production runs should let the cache live
     for the full subprocess lifetime.
     """
-    global _RT_PATH_SOLVER_CALL_COUNT
+    global _RT_PATH_SOLVER_CALL_COUNT, _RT_PATH_SOLVER_HIT_COUNT
     _RT_SINR_CACHE.clear()
     _RT_SINR_CACHE_ORDER.clear()
     _RT_PATH_SOLVER_CALL_COUNT = 0
+    _RT_PATH_SOLVER_HIT_COUNT = 0
 
 
 def _rt_cache_key(
@@ -181,11 +223,12 @@ def _rt_cache_get_or_build(
     caller must not mutate it. SionnaRTSinrSource only ever reads
     via ``arr[idx, ue_id]``, so this contract is safe in practice.
     """
-    global _RT_PATH_SOLVER_CALL_COUNT
+    global _RT_PATH_SOLVER_CALL_COUNT, _RT_PATH_SOLVER_HIT_COUNT
 
     key = _rt_cache_key(scene_config, resource_grid, num_slots, seed, sinr_config, device)
     cached = _RT_SINR_CACHE.get(key)
     if cached is not None:
+        _RT_PATH_SOLVER_HIT_COUNT += 1
         return cached
 
     h_freq = generate_rt_cfr(
@@ -344,13 +387,10 @@ class RTSceneConfig:
             raise ValueError("Must have at least one UE.")
         for i, (s, e) in enumerate(zip(self.ut_pos_start, self.ut_pos_end, strict=False)):
             if len(s) != 3 or len(e) != 3:
-                raise ValueError(
-                    f"UE {i} positions must be 3D (x, y, z); got " f"start={s}, end={e}."
-                )
+                raise ValueError(f"UE {i} positions must be 3D (x, y, z); got start={s}, end={e}.")
         if not (0.0 <= self.scattering_coefficient <= 1.0):
             raise ValueError(
-                f"scattering_coefficient must be in [0, 1]; got "
-                f"{self.scattering_coefficient!r}."
+                f"scattering_coefficient must be in [0, 1]; got {self.scattering_coefficient!r}."
             )
 
 

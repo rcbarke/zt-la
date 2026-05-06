@@ -1,0 +1,145 @@
+# =============================================================================
+# Phase 3 Sprint 5.5 -- Tier-A wall-clock dry-run sweep
+# =============================================================================
+# Curated 8-scenario subset of the v1 Tier-A grid that converts the
+# ``docs/reproducing_results.md`` Sec. 3.1 9-13 h overnight projection
+# from a docstring number into an empirically measured one. The Sprint
+# 5 smoke supplied per-scenario timing for Tier-B only; Tier-A's
+# CDL-A path-solving / scene-aware overhead was unmeasured before
+# this dry-run because the smoke never touches a Tier-A scenario.
+#
+# Grid (post-DEVELOPMENT.md Sprint 5.5 spec):
+#
+#     {cdl_a, tdl_c} x {null, over_report@6dB} x {olla, salad}
+#     x urllc_low_rate_udp x stationary x seed=0
+#     = 8 scenarios
+#
+# Why these axes
+# --------------
+# * cdl_a is the headline Tier-A channel because its path-solving
+#   cost is the dominant Tier-A budget item per the original
+#   docs/reproducing_results.md projection. Pairing it with tdl_c
+#   gives a controlled SISO-vs-CDL contrast inside the same dry-run
+#   so we can attribute any wall-clock surprise to the CDL path
+#   rather than to the runner harness itself.
+#
+# * null + over_report@6dB is the same attack pair the Sprint 5 smoke
+#   uses, so the dry-run wall-clock numbers are directly comparable
+#   to the smoke's Tier-B baseline. The 6 dB strength is the v1 grid's
+#   mid-range value (configs/attacks/over_report.yaml's strength_grid
+#   is [0, 3, 6, 9, 12, 15] dB) and is the same value the post-smoke
+#   Tier-A axes were sized against.
+#
+# * olla + salad isolates the 4x OLLA-vs-SALAD per-scenario gap
+#   surfaced in the Sprint 5 smoke: the dry-run cProfile output that
+#   tests/integration/test_tier_a_dryrun.py reads is captured against
+#   olla specifically, but having salad in the same dry-run lets the
+#   extrapolation script project Tier-A wall-clock accurately rather
+#   than worst-casing every scenario at the OLLA cost.
+#
+# * urllc_low_rate_udp + stationary + seed=0 fix the remaining axes
+#   so the dry-run is *the same* comparison surface as the smoke's
+#   Tier-B partition modulo the channel and tier flags. eMBB
+#   high-rate / pedestrian_3mps / multi-seed Tier-A axes are
+#   intentionally NOT exercised here -- their cost contribution is
+#   linear in the per-scenario base cost the dry-run measures, so
+#   the extrapolation script can multiply through.
+#
+# Output and gating
+# -----------------
+# Outputs land at ``dataset/wheatley_csi/manifests/dryrun_tier_a/``
+# (a sibling of the v1 / smoke output roots, deliberately disjoint so
+# a dry-run never clobbers a real generation). The runner stamps
+# ``dryrun_wall_clock_seconds`` into each per-scenario provenance.json
+# (the ``wall_clock_seconds`` field is left at the deterministic-zero
+# sentinel so the existing bit-equality contract in
+# tests/unit/test_provenance_roundtrip.py keeps holding for v1/smoke).
+#
+# Sprint 5.5 does NOT gate the overnight commit on the dry-run wall-
+# clock; per the Sprint 5.5 spec the gate is informational, not
+# blocking ("present 13 h / 16 h elapsed signals" since the v1 budget
+# is itself a best-guess rather than a measured envelope). The signals
+# are emitted by ``scripts/infra/extrapolate_tier_a.py`` after this
+# dry-run completes; the integration test asserts only the technical
+# preconditions (schema round-trip, dry-run wall-clock recorded, OLLA
+# cProfile, RT cache hit-rate).
+#
+# References
+# ----------
+# * DEVELOPMENT.md Phase 3 Sprint 5.5 (post-smoke revision)
+# * docs/reproducing_results.md Sec. 3.1 (overnight budget envelope)
+# * configs/sweep/v1.yaml (the full Tier-A grid this is calibrating)
+# * scripts/infra/extrapolate_tier_a.py (the consumer of this output)
+# =============================================================================
+
+name: dryrun_tier_a
+description: Phase 3 Sprint 5.5 calibration -- 8 Tier-A scenarios for empirical wall-clock measurement.
+
+# Same per-scenario slot count as v1 / smoke. Sprint 5.5 spec calls
+# out n_slots=200 explicitly so the per-scenario cost is directly
+# comparable to the v1 overnight commit.
+n_slots: 200
+
+# Disjoint from v1 / smoke roots; a dry-run never clobbers a real run.
+output_root: dataset/wheatley_csi/manifests/dryrun_tier_a/
+
+# Compression on, matching v1 (gzip, ~1 MB / shard). Disk cost for
+# 8 shards is negligible; matching v1's compression flag means the
+# wall-clock numbers we extrapolate include the same compression
+# overhead the v1 overnight will pay.
+hdf5_compression: gzip
+
+# Single seed, Tier-A only. Tier-B is empty (smoke already calibrates
+# Tier-B; this dry-run is Tier-A-specific).
+seeds_tier_a: [0]
+seeds_tier_b: []
+
+# Stationary only. The Sprint 5.5 spec calls out that pedestrian /
+# eMBB axes are linear-extrapolatable from the per-scenario base
+# cost this dry-run measures; we do not need to materialize them
+# here.
+mobility_profiles:
+  - name: stationary
+    min_speed: 0.0
+    max_speed: 0.0
+
+# Tier-A grid. Note that ``tdl_c`` is normally a Tier-B channel
+# (see configs/channels/tdl_c.yaml, ``tier: B``); placing it in
+# the ``tier_a`` block here forces the materializer to stamp
+# ``tier: A`` on the resulting scenarios -- which is what we want
+# for a controlled SISO-vs-CDL contrast inside the same Tier-A
+# evaluation surface. Per ``ScenarioSpec.online_eligible`` the
+# ``tier == "A"`` flag dominates, so the resulting scenarios are
+# correctly marked ``online_eligible: false``.
+tier_a:
+  channels:
+    - cdl_a
+    - tdl_c
+  attacks:
+    # "null" is quoted (PyYAML keyword collision with Python None);
+    # see configs/sweep/v1.yaml for the rationale.
+    - name: "null"
+      strength_grid: [0.0]
+    - name: over_report
+      # Mid-range value from the configs/attacks/over_report.yaml
+      # strength_grid. Same 6 dB the v1 Tier-A axes were sized
+      # against (the post-smoke v1.yaml does not pin a specific
+      # mid value -- 6 dB is the geometric mid of the [3, 9] inner
+      # range the smoke and tests/integration/test_offline_runner.py
+      # bracket).
+      strength_grid: [6.0]
+  baselines:
+    - olla
+    - salad
+  traffic:
+    - urllc_low_rate_udp
+  mobility:
+    - stationary
+
+# Tier-B is empty for the dry-run.
+tier_b:
+  channels: []
+  attacks: []
+  baselines: []
+  traffic: []
+  mobility: []

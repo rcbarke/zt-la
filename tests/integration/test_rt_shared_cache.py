@@ -464,3 +464,151 @@ class TestRTCacheEviction:
                     ue_id=0,
                 )
             assert len(_RT_SINR_CACHE) <= _RT_SINR_CACHE_MAXLEN
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 Sprint 5.5 -- hit-rate API
+# ---------------------------------------------------------------------------
+
+
+class TestRTCacheHitRate:
+    """Tests for the Sprint 5.5 hit-counter / hit-rate API.
+
+    The Sprint 5.5 dry-run gate
+    (tests/integration/test_tier_a_dryrun.py::
+    test_rt_path_solver_cache_hit_rate) reads the hit-rate from the
+    runner's per-shard provenance. These unit tests pin the
+    underlying API's contracts so a regression in the cache
+    instrumentation surfaces here rather than at the dry-run.
+
+    Three contracts:
+
+    * Empty cache (no calls, no hits) returns NaN, not 0.0 or a
+      ZeroDivisionError. The runner encodes NaN as JSON ``null`` for
+      the not-yet-exercised state.
+    * After exactly one miss followed by N hits, the rate is
+      ``N / (N + 1)``. This is the canonical signature scenarios
+      sharing a partition key produce.
+    * ``clear_cache`` resets BOTH the miss and hit counters.
+    """
+
+    def test_hit_rate_nan_when_cache_untouched(self) -> None:
+        """Empty cache -> NaN. The dry-run integration test treats
+        NaN as "RT path not yet wired in this sprint" rather than
+        as a hit-rate violation."""
+        import math
+
+        from channel.sionna_rt_scenes import (
+            rt_path_solver_call_count,
+            rt_path_solver_hit_count,
+            rt_path_solver_hit_rate,
+        )
+
+        assert rt_path_solver_call_count() == 0
+        assert rt_path_solver_hit_count() == 0
+        assert math.isnan(rt_path_solver_hit_rate())
+
+    def test_hit_rate_one_miss_then_four_hits(
+        self,
+        scene_config: Any,
+        fake_grid: _FakeResourceGrid,
+        sinr_config: Any,
+    ) -> None:
+        """One construction miss followed by four hits on the same
+        partition key produces hit-rate 4/(4+1) = 0.8.
+
+        This is the canonical signature five scenarios sharing a
+        (scene, mobility, seed) partition produce. The Sprint 5.5
+        dry-run gate's > 0.9 threshold is met when N >= 9 hits
+        share a single miss; the 8-scenario dry-run with shared
+        partition produces 7/8 = 0.875 which is BELOW the gate, so
+        the gate's "live scene" form requires at least the v1 grid's
+        cardinality to fire non-vacuously. That is intentional
+        per the test_tier_a_dryrun.py NaN-skip branch.
+        """
+        from channel.sionna_rt_scenes import (
+            SionnaRTSinrSource,
+            rt_path_solver_call_count,
+            rt_path_solver_hit_count,
+            rt_path_solver_hit_rate,
+        )
+
+        n_slots = 50
+        n_ut = scene_config.num_ut
+
+        with (
+            patch(
+                "channel.sionna_rt_scenes.generate_rt_cfr",
+                side_effect=_make_fake_generate_rt_cfr(n_slots, n_ut),
+            ),
+            patch(
+                "channel.sionna_rt_scenes.compute_effective_sinr_per_slot",
+                side_effect=_make_fake_compute_effective_sinr(n_slots, n_ut),
+            ),
+        ):
+            for _ in range(5):
+                SionnaRTSinrSource(
+                    scene_config=scene_config,
+                    resource_grid=fake_grid,  # type: ignore[arg-type]
+                    num_slots=n_slots,
+                    seed=7,
+                    sinr_config=sinr_config,
+                    ue_id=0,
+                )
+
+        # First construction misses; subsequent four hit.
+        assert rt_path_solver_call_count() == 1
+        assert rt_path_solver_hit_count() == 4
+        # Use approximate equality for the float division.
+        assert abs(rt_path_solver_hit_rate() - 0.8) < 1e-9
+
+    def test_clear_cache_resets_hit_counter(
+        self,
+        scene_config: Any,
+        fake_grid: _FakeResourceGrid,
+        sinr_config: Any,
+    ) -> None:
+        """``rt_path_solver_clear_cache()`` must reset BOTH counters,
+        otherwise tests / production runs would carry stale hit
+        counts across cache lifetimes and the hit-rate would drift."""
+        import math
+
+        from channel.sionna_rt_scenes import (
+            SionnaRTSinrSource,
+            rt_path_solver_call_count,
+            rt_path_solver_clear_cache,
+            rt_path_solver_hit_count,
+            rt_path_solver_hit_rate,
+        )
+
+        n_slots = 50
+        n_ut = scene_config.num_ut
+
+        with (
+            patch(
+                "channel.sionna_rt_scenes.generate_rt_cfr",
+                side_effect=_make_fake_generate_rt_cfr(n_slots, n_ut),
+            ),
+            patch(
+                "channel.sionna_rt_scenes.compute_effective_sinr_per_slot",
+                side_effect=_make_fake_compute_effective_sinr(n_slots, n_ut),
+            ),
+        ):
+            for _ in range(3):
+                SionnaRTSinrSource(
+                    scene_config=scene_config,
+                    resource_grid=fake_grid,  # type: ignore[arg-type]
+                    num_slots=n_slots,
+                    seed=11,
+                    sinr_config=sinr_config,
+                    ue_id=0,
+                )
+
+        assert rt_path_solver_call_count() == 1
+        assert rt_path_solver_hit_count() == 2
+
+        rt_path_solver_clear_cache()
+        # Both counters reset; hit-rate goes back to NaN.
+        assert rt_path_solver_call_count() == 0
+        assert rt_path_solver_hit_count() == 0
+        assert math.isnan(rt_path_solver_hit_rate())

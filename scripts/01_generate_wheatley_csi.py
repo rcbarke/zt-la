@@ -48,6 +48,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -392,6 +393,52 @@ def _run_one_scenario(
     # it to a deterministic sentinel; the manifest summary captures
     # the per-scenario timing separately.
     provenance["wall_clock_seconds"] = 0.0
+    # Phase 3 Sprint 5.5 -- dry-run sweeps record the real per-scenario
+    # wall-clock in a SIBLING field that is intentionally excluded
+    # from the bit-equality contract (cf. tests/unit/
+    # test_provenance_roundtrip.py::test_two_runs_byte_equal_modulo_walltime,
+    # which compares on-disk bytes after zeroing only
+    # ``wall_clock_seconds``). v1 / smoke runs do not stamp the
+    # sibling so their provenance JSONs stay structurally unchanged
+    # and the existing roundtrip test passes without modification;
+    # only Tier-A dry-runs stamp the field, where the test in
+    # tests/integration/test_tier_a_dryrun.py asserts on it. The
+    # gate is "sweep name starts with dryrun_" so future dryrun
+    # variants (e.g. dryrun_tier_b for SRK-online calibration) ride
+    # the same code path without further changes here.
+    if str(sweep_name).startswith("dryrun_"):
+        provenance["dryrun_wall_clock_seconds"] = float(wall_clock)
+        # Stamp the per-subprocess RT cache telemetry as well so the
+        # dry-run test can read it back from any one shard's
+        # provenance without parsing a separate log. The values are
+        # process-local (joblib loky workers do not share the cache)
+        # so each shard records the *worker's* counters at the
+        # moment of write -- the test reads the manifest summary
+        # below for the cross-worker aggregate instead.
+        try:
+            from channel.sionna_rt_scenes import (
+                rt_path_solver_call_count,
+                rt_path_solver_hit_count,
+                rt_path_solver_hit_rate,
+            )
+
+            provenance["dryrun_rt_path_solver_call_count"] = int(rt_path_solver_call_count())
+            provenance["dryrun_rt_path_solver_hit_count"] = int(rt_path_solver_hit_count())
+            hit_rate = rt_path_solver_hit_rate()
+            # JSON cannot represent NaN; encode the not-yet-exercised
+            # state as None so the consumer reads
+            # ``json.load(...)["dryrun_rt_path_solver_hit_rate"]`` as
+            # Python ``None`` rather than getting a parse error.
+            provenance["dryrun_rt_path_solver_hit_rate"] = (
+                None if math.isnan(hit_rate) else float(hit_rate)
+            )
+        except ImportError:
+            # The cache module imports numpy at module load; if the
+            # worker subprocess somehow lost numpy mid-flight we
+            # still write the provenance JSON without the RT block.
+            provenance["dryrun_rt_path_solver_call_count"] = 0
+            provenance["dryrun_rt_path_solver_hit_count"] = 0
+            provenance["dryrun_rt_path_solver_hit_rate"] = None
     _write_provenance(provenance_path, provenance)
 
     return {
