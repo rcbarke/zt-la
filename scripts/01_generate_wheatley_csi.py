@@ -46,6 +46,7 @@ References
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib
 import json
 import math
@@ -318,6 +319,29 @@ def _write_provenance(path: Path, provenance: dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _sha256_of_file(path: Path, *, chunk_size: int = 1 << 20) -> str:
+    """Streaming SHA-256 of a file's bytes.
+
+    Used by the Sprint 7 manifest aggregator to bind each shard to
+    its on-disk content. The hex digest round-trips into manifest
+    gate (f) (``check_dataset.py``), which re-hashes every shard
+    and asserts equality against the recorded value.
+
+    Reads in 1 MiB chunks so it does not materialize the entire
+    shard in memory; with ``hdf5_compression: gzip`` enabled in
+    ``configs/sweep/v1.yaml`` each shard is ~1 MB and the hash
+    cost is dominated by disk I/O rather than the digest itself.
+    """
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(chunk_size)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _run_one_scenario(
     spec: ScenarioSpec,
     *,
@@ -353,7 +377,24 @@ def _run_one_scenario(
             "shard_path": None,
             "provenance_path": None,
             "n_records": 0,
+            "slot_count": int(spec.n_slots),
             "wall_clock_seconds": float(wall_clock),
+            # Phase 3 Sprint 7: error-path entries get explicit
+            # sentinels for the new manifest fields. None for the
+            # SHA-256 distinguishes "shard never written" from
+            # "shard written but unreadable" (the latter would be a
+            # gate-(f) failure with a real hex digest mismatch).
+            "shard_sha256": None,
+            "scenario_tuple": {
+                "channel": spec.channel_name,
+                "attack": spec.attack_name,
+                "strength_field": spec.strength_field,
+                "strength_value": spec.strength_value,
+                "baseline": spec.baseline_name,
+                "traffic": spec.traffic_name,
+                "mobility": spec.mobility_name,
+                "seed": int(spec.seed),
+            },
             "error": f"{type(exc).__name__}: {exc}",
         }
 
@@ -441,6 +482,34 @@ def _run_one_scenario(
             provenance["dryrun_rt_path_solver_hit_rate"] = None
     _write_provenance(provenance_path, provenance)
 
+    # Phase 3 Sprint 7: compute the shard's SHA-256 after
+    # ``save_trace_hdf5`` has flushed it to disk. The hash is the
+    # input to manifest gate (f) (``check_dataset.py``), which
+    # re-hashes every shard and asserts equality against the
+    # recorded value. Computed *after* provenance write so the
+    # provenance JSON itself is not part of the shard's content
+    # hash; the two artifacts are bound by the per-scenario
+    # filename stem rather than by hash inclusion.
+    shard_sha256 = _sha256_of_file(shard_path)
+
+    # Sprint 7 manifest extension: capture the full scenario tuple
+    # in a structured sub-dict. Downstream gates and the SRK-online
+    # replay (Phase 9) need to filter scenarios by axis without
+    # re-parsing scenario_id, which is fragile across format
+    # changes. The keys mirror the YAML axis names in
+    # configs/sweep/v1.yaml so a manifest reader can construct an
+    # exact-match query against any axis combination.
+    scenario_tuple = {
+        "channel": spec.channel_name,
+        "attack": spec.attack_name,
+        "strength_field": spec.strength_field,
+        "strength_value": spec.strength_value,
+        "baseline": spec.baseline_name,
+        "traffic": spec.traffic_name,
+        "mobility": spec.mobility_name,
+        "seed": int(spec.seed),
+    }
+
     return {
         "scenario_id": spec.scenario_id,
         "tier": spec.tier,
@@ -448,7 +517,10 @@ def _run_one_scenario(
         "shard_path": str(shard_path),
         "provenance_path": str(provenance_path),
         "n_records": len(records),
+        "slot_count": int(spec.n_slots),
         "wall_clock_seconds": float(wall_clock),
+        "shard_sha256": shard_sha256,
+        "scenario_tuple": scenario_tuple,
         "error": None,
     }
 
@@ -1103,20 +1175,31 @@ def _write_manifest(
 ) -> Path:
     """Aggregate per-scenario summaries into a manifest JSON.
 
-    Path: ``<output_root>/manifest.json``. Sprint 7 will extend the
-    schema with per-shard SHA-256 checksums; for Sprint 5 we record
-    the path / tier / online_eligible / n_records / wall_clock so
-    downstream consumers can stratify scenarios without re-reading
-    every shard.
+    Path: ``<output_root>/manifest.json``. Sprint 7 extends the
+    schema with per-shard SHA-256 checksums (``shard_sha256``),
+    structured scenario tuples (``scenario_tuple``), explicit slot
+    counts (``slot_count``), and a manifest-level format version
+    (``manifest_format_version: "v1"``) that is intentionally
+    distinct from the per-record HDF5 ``schema_version`` so the
+    two cadences can evolve independently. Downstream consumers
+    can stratify scenarios without re-reading every shard.
+
+    Scenarios are sorted by ``scenario_id`` so two consecutive
+    materializations of the same sweep yield byte-equal
+    manifests, mirroring the bit-equality contract on per-scenario
+    provenance JSONs that
+    ``tests/unit/test_provenance_roundtrip.py`` enforces.
     """
     output_root.mkdir(parents=True, exist_ok=True)
+    sorted_summaries = sorted(summaries, key=lambda s: s["scenario_id"])
     manifest = {
+        "manifest_format_version": "v1",
         "schema_version": SCHEMA_VERSION,
         "sweep_name": sweep_name,
         "git_commit": git_hash,
         "versions": versions,
-        "n_scenarios": len(summaries),
-        "scenarios": list(summaries),
+        "n_scenarios": len(sorted_summaries),
+        "scenarios": sorted_summaries,
     }
     path = output_root / "manifest.json"
     path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")

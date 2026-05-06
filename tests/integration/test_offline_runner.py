@@ -975,6 +975,191 @@ def test_directional_rue_signatures(channel_name: str, baseline_name: str) -> No
 
 
 # ---------------------------------------------------------------------------
+# (b') Sprint 7 -- paired-bootstrap CI on the directional inequality
+# ---------------------------------------------------------------------------
+
+
+#: Tier-B seed mass for the Sprint 7 paired-bootstrap CI gate.
+#: Mirrors ``configs/sweep/v1.yaml`` ``seeds_tier_b: [0, 1, 2, 3, 4]``
+#: so the CI computed here against synthetic SINR sources is the
+#: same statistical object the real Sprint 7 ``check_dataset.py``
+#: gate (b) computes against the v1 manifest's Tier-B shards. Five
+#: seeds is what makes the CI form tractable in this in-process
+#: smoke without sacrificing the inequality's resolving power on
+#: stochastic channels (the smoke's single-seed point estimate
+#: form, kept above as ``test_directional_rue_signatures``,
+#: protects the per-scenario qualitative branches that this CI
+#: gate intentionally elides).
+_SPRINT7_TIER_B_SEEDS: tuple[int, ...] = (0, 1, 2, 3, 4)
+
+#: Bootstrap parameters. Match ``scripts/infra/check_dataset.py``
+#: so the in-process gate and the manifest-level gate share a
+#: single resampling regime; if one ever drifts from the other,
+#: the regression of the matched-bootstrap behaviour is what the
+#: paired test_check_dataset.py / test_offline_runner.py pair
+#: protects.
+_SPRINT7_BOOTSTRAP_N: int = 4096
+
+
+def _bootstrap_lower_ci(
+    samples: list[float],
+    *,
+    rng_seed: int,
+    n_resamples: int = _SPRINT7_BOOTSTRAP_N,
+    ci_level: float = 0.95,
+) -> tuple[float, float, float]:
+    """Percentile bootstrap CI on the mean of ``samples``.
+
+    Returns ``(mean, lower, upper)``. Mirrors
+    ``scripts/infra/check_dataset.py::_paired_bootstrap_ci`` so a
+    failure in either gate localises to a single statistical
+    primitive rather than a behavioural divergence between two
+    nominally-equivalent CI helpers.
+    """
+    import numpy as np
+
+    arr = np.asarray(samples, dtype=np.float64)
+    if arr.size == 0:
+        return float("nan"), float("nan"), float("nan")
+    rng = np.random.default_rng(rng_seed)
+    idx = rng.integers(0, arr.size, size=(n_resamples, arr.size))
+    means = arr[idx].mean(axis=1)
+    alpha = (1.0 - ci_level) / 2.0
+    return (
+        float(arr.mean()),
+        float(np.quantile(means, alpha)),
+        float(np.quantile(means, 1.0 - alpha)),
+    )
+
+
+def _per_seed_rue_waste_over_report(
+    *, channel_name: str, baseline_name: str, seed: int, params: RUEParams
+) -> float:
+    """Run one (channel, baseline, seed) over_report paired
+    experiment and return ``rue_waste`` of the test leg.
+
+    Factored out of the parametrized test below so the bootstrap
+    test can iterate over seeds without re-deriving the kwargs
+    bookkeeping.
+    """
+    from link_adaptation.bler_curves import get_salad_sigmoid_params
+
+    sigmoid = get_salad_sigmoid_params(category="PDSCH", table_index=1, cbs=2000)
+
+    kwargs = {
+        "n_slots": N_SLOTS,
+        "sinr_source_factory": lambda: _make_sinr_source(channel_name, seed=seed),
+        "reporter_factory": lambda: HonestCSIReport(
+            HonestCSIReportConfig(sigma_meas_db=0.0, seed=seed)
+        ),
+        "controller_factory": _make_controller_factory(baseline_name, sigmoid),
+        "sigmoid_params": sigmoid,
+        "sched_cfg": _build_sched_cfg(),
+        "urllc_schedule": PeriodicUrllcSchedule(period=5),
+        "seed": seed,
+        "channel_id": _channel_id_of(channel_name),
+        "baseline_id": _baseline_id_of(baseline_name),
+        "null_attack_label_id": _attack_id_of("null"),
+        "attack_factory": _make_attack_factory("over_report"),
+        "test_attack_label_id": _attack_id_of("over_report"),
+    }
+    paired = run_paired(**kwargs)
+    return float(rue_waste(paired.test_leg.records, params))
+
+
+@pytest.mark.parametrize("channel_name", ["tdl_c", "tdl_d", "cdl_a"])
+def test_directional_rue_signatures_paired_bootstrap_ci(channel_name: str) -> None:
+    """Sprint 7 acceptance gate (b): paired-bootstrap 95% CI on
+    ``rue_waste(over_report, OLLA) - rue_waste(over_report, SALAD)``
+    is strictly positive on every Tier-B channel.
+
+    The legacy ``test_directional_rue_signatures`` test (above)
+    asserts the qualitative directional inequality at a single
+    seed. This Sprint 7 gate lifts that to the paired-bootstrap
+    CI form ``check_dataset.py`` gate (b) computes against
+    on-disk v1 shards: for each Tier-B channel and each of the
+    5 seeds in ``_SPRINT7_TIER_B_SEEDS``, we compute the
+    over_report ``rue_waste`` for OLLA, vanilla SALAD, and
+    SALAD-CQI separately. Differences are paired by seed (same
+    seed, same channel, different controller) before
+    bootstrapping, so the CI reflects controller-specific
+    variability rather than seed-driven noise.
+
+    The OLLA-vs-SALAD difference must have a strictly positive
+    95%-CI lower bound on every channel: vanilla SALAD's
+    MCS-layer CSI-immunity should suppress the over_report waste
+    signature relative to OLLA's CSI-consuming controller. The
+    SALAD-CQI-vs-SALAD difference is also reported because the
+    Sprint 2 SALAD-CQI baseline reaches the controller through a
+    ``gamma^rep`` offset and so should also waste more PRBs than
+    vanilla SALAD; that branch is treated as informational rather
+    than gated because the steady-state-vs-transient ratio at
+    200 slots can flip its sign on stochastic channels (see the
+    ``test_directional_rue_signatures`` docstring's "Phase 3
+    Sprint 2: SALAD-CQI branch" rationale).
+
+    AWGN is excluded from the parametrization because vanilla
+    SALAD's HARQ-only update on a constant-SINR channel produces
+    near-zero ``rue_waste`` variance across seeds, which makes
+    the bootstrap CI degenerate (all 4096 resamples land on the
+    same near-zero mean) and forces the gate to land on a
+    floating-point comparison rather than a statistical one. The
+    AWGN directional inequality is already covered by the
+    ``test_smoke_directional_rue_inequality`` smoke gate.
+    """
+    if not _have_module("attacks"):
+        pytest.skip("attacks module not importable; cannot run paired experiment")
+    if not _have_salad():
+        pytest.skip("salad module not importable; cannot compare against SALAD")
+
+    params = RUEParams.boccuzzi_example()
+    olla_per_seed: list[float] = []
+    salad_per_seed: list[float] = []
+    salad_cqi_per_seed: list[float] = []
+    for seed in _SPRINT7_TIER_B_SEEDS:
+        olla_per_seed.append(
+            _per_seed_rue_waste_over_report(
+                channel_name=channel_name, baseline_name="olla", seed=seed, params=params
+            )
+        )
+        salad_per_seed.append(
+            _per_seed_rue_waste_over_report(
+                channel_name=channel_name, baseline_name="salad", seed=seed, params=params
+            )
+        )
+        salad_cqi_per_seed.append(
+            _per_seed_rue_waste_over_report(
+                channel_name=channel_name, baseline_name="salad_cqi", seed=seed, params=params
+            )
+        )
+
+    olla_minus_salad = [o - s for o, s in zip(olla_per_seed, salad_per_seed, strict=True)]
+    mean_diff, lower, upper = _bootstrap_lower_ci(olla_minus_salad, rng_seed=1)
+
+    assert lower > 0.0, (
+        f"Sprint 7 gate (b) CI form failed on channel={channel_name}: "
+        f"95% paired-bootstrap CI on (OLLA - SALAD) rue_waste over_report = "
+        f"[{lower:.4f}, {upper:.4f}], mean={mean_diff:.4f}; "
+        f"per-seed OLLA={olla_per_seed}, SALAD={salad_per_seed}. "
+        f"Vanilla SALAD's MCS-layer CSI-immunity should give OLLA strictly "
+        f"more waste under over-reporting on every Tier-B channel."
+    )
+
+    # Informational: SALAD-CQI vs SALAD difference. Logged via
+    # pytest's stash so failures of the OLLA gate above carry the
+    # full diagnostic, but not asserted because the steady-state
+    # vs transient ratio at 200 slots can flip its sign on
+    # stochastic channels (see docstring).
+    cqi_minus_salad = [c - s for c, s in zip(salad_cqi_per_seed, salad_per_seed, strict=True)]
+    cqi_mean, cqi_lower, cqi_upper = _bootstrap_lower_ci(cqi_minus_salad, rng_seed=2)
+    print(
+        f"[Sprint7 b'] channel={channel_name} "
+        f"OLLA-SALAD CI=[{lower:.4f},{upper:.4f}] mean={mean_diff:.4f}; "
+        f"SALAD_CQI-SALAD CI=[{cqi_lower:.4f},{cqi_upper:.4f}] mean={cqi_mean:.4f}"
+    )
+
+
+# ---------------------------------------------------------------------------
 # (c) Paired runs differ only in attack-conditioned columns
 # ---------------------------------------------------------------------------
 

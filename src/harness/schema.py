@@ -607,7 +607,19 @@ def load_trace_hdf5(
         for name in DTYPE_MAP:
             if name not in f:
                 raise KeyError(f"load_trace_hdf5: required dataset '{name}' missing from {path}")
-            columns[name] = np.asarray(f[name][:])
+            # Phase 3 Sprint 7 housekeeping: force heap-owned
+            # arrays inside the ``with h5py.File(...)`` block so
+            # the returned columns are not lazy views into the
+            # file's memory map. ``np.asarray(dset[:])`` does not
+            # always make a copy (numpy may keep h5py's intermediate
+            # buffer); ``np.array(..., copy=True)`` always does.
+            # Without this, ``records_from_columns`` (which iterates
+            # the columns after the file handle has been released)
+            # can dereference dangling pointers when libhdf5's
+            # process-wide chunk cache reaches an inconsistent state
+            # under tight loops, producing the transient segfault
+            # surfaced by Sprint 6's tier-A dryrun retry.
+            columns[name] = np.array(f[name][:], copy=True)
 
     records = records_from_columns(columns)
     metadata = {

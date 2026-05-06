@@ -186,6 +186,107 @@ def test_smoke_manifest_lists_all_shards(smoke_run_outputs: dict[str, Any]) -> N
         assert Path(entry["shard_path"]).is_file()
 
 
+def test_smoke_manifest_v1_format_fields(smoke_run_outputs: dict[str, Any]) -> None:
+    """Sprint 7 acceptance gate (1.5): manifest carries the v1
+    format fields that ``check_dataset.py`` consumes.
+
+    Pins:
+      * top-level ``manifest_format_version == "v1"``
+      * each scenario entry has ``shard_sha256`` (64-hex-char string),
+        ``slot_count`` (int), and a ``scenario_tuple`` dict whose
+        keys exactly match the v1.yaml axes
+      * each shard's recorded SHA-256 matches the on-disk content
+        (the manifest-time hash is the input to gate (f) of
+        ``check_dataset.py``)
+    """
+    import hashlib
+    import json
+
+    if smoke_run_outputs["returncode"] != 0:
+        pytest.skip("smoke run failed; manifest not available")
+
+    out_root: Path = smoke_run_outputs["output_root"]
+    manifest_path = out_root / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+
+    assert manifest.get("manifest_format_version") == "v1", (
+        f"smoke manifest must carry manifest_format_version='v1' "
+        f"(got {manifest.get('manifest_format_version')!r})"
+    )
+
+    expected_tuple_keys = {
+        "channel",
+        "attack",
+        "strength_field",
+        "strength_value",
+        "baseline",
+        "traffic",
+        "mobility",
+        "seed",
+    }
+    for entry in manifest["scenarios"]:
+        if entry.get("error") is not None:
+            continue
+        # shard_sha256 must be a 64-char lowercase hex string.
+        sha = entry.get("shard_sha256")
+        assert (
+            isinstance(sha, str) and len(sha) == 64
+        ), f"scenario {entry['scenario_id']} has invalid shard_sha256: {sha!r}"
+        assert all(
+            c in "0123456789abcdef" for c in sha
+        ), f"scenario {entry['scenario_id']} shard_sha256 not lowercase hex: {sha!r}"
+
+        # slot_count must be a positive int matching the smoke
+        # YAML's n_slots (200 per Sprint 5; smoke and v1 share
+        # the slot count by design so the per-scenario transient
+        # regimes are identical between gates).
+        assert isinstance(entry.get("slot_count"), int)
+        assert entry["slot_count"] == 200
+
+        # scenario_tuple must be a dict with the full axis set.
+        tup = entry.get("scenario_tuple")
+        assert isinstance(tup, dict), f"scenario {entry['scenario_id']} missing scenario_tuple"
+        assert set(tup.keys()) == expected_tuple_keys, (
+            f"scenario {entry['scenario_id']} scenario_tuple has wrong axes: "
+            f"got {sorted(tup.keys())}, expected {sorted(expected_tuple_keys)}"
+        )
+
+        # Re-hash the shard and assert equality with the recorded
+        # value -- this is gate (f) of check_dataset.py, asserted
+        # in-process so a manifest/shard skew is caught at smoke
+        # time rather than only when check_dataset.py runs.
+        shard_path = Path(entry["shard_path"])
+        digest = hashlib.sha256()
+        with shard_path.open("rb") as fh:
+            while True:
+                chunk = fh.read(1 << 20)
+                if not chunk:
+                    break
+                digest.update(chunk)
+        assert digest.hexdigest() == sha, (
+            f"scenario {entry['scenario_id']} shard_sha256 stale: "
+            f"recorded={sha}, on-disk={digest.hexdigest()}"
+        )
+
+
+def test_smoke_manifest_scenarios_sorted(smoke_run_outputs: dict[str, Any]) -> None:
+    """Sprint 7: scenarios are sorted by scenario_id so two
+    consecutive smoke runs produce byte-equal manifests (matches
+    the bit-equality contract on per-scenario provenance JSONs).
+    """
+    import json
+
+    if smoke_run_outputs["returncode"] != 0:
+        pytest.skip("smoke run failed; manifest not available")
+    out_root: Path = smoke_run_outputs["output_root"]
+    manifest = json.loads((out_root / "manifest.json").read_text())
+    ids = [e["scenario_id"] for e in manifest["scenarios"]]
+    assert ids == sorted(ids), (
+        "Sprint 7 manifest scenarios must be sorted by scenario_id "
+        "to preserve manifest-level bit-equality across runs"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Acceptance gate (2) -- directional RUE inequality
 # ---------------------------------------------------------------------------

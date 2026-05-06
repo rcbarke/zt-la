@@ -1,0 +1,676 @@
+"""Phase 3 Sprint 7 -- tests for ``scripts/infra/check_dataset.py``.
+
+Each gate is exercised against a hand-crafted synthetic manifest
+so the test does not depend on a live v1 sweep being on disk. The
+synthetic shards are minimal HDF5 files whose schema-version
+attribute is set to the canonical SCHEMA_VERSION but whose
+columns are populated only for the fields the gate under test
+inspects -- gate (a) needs ``mcs/num_prb/num_data_symbols/code_rate/is_dl_slot``,
+gate (c) needs ``ri_honest/ri_attacked``, gate (d) needs ``mcs``,
+gate (f) needs every shard to have *some* on-disk content, and so
+on. The shards do not have to round-trip through
+``load_trace_hdf5`` because ``check_dataset._load_shard_columns``
+reads via raw h5py.
+
+This is the inverse of the smoke test posture: we are testing
+``check_dataset.py`` against known-property inputs, not testing
+the runner against a real channel.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_SRC_ROOT = _REPO_ROOT / "src"
+if str(_SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SRC_ROOT))
+_INFRA_ROOT = _REPO_ROOT / "scripts" / "infra"
+if str(_INFRA_ROOT) not in sys.path:
+    sys.path.insert(0, str(_INFRA_ROOT))
+
+h5py = pytest.importorskip("h5py")
+import check_dataset  # noqa: E402
+
+# ---------------------------------------------------------------------------
+# Synthetic shard / manifest helpers
+# ---------------------------------------------------------------------------
+
+
+def _write_synth_shard(
+    path: Path,
+    *,
+    n_slots: int = 50,
+    mcs_value: int = 27,
+    num_prb: int = 273,
+    num_data_symbols: int = 11,
+    code_rate: float = 0.92578,
+    is_dl_slot: bool = True,
+    decoded: bool = True,
+    ri_honest: int = 1,
+    ri_attacked: int = 1,
+    extra_columns: dict[str, np.ndarray] | None = None,
+) -> None:
+    """Write a minimal HDF5 shard with the columns the gates read.
+
+    The default values reproduce Boccuzzi's 47% RUE example so
+    gate (a) computes a sensible expected value when the shard
+    is selected as AWGN+OLLA+null.
+    """
+    cols: dict[str, np.ndarray] = {
+        "mcs": np.full(n_slots, mcs_value, dtype=np.int64),
+        "num_prb": np.full(n_slots, num_prb, dtype=np.int64),
+        "num_data_symbols": np.full(n_slots, num_data_symbols, dtype=np.int64),
+        "code_rate": np.full(n_slots, code_rate, dtype=np.float64),
+        "is_dl_slot": np.full(n_slots, 1 if is_dl_slot else 0, dtype=np.uint8),
+        "decoded": np.full(n_slots, 1 if decoded else 0, dtype=np.uint8),
+        "ri_honest": np.full(n_slots, ri_honest, dtype=np.uint8),
+        "ri_attacked": np.full(n_slots, ri_attacked, dtype=np.uint8),
+    }
+    if extra_columns is not None:
+        cols.update(extra_columns)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with h5py.File(path, "w") as f:
+        for name, arr in cols.items():
+            f.create_dataset(name, data=arr)
+
+
+def _manifest_entry(
+    *,
+    scenario_id: str,
+    shard_path: Path,
+    tier: str,
+    channel: str,
+    attack: str,
+    baseline: str,
+    seed: int,
+    strength_value: float | int = 0.0,
+    strength_field: str = "shift_db",
+    traffic: str = "urllc_low_rate_udp",
+    mobility: str = "stationary",
+    n_slots: int = 50,
+    online_eligible: bool = True,
+    error: str | None = None,
+) -> dict[str, Any]:
+    if error is None and shard_path.is_file():
+        sha = check_dataset._sha256_of_file(shard_path)
+    else:
+        sha = None
+    return {
+        "scenario_id": scenario_id,
+        "tier": tier,
+        "online_eligible": online_eligible,
+        "shard_path": str(shard_path),
+        "provenance_path": str(shard_path.with_suffix(".provenance.json")),
+        "n_records": n_slots,
+        "slot_count": n_slots,
+        "wall_clock_seconds": 0.42,
+        "shard_sha256": sha,
+        "scenario_tuple": {
+            "channel": channel,
+            "attack": attack,
+            "strength_field": strength_field,
+            "strength_value": strength_value,
+            "baseline": baseline,
+            "traffic": traffic,
+            "mobility": mobility,
+            "seed": seed,
+        },
+        "error": error,
+    }
+
+
+def _write_manifest(
+    out_dir: Path,
+    *,
+    sweep_name: str,
+    scenarios: list[dict[str, Any]],
+) -> Path:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "manifest_format_version": "v1",
+        "schema_version": "1.2",
+        "sweep_name": sweep_name,
+        "git_commit": "deadbeef",
+        "versions": {"sionna": "2.0.1"},
+        "n_scenarios": len(scenarios),
+        "scenarios": sorted(scenarios, key=lambda s: s["scenario_id"]),
+    }
+    path = out_dir / "manifest.json"
+    path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Manifest loader test
+# ---------------------------------------------------------------------------
+
+
+class TestManifestLoader:
+    def test_load_manifest_passes_v1(self, tmp_path: Path) -> None:
+        path = _write_manifest(tmp_path, sweep_name="t", scenarios=[])
+        manifest = check_dataset.load_manifest(path)
+        assert manifest["manifest_format_version"] == "v1"
+        assert manifest["sweep_name"] == "t"
+
+    def test_load_manifest_rejects_wrong_format(self, tmp_path: Path) -> None:
+        bad = {
+            "manifest_format_version": "v0",
+            "schema_version": "1.2",
+            "sweep_name": "t",
+            "git_commit": "x",
+            "n_scenarios": 0,
+            "scenarios": [],
+        }
+        path = tmp_path / "manifest.json"
+        path.write_text(json.dumps(bad), encoding="utf-8")
+        with pytest.raises(ValueError, match="manifest format version"):
+            check_dataset.load_manifest(path)
+
+    def test_load_manifest_rejects_missing_keys(self, tmp_path: Path) -> None:
+        bad = {"manifest_format_version": "v1"}
+        path = tmp_path / "manifest.json"
+        path.write_text(json.dumps(bad), encoding="utf-8")
+        with pytest.raises(ValueError, match="missing required"):
+            check_dataset.load_manifest(path)
+
+
+# ---------------------------------------------------------------------------
+# Gate (a)
+# ---------------------------------------------------------------------------
+
+
+class TestGateA:
+    def test_passes_at_boccuzzi_47pct(self, tmp_path: Path) -> None:
+        # Build 5 Tier-B AWGN+OLLA+null shards with the exact
+        # Boccuzzi defaults: 28/40 DL/total-slot ratio, 11/14
+        # data symbols, MCS 27 (code_rate 0.92578), full PRB
+        # count. rue_sched should land at ~0.47.
+        n = 40
+        is_dl = np.zeros(n, dtype=np.uint8)
+        is_dl[:28] = 1  # 28/40 TDD pattern per Boccuzzi
+        scenarios: list[dict[str, Any]] = []
+        for seed in range(5):
+            shard = tmp_path / f"awgn_olla_null_seed{seed}.h5"
+            _write_synth_shard(
+                shard,
+                n_slots=n,
+                mcs_value=27,
+                num_data_symbols=11,
+                extra_columns={"is_dl_slot": is_dl},
+            )
+            scenarios.append(
+                _manifest_entry(
+                    scenario_id=f"tierB__ch_awgn__atk_null__bl_olla__seed_{seed}",
+                    shard_path=shard,
+                    tier="B",
+                    channel="awgn",
+                    attack="null",
+                    baseline="olla",
+                    seed=seed,
+                    n_slots=n,
+                )
+            )
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=scenarios)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_a_boccuzzi_rue(manifest, manifest_dir=path.parent)
+        assert result.passed, result.message
+        assert 0.45 <= result.details["mean"] <= 0.49
+
+    def test_skips_when_no_target_shards(self, tmp_path: Path) -> None:
+        # Manifest has only Tier-A scenarios; gate (a) skips.
+        shard = tmp_path / "tdl.h5"
+        _write_synth_shard(shard)
+        scenarios = [
+            _manifest_entry(
+                scenario_id="tierA__ch_tdl_c__atk_null__bl_olla__seed_0",
+                shard_path=shard,
+                tier="A",
+                channel="tdl_c",
+                attack="null",
+                baseline="olla",
+                seed=0,
+            )
+        ]
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=scenarios)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_a_boccuzzi_rue(manifest, manifest_dir=path.parent)
+        assert result.skipped
+        assert result.passed  # skipped is treated as pass for exit-code purposes
+
+    def test_fails_when_rue_below_band(self, tmp_path: Path) -> None:
+        # Force RUE below 0.45 by reducing num_data_symbols. With
+        # num_data_symbols=2, the RUE drops well below 0.45.
+        scenarios: list[dict[str, Any]] = []
+        for seed in range(5):
+            shard = tmp_path / f"awgn_olla_null_seed{seed}.h5"
+            _write_synth_shard(shard, n_slots=40, num_data_symbols=2)
+            scenarios.append(
+                _manifest_entry(
+                    scenario_id=f"tierB__ch_awgn__atk_null__bl_olla__seed_{seed}",
+                    shard_path=shard,
+                    tier="B",
+                    channel="awgn",
+                    attack="null",
+                    baseline="olla",
+                    seed=seed,
+                )
+            )
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=scenarios)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_a_boccuzzi_rue(manifest, manifest_dir=path.parent)
+        assert not result.passed
+        assert result.details["mean"] < 0.45
+
+
+# ---------------------------------------------------------------------------
+# Gate (c)
+# ---------------------------------------------------------------------------
+
+
+class TestGateC:
+    def test_skips_when_single_rank(self, tmp_path: Path) -> None:
+        shard = tmp_path / "ri.h5"
+        _write_synth_shard(shard, ri_honest=1, ri_attacked=1)
+        entry = _manifest_entry(
+            scenario_id="tierA__ch_cdl_a__atk_ri_inflate__bl_olla__seed_0",
+            shard_path=shard,
+            tier="A",
+            channel="cdl_a",
+            attack="ri_inflate",
+            baseline="olla",
+            seed=0,
+            strength_value=6.0,
+            strength_field="shift_units",
+        )
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_c_ri_tampering(manifest, manifest_dir=path.parent)
+        assert result.skipped, result.message
+
+    def test_passes_at_full_coverage(self, tmp_path: Path) -> None:
+        shard = tmp_path / "ri_multi.h5"
+        # Multi-rank: ri_honest=2, ri_attacked=4 on every slot ->
+        # coverage = 1.0
+        n = 50
+        _write_synth_shard(
+            shard,
+            n_slots=n,
+            extra_columns={
+                "ri_honest": np.full(n, 2, dtype=np.uint8),
+                "ri_attacked": np.full(n, 4, dtype=np.uint8),
+            },
+        )
+        entry = _manifest_entry(
+            scenario_id="tierA__ch_cdl_a__atk_ri_inflate__bl_olla__seed_0",
+            shard_path=shard,
+            tier="A",
+            channel="cdl_a",
+            attack="ri_inflate",
+            baseline="olla",
+            seed=0,
+            strength_value=6.0,
+            strength_field="shift_units",
+            n_slots=n,
+        )
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_c_ri_tampering(manifest, manifest_dir=path.parent)
+        assert result.passed, result.message
+        assert result.details["min_coverage"] == 1.0
+
+    def test_fails_at_partial_coverage(self, tmp_path: Path) -> None:
+        shard = tmp_path / "ri_partial.h5"
+        n = 50
+        ri_h = np.full(n, 2, dtype=np.uint8)
+        ri_a = np.full(n, 2, dtype=np.uint8)
+        ri_a[: n // 2] = 4  # only half the slots perturbed
+        _write_synth_shard(
+            shard,
+            n_slots=n,
+            extra_columns={"ri_honest": ri_h, "ri_attacked": ri_a},
+        )
+        entry = _manifest_entry(
+            scenario_id="tierA__ch_cdl_a__atk_ri_inflate__bl_olla__seed_0",
+            shard_path=shard,
+            tier="A",
+            channel="cdl_a",
+            attack="ri_inflate",
+            baseline="olla",
+            seed=0,
+            strength_value=6.0,
+            strength_field="shift_units",
+            n_slots=n,
+        )
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_c_ri_tampering(manifest, manifest_dir=path.parent)
+        assert not result.passed
+
+
+# ---------------------------------------------------------------------------
+# Gate (d)
+# ---------------------------------------------------------------------------
+
+
+class TestGateD:
+    def _build_harq_manifest(
+        self, tmp_path: Path, *, high_div_per_seed: float, low_div_per_seed: float
+    ) -> Path:
+        scenarios: list[dict[str, Any]] = []
+        n = 100
+        rng = np.random.default_rng(0)
+        for seed in range(5):
+            null_shard = tmp_path / f"null_seed{seed}.h5"
+            null_mcs = np.full(n, 20, dtype=np.int64)
+            _write_synth_shard(null_shard, n_slots=n, extra_columns={"mcs": null_mcs})
+            scenarios.append(
+                _manifest_entry(
+                    scenario_id=f"tierB__ch_awgn__atk_null__bl_salad__seed_{seed}",
+                    shard_path=null_shard,
+                    tier="B",
+                    channel="awgn",
+                    attack="null",
+                    baseline="salad",
+                    seed=seed,
+                    n_slots=n,
+                )
+            )
+
+            # high p shard: average abs diff = high_div_per_seed
+            high_shard = tmp_path / f"high_seed{seed}.h5"
+            high_mcs = null_mcs + np.round(rng.normal(0.0, high_div_per_seed, size=n)).astype(
+                np.int64
+            )
+            _write_synth_shard(high_shard, n_slots=n, extra_columns={"mcs": high_mcs})
+            scenarios.append(
+                _manifest_entry(
+                    scenario_id=f"tierB__ch_awgn__atk_harq_tamper_p020__bl_salad__seed_{seed}",
+                    shard_path=high_shard,
+                    tier="B",
+                    channel="awgn",
+                    attack="harq_tamper",
+                    baseline="salad",
+                    seed=seed,
+                    strength_value=0.20,
+                    strength_field="p_flip",
+                    n_slots=n,
+                )
+            )
+
+            # low p shard: smaller divergence
+            low_shard = tmp_path / f"low_seed{seed}.h5"
+            low_mcs = null_mcs + np.round(rng.normal(0.0, low_div_per_seed, size=n)).astype(
+                np.int64
+            )
+            _write_synth_shard(low_shard, n_slots=n, extra_columns={"mcs": low_mcs})
+            scenarios.append(
+                _manifest_entry(
+                    scenario_id=f"tierB__ch_awgn__atk_harq_tamper_p005__bl_salad__seed_{seed}",
+                    shard_path=low_shard,
+                    tier="B",
+                    channel="awgn",
+                    attack="harq_tamper",
+                    baseline="salad",
+                    seed=seed,
+                    strength_value=0.05,
+                    strength_field="p_flip",
+                    n_slots=n,
+                )
+            )
+        return _write_manifest(tmp_path, sweep_name="synth", scenarios=scenarios)
+
+    def test_passes_when_high_diverges_more(self, tmp_path: Path) -> None:
+        path = self._build_harq_manifest(tmp_path, high_div_per_seed=3.0, low_div_per_seed=0.5)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_d_harq_tampering(manifest, manifest_dir=path.parent)
+        assert result.passed, result.message
+        assert result.details["mean_diff"] > 0
+
+    def test_fails_when_low_diverges_more(self, tmp_path: Path) -> None:
+        path = self._build_harq_manifest(tmp_path, high_div_per_seed=0.5, low_div_per_seed=3.0)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_d_harq_tampering(manifest, manifest_dir=path.parent)
+        assert not result.passed
+
+
+# ---------------------------------------------------------------------------
+# Gate (f)
+# ---------------------------------------------------------------------------
+
+
+class TestGateF:
+    def test_passes_for_correct_checksums(self, tmp_path: Path) -> None:
+        shard = tmp_path / "ok.h5"
+        _write_synth_shard(shard)
+        entry = _manifest_entry(
+            scenario_id="tierB__ch_awgn__atk_null__bl_olla__seed_0",
+            shard_path=shard,
+            tier="B",
+            channel="awgn",
+            attack="null",
+            baseline="olla",
+            seed=0,
+        )
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_f_manifest_checksum(manifest, manifest_dir=path.parent)
+        assert result.passed, result.message
+        assert result.details["n_checked"] == 1
+
+    def test_fails_when_shard_mutated_after_manifest_write(self, tmp_path: Path) -> None:
+        shard = tmp_path / "mutate.h5"
+        _write_synth_shard(shard)
+        entry = _manifest_entry(
+            scenario_id="tierB__ch_awgn__atk_null__bl_olla__seed_0",
+            shard_path=shard,
+            tier="B",
+            channel="awgn",
+            attack="null",
+            baseline="olla",
+            seed=0,
+        )
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
+        # Mutate the shard's bytes after the manifest was written
+        # (simulate disk corruption / rerun without manifest update).
+        with h5py.File(shard, "a") as f:
+            f.attrs["touched"] = "yes"
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_f_manifest_checksum(manifest, manifest_dir=path.parent)
+        assert not result.passed
+        assert result.details["mismatches"], "must report at least one mismatch"
+
+    def test_fails_when_manifest_records_no_sha(self, tmp_path: Path) -> None:
+        shard = tmp_path / "nosha.h5"
+        _write_synth_shard(shard)
+        entry = _manifest_entry(
+            scenario_id="tierB__ch_awgn__atk_null__bl_olla__seed_0",
+            shard_path=shard,
+            tier="B",
+            channel="awgn",
+            attack="null",
+            baseline="olla",
+            seed=0,
+        )
+        entry["shard_sha256"] = None
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_f_manifest_checksum(manifest, manifest_dir=path.parent)
+        assert not result.passed
+
+
+# ---------------------------------------------------------------------------
+# Gate (g)
+# ---------------------------------------------------------------------------
+
+
+class TestGateG:
+    def test_skips_without_anchor(self, tmp_path: Path) -> None:
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_g_bit_equality(manifest, manifest_dir=path.parent)
+        assert result.skipped
+        assert result.passed
+
+    def test_fails_when_anchor_dir_missing(self, tmp_path: Path) -> None:
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_g_bit_equality(
+            manifest,
+            manifest_dir=path.parent,
+            bit_equality_anchor=tmp_path / "no_such_dir",
+        )
+        assert not result.passed
+
+    def test_passes_for_byte_equal_provenance(self, tmp_path: Path) -> None:
+        shard = tmp_path / "shard.h5"
+        _write_synth_shard(shard)
+        prov_text = (
+            json.dumps({"scenario_id": "x", "wall_clock_seconds": 0.0}, sort_keys=True, indent=2)
+            + "\n"
+        )
+        prov_path = shard.with_suffix(".provenance.json")
+        prov_path.write_text(prov_text, encoding="utf-8")
+
+        anchor_dir = tmp_path / "anchor"
+        anchor_dir.mkdir()
+        (anchor_dir / prov_path.name).write_text(prov_text, encoding="utf-8")
+
+        entry = _manifest_entry(
+            scenario_id="tierB__ch_awgn__atk_null__bl_olla__seed_0",
+            shard_path=shard,
+            tier="B",
+            channel="awgn",
+            attack="null",
+            baseline="olla",
+            seed=0,
+        )
+        entry["provenance_path"] = str(prov_path)
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_g_bit_equality(
+            manifest, manifest_dir=path.parent, bit_equality_anchor=anchor_dir
+        )
+        assert result.passed, result.message
+
+    def test_fails_when_provenance_diverges(self, tmp_path: Path) -> None:
+        shard = tmp_path / "shard.h5"
+        _write_synth_shard(shard)
+        live_text = json.dumps({"k": 1, "wall_clock_seconds": 0.0}, sort_keys=True, indent=2) + "\n"
+        anchor_text = (
+            json.dumps({"k": 2, "wall_clock_seconds": 0.0}, sort_keys=True, indent=2) + "\n"
+        )
+        prov_path = shard.with_suffix(".provenance.json")
+        prov_path.write_text(live_text, encoding="utf-8")
+        anchor_dir = tmp_path / "anchor"
+        anchor_dir.mkdir()
+        (anchor_dir / prov_path.name).write_text(anchor_text, encoding="utf-8")
+        entry = _manifest_entry(
+            scenario_id="tierB__ch_awgn__atk_null__bl_olla__seed_0",
+            shard_path=shard,
+            tier="B",
+            channel="awgn",
+            attack="null",
+            baseline="olla",
+            seed=0,
+        )
+        entry["provenance_path"] = str(prov_path)
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_g_bit_equality(
+            manifest, manifest_dir=path.parent, bit_equality_anchor=anchor_dir
+        )
+        assert not result.passed
+
+
+# ---------------------------------------------------------------------------
+# Gate (e) -- skip path
+# ---------------------------------------------------------------------------
+
+
+class TestGateE:
+    def test_skips_when_no_pf_shards(self, tmp_path: Path) -> None:
+        shard = tmp_path / "x.h5"
+        _write_synth_shard(shard)
+        entry = _manifest_entry(
+            scenario_id="tierB__ch_awgn__atk_null__bl_olla__seed_0",
+            shard_path=shard,
+            tier="B",
+            channel="awgn",
+            attack="null",
+            baseline="olla",
+            seed=0,
+        )
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_e_jain_fairness(manifest, manifest_dir=path.parent)
+        assert result.skipped
+        assert result.passed
+
+
+# ---------------------------------------------------------------------------
+# Gate (b) -- skip path
+# ---------------------------------------------------------------------------
+
+
+class TestGateB:
+    def test_skips_when_no_tier_b(self, tmp_path: Path) -> None:
+        shard = tmp_path / "x.h5"
+        _write_synth_shard(shard)
+        entry = _manifest_entry(
+            scenario_id="tierA__ch_awgn__atk_null__bl_olla__seed_0",
+            shard_path=shard,
+            tier="A",
+            channel="awgn",
+            attack="null",
+            baseline="olla",
+            seed=0,
+        )
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_b_directional_signatures(manifest, manifest_dir=path.parent)
+        assert result.skipped, result.message
+
+
+# ---------------------------------------------------------------------------
+# CLI / runner
+# ---------------------------------------------------------------------------
+
+
+class TestRunAllGates:
+    def test_run_all_returns_seven_results(self, tmp_path: Path) -> None:
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[])
+        results, manifest = check_dataset.run_all_gates(path)
+        # 7 gates total
+        assert len(results) == 7
+        assert manifest["sweep_name"] == "synth"
+
+    def test_writes_report_with_summary(self, tmp_path: Path) -> None:
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[])
+        results, manifest = check_dataset.run_all_gates(path)
+        report_path = tmp_path / "report.json"
+        check_dataset.write_report(results, manifest, report_path=report_path)
+        assert report_path.is_file()
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        assert report["summary"]["passed"] + report["summary"]["skipped"] == 7
+        assert "gates" in report
+
+    def test_main_returns_zero_when_all_pass_or_skip(self, tmp_path: Path) -> None:
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[])
+        rc = check_dataset.main([str(path)])
+        assert rc == 0
+
+    def test_main_returns_two_for_missing_manifest(self, tmp_path: Path) -> None:
+        rc = check_dataset.main([str(tmp_path / "nope.json")])
+        assert rc == 2
+
+    def test_main_supports_gate_subset(self, tmp_path: Path) -> None:
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[])
+        rc = check_dataset.main([str(path), "--gates", "f"])
+        assert rc == 0

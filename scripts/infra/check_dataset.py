@@ -1,0 +1,1111 @@
+"""Phase 3 Sprint 7 -- dataset acceptance gates.
+
+Runs the seven gates documented in ``DEVELOPMENT.md`` Sprint 7
+against a Wheatley-CSI manifest. The gates are independent: each
+returns a :class:`GateResult` so the report can show partial
+pass/fail rather than short-circuiting on the first failure. The
+process exit code is ``0`` iff every non-skipped gate passes.
+
+Gate registry
+-------------
+* ``(a)`` Boccuzzi RUE regression -- 95% paired-bootstrap CI on
+  ``rue_sched`` over Tier-B AWGN+OLLA+null shards must lie inside
+  ``[0.45, 0.49]`` (Boccuzzi's documented 0.47 +/- 0.02 anchor).
+* ``(b)`` Directional-signature gates -- the OLLA-vs-SALAD
+  inequality on ``rue_waste(over_report)`` and the SALAD-CQI
+  vs vanilla SALAD inequality must hold with a strictly positive
+  lower bound on the 95% paired-CI of the difference, on every
+  Tier-B channel.
+* ``(c)`` RI-tampering signature -- ``ri_inflate.6dB`` on a
+  multi-rank Tier-A scenario must show >= 90% perturbation
+  coverage on the rank column. Skipped if no multi-rank
+  scenarios are present in the manifest.
+* ``(d)`` HARQ-tampering signature -- ``harq_tamper.p=0.20`` on
+  vanilla SALAD must produce a paired-leg MCS divergence whose
+  95%-CI lower bound is strictly greater than the corresponding
+  ``p=0.05`` divergence's upper bound.
+* ``(e)`` Multi-UE Jain-fairness sanity -- PF allocator on a
+  4-UE Sionna RT urban-canyon Tier-A scene must produce a Jain
+  index in ``[0.85, 1.0]`` (matched-channel baseline against
+  Globecom MARL paper Table I, PF row, J-bar_50 = 0.9337).
+  Skipped if no such scenarios are present in the manifest.
+* ``(f)`` Manifest-checksum integrity -- every shard's recorded
+  ``shard_sha256`` must match its on-disk content.
+* ``(g)`` Bit-equality regression gate -- against the Sprint-5
+  tagged commit ``c8970bf5...``, re-running
+  ``scripts/01_generate_wheatley_csi.py --smoke`` must yield 12
+  byte-equal provenance.json files. Skipped if the tagged
+  commit is not currently checked out (i.e. when the
+  preflight workflow has not yet repinned HEAD); this is the
+  expected mode in CI before freeze.
+
+Exit codes
+----------
+* ``0`` -- every non-skipped gate passed
+* ``1`` -- at least one gate failed
+* ``2`` -- the manifest could not be loaded
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import sys
+from collections import defaultdict
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+# -- src/ on path so the script runs without ``pip install -e .`` -----------
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+_SRC_ROOT = _REPO_ROOT / "src"
+if str(_SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SRC_ROOT))
+
+
+# Manifest format string we expect. Bumping this requires a
+# matching bump in ``scripts/01_generate_wheatley_csi.py``'s
+# ``_write_manifest``. Versioned independently of HDF5
+# ``schema_version`` so the two cadences can evolve in isolation.
+_EXPECTED_MANIFEST_FORMAT_VERSION: str = "v1"
+
+# Sprint-5 bit-equality anchor. The full SHA is 40 hex chars;
+# the short form below is what shows up in DEVELOPMENT.md's
+# Sprint 5 retro and Sprint 7 gate (g) acceptance text. Used
+# as the comparison anchor when ``--check-bit-equality`` is
+# requested via the preflight workflow; not used otherwise.
+_SPRINT5_GIT_SHA: str = "c8970bf5abd24276f405f07dd7f2188f4624f58c"
+
+# Bootstrap parameters.
+_BOOTSTRAP_N: int = 4096
+_CI_LEVEL: float = 0.95
+
+
+@dataclass(frozen=True)
+class GateResult:
+    """Outcome of one acceptance gate.
+
+    Attributes
+    ----------
+    name
+        Gate identifier (``"a_boccuzzi_rue"`` etc.). Stable
+        across releases so CI dashboards can pin per-gate
+        diagnostics.
+    passed
+        ``True`` iff the gate passed. ``False`` for fail or
+        skip; the ``skipped`` flag distinguishes the two.
+    skipped
+        ``True`` iff the gate could not run because its
+        prerequisite shards were absent from the manifest.
+        Skipped gates do not contribute to the exit code.
+    message
+        Human-readable summary, one line. Always populated.
+    details
+        Free-form JSON-serializable diagnostics. Empty by
+        default; populated when the gate has bootstrap CIs,
+        per-shard metrics, or other structured output the
+        report should preserve.
+    """
+
+    name: str
+    passed: bool
+    skipped: bool = False
+    message: str = ""
+    details: dict[str, Any] = field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# Manifest loading
+# ---------------------------------------------------------------------------
+
+
+def load_manifest(manifest_path: Path) -> dict[str, Any]:
+    """Load and validate a Wheatley-CSI manifest.
+
+    Raises
+    ------
+    ValueError
+        If the manifest's format version differs from the
+        expected ``v1`` or the top-level required keys are
+        missing.
+    """
+    text = manifest_path.read_text(encoding="utf-8")
+    manifest = json.loads(text)
+    fmt = manifest.get("manifest_format_version")
+    if fmt != _EXPECTED_MANIFEST_FORMAT_VERSION:
+        raise ValueError(
+            f"manifest format version mismatch: expected "
+            f"{_EXPECTED_MANIFEST_FORMAT_VERSION!r}, got {fmt!r}"
+        )
+    for key in ("schema_version", "sweep_name", "git_commit", "n_scenarios", "scenarios"):
+        if key not in manifest:
+            raise ValueError(f"manifest missing required top-level key: {key!r}")
+    return manifest
+
+
+def _select_shards(
+    manifest: dict[str, Any],
+    *,
+    tier: str | None = None,
+    channel: str | None = None,
+    attack: str | None = None,
+    baseline: str | None = None,
+    strength_value: float | int | None = None,
+) -> list[dict[str, Any]]:
+    """Return manifest entries whose scenario_tuple matches every
+    non-None filter. Errored shards (``error != None``) are excluded.
+    """
+    out: list[dict[str, Any]] = []
+    for entry in manifest["scenarios"]:
+        if entry.get("error") is not None:
+            continue
+        tup = entry.get("scenario_tuple", {})
+        if tier is not None and entry.get("tier") != tier:
+            continue
+        if channel is not None and tup.get("channel") != channel:
+            continue
+        if attack is not None and tup.get("attack") != attack:
+            continue
+        if baseline is not None and tup.get("baseline") != baseline:
+            continue
+        if strength_value is not None:
+            try:
+                if float(tup.get("strength_value")) != float(strength_value):
+                    continue
+            except (TypeError, ValueError):
+                continue
+        out.append(entry)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Bootstrap helpers
+# ---------------------------------------------------------------------------
+
+
+def _paired_bootstrap_ci(
+    samples: Iterable[float],
+    *,
+    n_resamples: int = _BOOTSTRAP_N,
+    ci_level: float = _CI_LEVEL,
+    rng_seed: int = 0,
+) -> tuple[float, float, float]:
+    """Percentile bootstrap CI on the mean of ``samples``.
+
+    Returns ``(mean, lower, upper)``. Used for both the
+    one-sample form (gate a) and the paired-difference form
+    (gates b, d): the caller pre-computes per-seed differences
+    and feeds them in as ``samples``.
+
+    Imports numpy lazily so this script's ``--help`` works
+    without numpy installed.
+    """
+    import numpy as np
+
+    arr = np.asarray(list(samples), dtype=np.float64)
+    if arr.size == 0:
+        return float("nan"), float("nan"), float("nan")
+    rng = np.random.default_rng(rng_seed)
+    idx = rng.integers(0, arr.size, size=(n_resamples, arr.size))
+    means = arr[idx].mean(axis=1)
+    alpha = (1.0 - ci_level) / 2.0
+    lower = float(np.quantile(means, alpha))
+    upper = float(np.quantile(means, 1.0 - alpha))
+    return float(arr.mean()), lower, upper
+
+
+# ---------------------------------------------------------------------------
+# Shard reading helper
+# ---------------------------------------------------------------------------
+
+
+def _load_shard_columns(shard_path: Path) -> dict[str, Any]:
+    """Read an HDF5 shard into a dict-of-columns representation.
+
+    The dict-of-columns form is the zero-copy fast path the RUE
+    helpers in :mod:`metrics.rue` accept, so we avoid materializing
+    ``WheatleyCSIRecord`` objects when we only need a few columns.
+    Imports are local so the gate's argparse skeleton works on
+    hosts without h5py / numpy installed.
+    """
+    import h5py
+    import numpy as np
+
+    columns: dict[str, np.ndarray] = {}
+    with h5py.File(shard_path, "r") as f:
+        for name in f:
+            dset = f[name]
+            if hasattr(dset, "shape"):
+                columns[name] = np.array(dset[:], copy=True)
+    return columns
+
+
+# ---------------------------------------------------------------------------
+# Gate (a): Boccuzzi RUE regression
+# ---------------------------------------------------------------------------
+
+
+def gate_a_boccuzzi_rue(
+    manifest: dict[str, Any],
+    *,
+    manifest_dir: Path,
+) -> GateResult:
+    """95% bootstrap CI on rue_sched over Tier-B AWGN+OLLA+null shards.
+
+    The CI is computed from one mean per seed (one ``rue_sched``
+    value per shard, treated as a sample); the manifest's 5-seed
+    Tier-B mass on AWGN+OLLA+null gives 5 samples. Bootstrap is
+    over the seeds, not the slots, so the CI reflects sampling
+    variability across realizations rather than within-realization
+    autocorrelation.
+    """
+    from metrics.rue import RUEParams, rue_sched
+
+    shards = _select_shards(
+        manifest,
+        tier="B",
+        channel="awgn",
+        attack="null",
+        baseline="olla",
+    )
+    if not shards:
+        return GateResult(
+            name="a_boccuzzi_rue",
+            passed=True,
+            skipped=True,
+            message=(
+                "no Tier-B AWGN+OLLA+null shards in manifest; "
+                "gate (a) is vacuous (smoke or partial sweep)"
+            ),
+        )
+
+    params = RUEParams.boccuzzi_example()
+    per_seed_rue: list[float] = []
+    seeds_seen: list[int] = []
+    for entry in shards:
+        shard_path = Path(entry["shard_path"])
+        if not shard_path.is_absolute():
+            shard_path = manifest_dir / shard_path.name
+        if not shard_path.is_file():
+            return GateResult(
+                name="a_boccuzzi_rue",
+                passed=False,
+                message=f"shard missing on disk: {shard_path}",
+            )
+        columns = _load_shard_columns(shard_path)
+        per_seed_rue.append(float(rue_sched(columns, params)))
+        seeds_seen.append(int(entry.get("scenario_tuple", {}).get("seed", -1)))
+
+    mean, lower, upper = _paired_bootstrap_ci(per_seed_rue)
+    lower_ok = lower >= 0.45
+    upper_ok = upper <= 0.49
+    passed = lower_ok and upper_ok
+    return GateResult(
+        name="a_boccuzzi_rue",
+        passed=passed,
+        message=(
+            f"rue_sched mean={mean:.4f} CI95=[{lower:.4f},{upper:.4f}] "
+            f"over {len(per_seed_rue)} Tier-B AWGN+OLLA+null shards "
+            f"(target [0.45,0.49])"
+        ),
+        details={
+            "per_seed_rue_sched": per_seed_rue,
+            "seeds": seeds_seen,
+            "mean": mean,
+            "ci_lower": lower,
+            "ci_upper": upper,
+            "ci_target_lower": 0.45,
+            "ci_target_upper": 0.49,
+            "lower_bound_passed": lower_ok,
+            "upper_bound_passed": upper_ok,
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Gate (b): directional-signature gates with paired-bootstrap CI
+# ---------------------------------------------------------------------------
+
+
+def _per_seed_rue_waste(
+    shards: list[dict[str, Any]],
+    *,
+    manifest_dir: Path,
+) -> dict[int, float]:
+    """Return ``{seed: rue_waste}`` over the supplied shards.
+
+    Uses :class:`RUEParams.boccuzzi_example` for parity with the
+    Sprint 5 directional check in ``test_offline_runner.py``.
+    """
+    from metrics.rue import RUEParams, rue_waste
+
+    params = RUEParams.boccuzzi_example()
+    out: dict[int, float] = {}
+    for entry in shards:
+        shard_path = Path(entry["shard_path"])
+        if not shard_path.is_absolute():
+            shard_path = manifest_dir / shard_path.name
+        if not shard_path.is_file():
+            continue
+        columns = _load_shard_columns(shard_path)
+        seed = int(entry.get("scenario_tuple", {}).get("seed", -1))
+        out[seed] = float(rue_waste(columns, params))
+    return out
+
+
+def gate_b_directional_signatures(
+    manifest: dict[str, Any],
+    *,
+    manifest_dir: Path,
+) -> GateResult:
+    """Paired-bootstrap CI on (OLLA - SALAD) and (SALAD-CQI - SALAD) on every Tier-B channel.
+
+    Pairs are seed-matched: for each Tier-B channel and each seed,
+    we compute ``rue_waste(over_report, baseline)`` for OLLA, SALAD,
+    and SALAD-CQI separately. Differences are paired by seed
+    before bootstrapping. The 95% CI on the mean difference must
+    have a strictly positive lower bound on every channel.
+    """
+    channels: set[str] = set()
+    for entry in manifest["scenarios"]:
+        if entry.get("error") is not None:
+            continue
+        if entry.get("tier") == "B":
+            channels.add(str(entry.get("scenario_tuple", {}).get("channel", "")))
+    channels.discard("")
+
+    if not channels:
+        return GateResult(
+            name="b_directional_signatures",
+            passed=True,
+            skipped=True,
+            message="no Tier-B shards in manifest; gate (b) is vacuous",
+        )
+
+    per_channel: dict[str, dict[str, Any]] = {}
+    overall_pass = True
+    fail_messages: list[str] = []
+
+    for channel in sorted(channels):
+        olla_shards = _select_shards(
+            manifest, tier="B", channel=channel, attack="over_report", baseline="olla"
+        )
+        salad_shards = _select_shards(
+            manifest, tier="B", channel=channel, attack="over_report", baseline="salad"
+        )
+        salad_cqi_shards = _select_shards(
+            manifest, tier="B", channel=channel, attack="over_report", baseline="salad_cqi"
+        )
+        if not (olla_shards and salad_shards):
+            per_channel[channel] = {
+                "skipped": True,
+                "reason": "missing OLLA or SALAD over_report shards",
+            }
+            continue
+        olla_by_seed = _per_seed_rue_waste(olla_shards, manifest_dir=manifest_dir)
+        salad_by_seed = _per_seed_rue_waste(salad_shards, manifest_dir=manifest_dir)
+        salad_cqi_by_seed = _per_seed_rue_waste(salad_cqi_shards, manifest_dir=manifest_dir)
+
+        common_seeds = sorted(set(olla_by_seed) & set(salad_by_seed))
+        if not common_seeds:
+            per_channel[channel] = {
+                "skipped": True,
+                "reason": "no common seeds between OLLA and SALAD shards",
+            }
+            continue
+
+        olla_minus_salad = [olla_by_seed[s] - salad_by_seed[s] for s in common_seeds]
+        mean_os, lower_os, upper_os = _paired_bootstrap_ci(olla_minus_salad, rng_seed=1)
+        olla_vs_salad_pass = lower_os > 0.0
+
+        salad_cqi_check: dict[str, Any]
+        cqi_seeds = sorted(set(salad_cqi_by_seed) & set(salad_by_seed))
+        if cqi_seeds:
+            cqi_minus_salad = [salad_cqi_by_seed[s] - salad_by_seed[s] for s in cqi_seeds]
+            mean_cs, lower_cs, upper_cs = _paired_bootstrap_ci(cqi_minus_salad, rng_seed=2)
+            salad_cqi_vs_salad_pass = lower_cs > 0.0
+            salad_cqi_check = {
+                "n_seeds": len(cqi_seeds),
+                "mean_diff": mean_cs,
+                "ci_lower": lower_cs,
+                "ci_upper": upper_cs,
+                "passed": salad_cqi_vs_salad_pass,
+            }
+        else:
+            salad_cqi_check = {"skipped": True, "reason": "no common seeds"}
+            salad_cqi_vs_salad_pass = True
+
+        channel_pass = olla_vs_salad_pass and salad_cqi_vs_salad_pass
+        per_channel[channel] = {
+            "n_seeds": len(common_seeds),
+            "olla_vs_salad": {
+                "mean_diff": mean_os,
+                "ci_lower": lower_os,
+                "ci_upper": upper_os,
+                "passed": olla_vs_salad_pass,
+            },
+            "salad_cqi_vs_salad": salad_cqi_check,
+            "passed": channel_pass,
+        }
+        if not channel_pass:
+            overall_pass = False
+            fail_messages.append(
+                f"channel={channel}: OLLA-SALAD CI lower={lower_os:.4f} (must be > 0)"
+            )
+
+    return GateResult(
+        name="b_directional_signatures",
+        passed=overall_pass,
+        message=(
+            f"paired-bootstrap directional gates over {len(per_channel)} Tier-B channels: "
+            + ("all passed" if overall_pass else "; ".join(fail_messages))
+        ),
+        details={"per_channel": per_channel},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Gate (c): RI-tampering signature
+# ---------------------------------------------------------------------------
+
+
+def gate_c_ri_tampering(
+    manifest: dict[str, Any],
+    *,
+    manifest_dir: Path,
+) -> GateResult:
+    """ri_inflate.6dB on multi-rank Tier-A: rank perturbation coverage >= 90%."""
+    import numpy as np
+
+    shards = _select_shards(
+        manifest,
+        tier="A",
+        attack="ri_inflate",
+        strength_value=6.0,
+    )
+    if not shards:
+        return GateResult(
+            name="c_ri_tampering",
+            passed=True,
+            skipped=True,
+            message=(
+                "no Tier-A ri_inflate.6dB shards in manifest; "
+                "gate (c) is vacuous (Sprint 1 single-rank harness)"
+            ),
+        )
+
+    coverages: list[float] = []
+    multi_rank_shards: list[str] = []
+    for entry in shards:
+        shard_path = Path(entry["shard_path"])
+        if not shard_path.is_absolute():
+            shard_path = manifest_dir / shard_path.name
+        if not shard_path.is_file():
+            continue
+        columns = _load_shard_columns(shard_path)
+        if "ri_honest" not in columns or "ri_attacked" not in columns:
+            continue
+        ri_h = columns["ri_honest"]
+        ri_a = columns["ri_attacked"]
+        if int(np.max(ri_h)) <= 1:
+            continue
+        multi_rank_shards.append(entry["scenario_id"])
+        coverage = float(np.mean(ri_h != ri_a))
+        coverages.append(coverage)
+
+    if not coverages:
+        return GateResult(
+            name="c_ri_tampering",
+            passed=True,
+            skipped=True,
+            message=(
+                "ri_inflate.6dB shards present but none are multi-rank; "
+                "gate (c) requires Sprint 3+ multi-rank Tier-A scenes"
+            ),
+        )
+
+    min_coverage = float(min(coverages))
+    passed = min_coverage >= 0.90
+    return GateResult(
+        name="c_ri_tampering",
+        passed=passed,
+        message=(
+            f"min rank-perturbation coverage {min_coverage:.3f} "
+            f"over {len(coverages)} multi-rank ri_inflate.6dB shards "
+            f"(target >= 0.90)"
+        ),
+        details={
+            "per_shard_coverage": coverages,
+            "multi_rank_shard_ids": multi_rank_shards,
+            "min_coverage": min_coverage,
+            "target": 0.90,
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Gate (d): HARQ-tampering signature
+# ---------------------------------------------------------------------------
+
+
+def _mcs_divergence_per_seed(
+    shards: list[dict[str, Any]],
+    null_shards: list[dict[str, Any]],
+    *,
+    manifest_dir: Path,
+) -> dict[int, float]:
+    """Mean absolute MCS distance from each test shard to its
+    seed-paired null shard. Returns ``{seed: mean_abs_dist}``.
+    """
+    import numpy as np
+
+    null_by_seed: dict[int, Path] = {}
+    for entry in null_shards:
+        seed = int(entry.get("scenario_tuple", {}).get("seed", -1))
+        path = Path(entry["shard_path"])
+        if not path.is_absolute():
+            path = manifest_dir / path.name
+        null_by_seed[seed] = path
+
+    out: dict[int, float] = {}
+    for entry in shards:
+        seed = int(entry.get("scenario_tuple", {}).get("seed", -1))
+        if seed not in null_by_seed:
+            continue
+        test_path = Path(entry["shard_path"])
+        if not test_path.is_absolute():
+            test_path = manifest_dir / test_path.name
+        if not (test_path.is_file() and null_by_seed[seed].is_file()):
+            continue
+        test_cols = _load_shard_columns(test_path)
+        null_cols = _load_shard_columns(null_by_seed[seed])
+        if "mcs" not in test_cols or "mcs" not in null_cols:
+            continue
+        mcs_t = test_cols["mcs"].astype(np.int64)
+        mcs_n = null_cols["mcs"].astype(np.int64)
+        n = min(mcs_t.shape[0], mcs_n.shape[0])
+        out[seed] = float(np.mean(np.abs(mcs_t[:n] - mcs_n[:n])))
+    return out
+
+
+def gate_d_harq_tampering(
+    manifest: dict[str, Any],
+    *,
+    manifest_dir: Path,
+) -> GateResult:
+    """harq_tamper.p=0.20 vs p=0.05 MCS divergence on vanilla SALAD."""
+    p_high_shards = _select_shards(
+        manifest, attack="harq_tamper", baseline="salad", strength_value=0.20
+    )
+    p_low_shards = _select_shards(
+        manifest, attack="harq_tamper", baseline="salad", strength_value=0.05
+    )
+    null_shards = _select_shards(manifest, attack="null", baseline="salad")
+
+    if not (p_high_shards and p_low_shards and null_shards):
+        return GateResult(
+            name="d_harq_tampering",
+            passed=True,
+            skipped=True,
+            message=(
+                "missing harq_tamper p=0.20 or p=0.05 or null shards for SALAD; gate (d) is vacuous"
+            ),
+        )
+
+    high_div = _mcs_divergence_per_seed(p_high_shards, null_shards, manifest_dir=manifest_dir)
+    low_div = _mcs_divergence_per_seed(p_low_shards, null_shards, manifest_dir=manifest_dir)
+    common_seeds = sorted(set(high_div) & set(low_div))
+    if not common_seeds:
+        return GateResult(
+            name="d_harq_tampering",
+            passed=False,
+            message="no common seeds between p=0.20 and p=0.05 SALAD harq_tamper shards",
+        )
+
+    diffs = [high_div[s] - low_div[s] for s in common_seeds]
+    mean, lower, upper = _paired_bootstrap_ci(diffs, rng_seed=3)
+    passed = lower > 0.0
+    return GateResult(
+        name="d_harq_tampering",
+        passed=passed,
+        message=(
+            f"MCS-divergence(p=0.20) - MCS-divergence(p=0.05) over "
+            f"{len(common_seeds)} seeds: mean={mean:.4f} "
+            f"CI95=[{lower:.4f},{upper:.4f}] (lower must be > 0)"
+        ),
+        details={
+            "per_seed_high": high_div,
+            "per_seed_low": low_div,
+            "mean_diff": mean,
+            "ci_lower": lower,
+            "ci_upper": upper,
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Gate (e): multi-UE Jain-fairness sanity
+# ---------------------------------------------------------------------------
+
+
+def gate_e_jain_fairness(
+    manifest: dict[str, Any],
+    *,
+    manifest_dir: Path,
+) -> GateResult:
+    """PF on 4-UE urban-canyon Tier-A scene, Jain index in [0.85, 1.0].
+
+    Soft regression baseline against the Globecom MARL paper
+    (Dorcheh et al. 2026), Table I, PF row: cell-throughput mean
+    75.67 Mbps, J-bar_50 = 0.9337. We do not require numeric
+    parity with that paper, only that the manifest's PF Tier-A
+    multi-UE shards land in the [0.85, 1.0] sanity band before
+    any attack is applied.
+
+    Skipped when no multi-UE Tier-A shards are in the manifest
+    (the v1.yaml under Sprint 7 is single-UE; this gate fires
+    once Phase 5+ adds the multi-UE sweep).
+    """
+    import numpy as np
+
+    candidates: list[dict[str, Any]] = []
+    for entry in manifest["scenarios"]:
+        if entry.get("error") is not None:
+            continue
+        if entry.get("tier") != "A":
+            continue
+        tup = entry.get("scenario_tuple", {})
+        if tup.get("attack") != "null":
+            continue
+        if tup.get("baseline") not in ("pf", "proportional_fair"):
+            continue
+        candidates.append(entry)
+
+    if not candidates:
+        return GateResult(
+            name="e_jain_fairness",
+            passed=True,
+            skipped=True,
+            message=(
+                "no PF + Tier-A + null shards in manifest; "
+                "gate (e) is reserved for Phase 5+ multi-UE sweeps"
+            ),
+        )
+
+    jain_indices: list[float] = []
+    for entry in candidates:
+        shard_path = Path(entry["shard_path"])
+        if not shard_path.is_absolute():
+            shard_path = manifest_dir / shard_path.name
+        if not shard_path.is_file():
+            continue
+        columns = _load_shard_columns(shard_path)
+        if "ue_id" not in columns or "num_allocated_re" not in columns:
+            continue
+        ue_id = columns["ue_id"]
+        re_alloc = columns["num_allocated_re"].astype(np.float64)
+        unique_ues = np.unique(ue_id)
+        if unique_ues.size < 2:
+            continue
+        per_ue_throughput = np.array([float(re_alloc[ue_id == u].sum()) for u in unique_ues])
+        # Jain's index = (sum x)^2 / (n * sum x^2), per Globecom MARL Eq. (7)
+        denom = float(unique_ues.size) * float((per_ue_throughput**2).sum())
+        if denom <= 0.0:
+            continue
+        jain = float((per_ue_throughput.sum()) ** 2) / denom
+        jain_indices.append(jain)
+
+    if not jain_indices:
+        return GateResult(
+            name="e_jain_fairness",
+            passed=True,
+            skipped=True,
+            message="PF Tier-A shards present but no multi-UE traces; gate (e) skipped",
+        )
+
+    min_jain = float(min(jain_indices))
+    max_jain = float(max(jain_indices))
+    passed = (min_jain >= 0.85) and (max_jain <= 1.0)
+    return GateResult(
+        name="e_jain_fairness",
+        passed=passed,
+        message=(
+            f"Jain index over {len(jain_indices)} PF Tier-A multi-UE shards: "
+            f"min={min_jain:.4f} max={max_jain:.4f} (target [0.85, 1.0])"
+        ),
+        details={
+            "per_shard_jain": jain_indices,
+            "min": min_jain,
+            "max": max_jain,
+            "globecom_marl_pf_baseline": 0.9337,
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Gate (f): manifest-checksum integrity
+# ---------------------------------------------------------------------------
+
+
+def _sha256_of_file(path: Path, *, chunk_size: int = 1 << 20) -> str:
+    """Streaming SHA-256 of a file. Mirrors the helper in
+    ``scripts/01_generate_wheatley_csi.py`` so the two stay in lockstep.
+    """
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(chunk_size)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def gate_f_manifest_checksum(
+    manifest: dict[str, Any],
+    *,
+    manifest_dir: Path,
+) -> GateResult:
+    """Re-hash every shard and assert equality with the manifest record."""
+    mismatches: list[dict[str, Any]] = []
+    n_checked = 0
+    for entry in manifest["scenarios"]:
+        if entry.get("error") is not None:
+            continue
+        recorded = entry.get("shard_sha256")
+        if recorded is None:
+            mismatches.append(
+                {
+                    "scenario_id": entry["scenario_id"],
+                    "reason": "manifest entry has no shard_sha256",
+                }
+            )
+            continue
+        shard_path = Path(entry["shard_path"])
+        if not shard_path.is_absolute():
+            shard_path = manifest_dir / shard_path.name
+        if not shard_path.is_file():
+            mismatches.append(
+                {
+                    "scenario_id": entry["scenario_id"],
+                    "reason": f"shard not on disk at {shard_path}",
+                }
+            )
+            continue
+        on_disk = _sha256_of_file(shard_path)
+        n_checked += 1
+        if on_disk != recorded:
+            mismatches.append(
+                {
+                    "scenario_id": entry["scenario_id"],
+                    "reason": "sha256 mismatch",
+                    "recorded": recorded,
+                    "on_disk": on_disk,
+                }
+            )
+
+    passed = not mismatches
+    return GateResult(
+        name="f_manifest_checksum",
+        passed=passed,
+        message=(
+            f"checked {n_checked} shards; "
+            + ("all checksums match" if passed else f"{len(mismatches)} mismatch(es)")
+        ),
+        details={"n_checked": n_checked, "mismatches": mismatches[:50]},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Gate (g): bit-equality regression (skipped unless --check-bit-equality is set)
+# ---------------------------------------------------------------------------
+
+
+def gate_g_bit_equality(
+    manifest: dict[str, Any],
+    *,
+    manifest_dir: Path,
+    bit_equality_anchor: Path | None = None,
+) -> GateResult:
+    """Assert provenance.json byte-equality vs Sprint-5 anchor.
+
+    The anchor is a directory of provenance.json files captured
+    from a Sprint-5-tagged run. The preflight workflow
+    (``scripts/infra/preflight_v1.py``) sets this up; standalone
+    invocations of ``check_dataset.py`` skip the gate unless the
+    user passes ``--bit-equality-anchor PATH``.
+
+    Compares provenance JSONs in
+    ``<output_root>/<scenario_id>.provenance.json`` against the
+    anchor directory's files of the same basename. The
+    ``wall_clock_seconds=0.0`` sentinel must be intact in both
+    sides; the manifest's ``wall_clock_seconds`` field carries
+    the actual measurement and is intentionally not part of this
+    comparison.
+    """
+    if bit_equality_anchor is None:
+        return GateResult(
+            name="g_bit_equality",
+            passed=True,
+            skipped=True,
+            message=("no --bit-equality-anchor passed; gate (g) deferred to preflight workflow"),
+        )
+    anchor_dir = Path(bit_equality_anchor)
+    if not anchor_dir.is_dir():
+        return GateResult(
+            name="g_bit_equality",
+            passed=False,
+            message=f"bit-equality anchor directory not found: {anchor_dir}",
+        )
+
+    mismatches: list[dict[str, Any]] = []
+    n_checked = 0
+    for entry in manifest["scenarios"]:
+        if entry.get("error") is not None:
+            continue
+        prov_path = Path(entry.get("provenance_path") or "")
+        if not prov_path.is_absolute() and prov_path.name:
+            prov_path = manifest_dir / prov_path.name
+        if not prov_path.is_file():
+            continue
+        anchor_path = anchor_dir / prov_path.name
+        if not anchor_path.is_file():
+            continue
+        n_checked += 1
+        live_bytes = prov_path.read_bytes()
+        anchor_bytes = anchor_path.read_bytes()
+        if live_bytes != anchor_bytes:
+            try:
+                live_obj = json.loads(live_bytes.decode("utf-8"))
+                if not math.isclose(float(live_obj.get("wall_clock_seconds", -1)), 0.0):
+                    mismatches.append(
+                        {
+                            "provenance_path": str(prov_path),
+                            "reason": "wall_clock_seconds sentinel != 0.0",
+                            "live_wall_clock": live_obj.get("wall_clock_seconds"),
+                        }
+                    )
+                    continue
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                pass
+            mismatches.append(
+                {
+                    "provenance_path": str(prov_path),
+                    "reason": "provenance.json bytes differ from anchor",
+                    "live_size": len(live_bytes),
+                    "anchor_size": len(anchor_bytes),
+                }
+            )
+
+    if n_checked == 0:
+        return GateResult(
+            name="g_bit_equality",
+            passed=True,
+            skipped=True,
+            message=f"no provenance files matched anchor at {anchor_dir}",
+        )
+
+    passed = not mismatches
+    return GateResult(
+        name="g_bit_equality",
+        passed=passed,
+        message=(
+            f"checked {n_checked} provenance.json files; "
+            + ("all byte-equal" if passed else f"{len(mismatches)} mismatch(es)")
+        ),
+        details={"n_checked": n_checked, "mismatches": mismatches[:50]},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Gate runner
+# ---------------------------------------------------------------------------
+
+
+_GATE_FUNCS: dict[
+    str,
+    Callable[..., GateResult],
+] = {
+    "a": gate_a_boccuzzi_rue,
+    "b": gate_b_directional_signatures,
+    "c": gate_c_ri_tampering,
+    "d": gate_d_harq_tampering,
+    "e": gate_e_jain_fairness,
+    "f": gate_f_manifest_checksum,
+    "g": gate_g_bit_equality,
+}
+
+
+def run_all_gates(
+    manifest_path: Path,
+    *,
+    bit_equality_anchor: Path | None = None,
+    selected: list[str] | None = None,
+) -> tuple[list[GateResult], dict[str, Any]]:
+    """Run every gate in ``_GATE_FUNCS``. Returns the per-gate results
+    plus the manifest dict so callers can write a structured report.
+    """
+    manifest = load_manifest(manifest_path)
+    manifest_dir = manifest_path.parent
+    if selected is None:
+        selected = list(_GATE_FUNCS.keys())
+
+    results: list[GateResult] = []
+    for key in selected:
+        func = _GATE_FUNCS[key]
+        kwargs: dict[str, Any] = {"manifest_dir": manifest_dir}
+        if key == "g":
+            kwargs["bit_equality_anchor"] = bit_equality_anchor
+        try:
+            result = func(manifest, **kwargs)
+        except Exception as exc:
+            result = GateResult(
+                name=_GATE_FUNCS[key].__name__,
+                passed=False,
+                message=f"gate raised {type(exc).__name__}: {exc}",
+            )
+        results.append(result)
+    return results, manifest
+
+
+def _aggregate_pass_count(results: Iterable[GateResult]) -> tuple[int, int, int]:
+    passes = sum(1 for r in results if r.passed and not r.skipped)
+    fails = sum(1 for r in results if not r.passed and not r.skipped)
+    skips = sum(1 for r in results if r.skipped)
+    return passes, fails, skips
+
+
+def _stat_summary_by_axis(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Per-axis scenario counts. Useful diagnostic for the report."""
+    by_tier: dict[str, int] = defaultdict(int)
+    by_channel: dict[str, int] = defaultdict(int)
+    by_attack: dict[str, int] = defaultdict(int)
+    by_baseline: dict[str, int] = defaultdict(int)
+    n_errored = 0
+    for entry in manifest["scenarios"]:
+        if entry.get("error") is not None:
+            n_errored += 1
+            continue
+        by_tier[str(entry.get("tier", ""))] += 1
+        tup = entry.get("scenario_tuple", {})
+        by_channel[str(tup.get("channel", ""))] += 1
+        by_attack[str(tup.get("attack", ""))] += 1
+        by_baseline[str(tup.get("baseline", ""))] += 1
+    return {
+        "by_tier": dict(by_tier),
+        "by_channel": dict(by_channel),
+        "by_attack": dict(by_attack),
+        "by_baseline": dict(by_baseline),
+        "n_errored": n_errored,
+    }
+
+
+def write_report(
+    results: list[GateResult],
+    manifest: dict[str, Any],
+    *,
+    report_path: Path,
+) -> Path:
+    """Write a structured JSON report next to the manifest."""
+    passes, fails, skips = _aggregate_pass_count(results)
+    payload = {
+        "manifest_format_version": manifest.get("manifest_format_version"),
+        "schema_version": manifest.get("schema_version"),
+        "sweep_name": manifest.get("sweep_name"),
+        "git_commit": manifest.get("git_commit"),
+        "n_scenarios": manifest.get("n_scenarios"),
+        "summary": {"passed": passes, "failed": fails, "skipped": skips},
+        "axis_counts": _stat_summary_by_axis(manifest),
+        "gates": [asdict(r) for r in results],
+    }
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text(json.dumps(payload, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    return report_path
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Run Phase 3 Sprint 7 acceptance gates over a Wheatley-CSI manifest."
+    )
+    parser.add_argument(
+        "manifest",
+        type=Path,
+        help="Path to the manifest.json (e.g. dataset/wheatley_csi/manifests/v1/manifest.json).",
+    )
+    parser.add_argument(
+        "--bit-equality-anchor",
+        type=Path,
+        default=None,
+        help=(
+            "Optional directory of Sprint-5-tagged provenance.json files "
+            "for gate (g). When omitted, gate (g) is skipped."
+        ),
+    )
+    parser.add_argument(
+        "--gates",
+        type=str,
+        default=None,
+        help=(
+            "Comma-separated subset of gate keys to run "
+            "(e.g. 'a,b,f'). Default runs all seven gates."
+        ),
+    )
+    parser.add_argument(
+        "--report-path",
+        type=Path,
+        default=None,
+        help=("Path for the JSON report. Defaults to <manifest_dir>/check_dataset_report.json."),
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    manifest_path = args.manifest.resolve()
+    if not manifest_path.is_file():
+        print(f"[check_dataset] manifest not found: {manifest_path}", file=sys.stderr)
+        return 2
+
+    selected: list[str] | None = None
+    if args.gates is not None:
+        selected = [k.strip() for k in args.gates.split(",") if k.strip()]
+        unknown = [k for k in selected if k not in _GATE_FUNCS]
+        if unknown:
+            print(f"[check_dataset] unknown gate keys: {unknown}", file=sys.stderr)
+            return 2
+
+    try:
+        results, manifest = run_all_gates(
+            manifest_path,
+            bit_equality_anchor=args.bit_equality_anchor,
+            selected=selected,
+        )
+    except Exception as exc:
+        print(f"[check_dataset] failed to run gates: {exc}", file=sys.stderr)
+        return 2
+
+    report_path = args.report_path or (manifest_path.parent / "check_dataset_report.json")
+    write_report(results, manifest, report_path=report_path)
+
+    passes, fails, skips = _aggregate_pass_count(results)
+    print(
+        f"[check_dataset] sweep={manifest.get('sweep_name')} "
+        f"passed={passes} failed={fails} skipped={skips}"
+    )
+    for r in results:
+        tag = "PASS" if r.passed and not r.skipped else ("SKIP" if r.skipped else "FAIL")
+        print(f"  [{tag}] {r.name}: {r.message}")
+    print(f"[check_dataset] report written to {report_path}")
+    return 0 if fails == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
