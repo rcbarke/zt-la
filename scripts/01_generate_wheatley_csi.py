@@ -49,7 +49,7 @@ import argparse
 import importlib
 import json
 import os
-import subprocess  # -- used only for `git rev-parse`, no untrusted input
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -213,7 +213,7 @@ def _git_commit_hash() -> str:
     field.
     """
     try:
-        result = subprocess.run(  # -- fixed argv, no shell
+        result = subprocess.run(
             ["git", "rev-parse", "HEAD"],
             cwd=_REPO_ROOT,
             capture_output=True,
@@ -250,7 +250,7 @@ def _salad_version() -> str:
         return "not_vendored"
     try:
         root = salad_root()
-    except Exception:  # -- best effort
+    except Exception:
         return "not_vendored"
     return f"vendored:{Path(root).name}"
 
@@ -343,7 +343,7 @@ def _run_one_scenario(
 
     try:
         records = _execute_scenario(spec)
-    except Exception as exc:  # -- aggregated upstream
+    except Exception as exc:
         wall_clock = time.perf_counter() - t0
         return {
             "scenario_id": spec.scenario_id,

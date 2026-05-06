@@ -58,6 +58,8 @@ from channel.sionna_rt_scenes import (
     free_space_los_preset,
     generate_rt_cfr,
     indoor_anechoic_preset,
+    rt_path_solver_call_count,
+    rt_path_solver_clear_cache,
     urban_street_canyon_preset,
 )
 
@@ -77,6 +79,8 @@ __all__ = [
     "generate_cfr",
     "generate_rt_cfr",
     "indoor_anechoic_preset",
+    "rt_path_solver_call_count",
+    "rt_path_solver_clear_cache",
     "subcarrier_frequencies_for_grid",
     "urban_street_canyon_preset",
 ]

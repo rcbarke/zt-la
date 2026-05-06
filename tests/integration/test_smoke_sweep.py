@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import subprocess  # -- script invocation, fixed argv
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -62,7 +62,7 @@ def _have_salad() -> bool:
     try:
         sys.path.insert(0, str(_REPO_ROOT / "src"))
         from ctl._third_party import salad_root  # type: ignore[import-not-found]
-    except Exception:  # -- best-effort gate
+    except Exception:
         return False
     return (salad_root() / "data" / "bler_table_sigmoid_fit.csv").is_file()
 
@@ -119,7 +119,7 @@ def smoke_run_outputs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any
         # that pins n_jobs=1 to assert the in-process amortization.
     ]
     t0 = time.perf_counter()
-    proc = subprocess.run(  # -- fixed argv
+    proc = subprocess.run(
         cmd,
         cwd=_REPO_ROOT,
         env=env,
