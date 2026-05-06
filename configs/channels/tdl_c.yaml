@@ -1,0 +1,39 @@
+# =============================================================================
+# Phase 3 Sprint 5 -- TDL-C channel configuration
+# =============================================================================
+# Sionna PHY TDL profile "C" (non-LoS). The canonical evaluation
+# channel per Closing the Loop Table II. Tier-B because TDL is
+# intrinsically single-link and the SRK CUDA emulator can apply the
+# resulting CIR to its SISO transport stack faithfully.
+#
+# References
+# ----------
+# * src/channel/sionna_models.py :: TDLConfig
+# * src/harness/schema.py :: CHANNEL_REGISTRY[1] = "tdl_c"
+# * 3GPP TR 38.901 Sec. 7.7.2 -- TDL profile definitions.
+# =============================================================================
+
+name: tdl_c
+channel_id: 1
+source_family: phy
+
+# TDL-C with stationary UEs is an analytically simple but realistic
+# channel that the SRK transport harness reproduces faithfully.
+tier: B
+online_eligible: true
+
+channel_config:
+  _target_: channel.sionna_models.TDLConfig
+  carrier_frequency: 3.5e9
+  num_ut: 1
+  num_ut_ant: 1
+  num_bs: 1
+  num_bs_ant: 1
+  model: C
+  delay_spread: 100e-9
+  min_speed: 0.0
+  # max_speed null -> stationary UE, deterministic baseline. Mobility
+  # is varied through the higher-tier CDL/RT scenes, not through TDL.
+  max_speed: null
+
+mean_snr_db_grid: [10.0]

@@ -1,0 +1,27 @@
+# =============================================================================
+# Phase 3 Sprint 5 -- RI inflation attack configuration
+# =============================================================================
+# Adds +strength to the reported RI on every slot, capped at ri_max.
+# Pushes the scheduler toward higher-rank transmissions than the
+# channel actually supports. Strength sweep is small because RI is
+# integer-valued and the codebook caps at rank 4.
+#
+# References
+# ----------
+# * src/attacks/ri_inflate.py :: RIInflateAttack
+# * src/harness/schema.py :: ATTACK_LABEL_REGISTRY[6] = "ri_inflate"
+# =============================================================================
+
+name: ri_inflate
+attack_label: ri_inflate
+attack_label_id: 6
+
+# Integer strength sweep. 0 = null-equivalent for monotonic check;
+# 1..3 cover the realistic perturbation range under ri_max=4.
+strength_grid: [0, 1, 2, 3]
+strength_field: strength
+
+operator:
+  _target_: attacks.RIInflateAttack
+  strength: 0
+  ri_max: 4

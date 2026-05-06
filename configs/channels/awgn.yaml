@@ -1,0 +1,51 @@
+# =============================================================================
+# Phase 3 Sprint 5 -- AWGN channel configuration
+# =============================================================================
+# Trivial AWGN channel (h == 1, flat unit gain). Used as the analytic
+# baseline that anchors the directional RUE signatures: every other
+# channel is benchmarked relative to AWGN at the same mean SNR. Tier-B
+# (SRK online_eligible) because SISO/single-UE/AWGN is the only channel
+# the SRK CUDA emulator faithfully reproduces (see ``docs/srk_notes.md``
+# Sec. 4.1).
+#
+# Hydra ``_target_`` pattern: ``hydra.utils.instantiate(cfg.channel)``
+# constructs an :class:`channel.sionna_models.AWGNConfig`. The sweep
+# materializer builds a :class:`SionnaPHYDrivenSinrSource` around it
+# at run time.
+#
+# References
+# ----------
+# * src/channel/sionna_models.py :: AWGNConfig
+# * src/harness/schema.py :: CHANNEL_REGISTRY[0] = "awgn"
+# =============================================================================
+
+# Registry-stable name. Must equal CHANNEL_REGISTRY[0] so the offline
+# runner's metadata block round-trips cleanly through HDF5.
+name: awgn
+
+# Integer ID -- mirrored from src/harness/schema.py CHANNEL_REGISTRY.
+channel_id: 0
+
+# Source-family marker. The sweep materializer dispatches on this:
+# ``phy`` -> SionnaPHYDrivenSinrSource; ``rt`` -> SionnaRTSinrSource.
+source_family: phy
+
+# Sprint 5 tier flags. AWGN is Tier-B because the SRK CUDA channel
+# emulator is SISO/single-UE/symbol-static and AWGN is the only
+# channel where its abstraction is faithful.
+tier: B
+online_eligible: true
+
+# Hydra instantiation target -- the channel config itself. The sweep
+# materializer wraps this in a SionnaPHYDrivenSinrSource at run time.
+channel_config:
+  _target_: channel.sionna_models.AWGNConfig
+  carrier_frequency: 3.5e9
+  num_ut: 1
+  num_ut_ant: 1
+  num_bs: 1
+  num_bs_ant: 1
+
+# Mean SNR (dB) sweep grid. The sweep materializer expands this into
+# one scenario per value. Single-element list keeps Tier-B small.
+mean_snr_db_grid: [12.0]

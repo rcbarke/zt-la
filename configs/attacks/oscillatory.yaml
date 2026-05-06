@@ -1,0 +1,29 @@
+# =============================================================================
+# Phase 3 Sprint 5 -- Oscillatory attack configuration
+# =============================================================================
+# Alternating +/- amplitude_db with period_slots flips. The OLLA
+# instability signature and the SALAD-with-CQI gradient-defeating
+# regime live here -- both controllers cannot converge to a steady
+# offset because the report swings before either compensation
+# mechanism stabilizes.
+#
+# References
+# ----------
+# * src/attacks/oscillatory.py :: OscillatoryAttack
+# * src/harness/schema.py :: ATTACK_LABEL_REGISTRY[3] = "oscillatory"
+# =============================================================================
+
+name: oscillatory
+attack_label: oscillatory
+attack_label_id: 3
+
+# Strength sweep is on amplitude_db; period_slots is fixed at 4 to
+# match the directional smoke test in test_offline_runner.py so the
+# Sprint 7 acceptance gate's directional inequalities still hold.
+strength_grid: [0.0, 3.0, 6.0, 9.0, 12.0]
+strength_field: amplitude_db
+
+operator:
+  _target_: attacks.OscillatoryAttack
+  amplitude_db: 0.0
+  period_slots: 4

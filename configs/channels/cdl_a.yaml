@@ -1,0 +1,41 @@
+# =============================================================================
+# Phase 3 Sprint 5 -- CDL-A channel configuration
+# =============================================================================
+# Sionna PHY CDL profile "A" (non-LoS). Carries cluster angle info,
+# which means it benefits from non-trivial antenna geometry. Tier-A
+# (offline-only) because CDL pairs naturally with multi-antenna BS /
+# UE setups for MU-MIMO ablations and the SRK CUDA emulator currently
+# reproduces only SISO faithfully (see ``docs/srk_notes.md`` Sec. 4.1).
+#
+# References
+# ----------
+# * src/channel/sionna_models.py :: CDLConfig
+# * src/harness/schema.py :: CHANNEL_REGISTRY[3] = "cdl_a"
+# * 3GPP TR 38.901 Sec. 7.7.1 -- CDL profile definitions.
+# =============================================================================
+
+name: cdl_a
+channel_id: 3
+source_family: phy
+
+# Tier-A: CDL-A is reserved for offline MU-MIMO ablations. Even with
+# num_ut=1 here, we keep online_eligible=false so the same channel
+# slot in the sweep grid lines up with the Tier-A multi-antenna
+# variants we plan to add in later sprints.
+tier: A
+online_eligible: false
+
+channel_config:
+  _target_: channel.sionna_models.CDLConfig
+  carrier_frequency: 3.5e9
+  num_ut: 1
+  num_ut_ant: 1
+  num_bs: 1
+  num_bs_ant: 1
+  model: A
+  delay_spread: 100e-9
+  direction: downlink
+  min_speed: 0.0
+  max_speed: null
+
+mean_snr_db_grid: [11.0]

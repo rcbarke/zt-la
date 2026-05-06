@@ -1,0 +1,36 @@
+# =============================================================================
+# Phase 3 Sprint 5 -- Targeted-tail attack configuration
+# =============================================================================
+# Stealthy strength_db shift fired only on slots matching a slot-
+# indexed predicate. The default predicate fires every 3 slots
+# (matches test_offline_runner.py) so the targeted-tail signature
+# is detectable in 200 slots without saturating the trace. The
+# sweep materializer wires the predicate factory at run time -- it
+# cannot be Hydra-instantiated directly because the predicate is
+# a Python callable produced by ``attacks.fire_every_k_slots``.
+#
+# References
+# ----------
+# * src/attacks/targeted_tail.py :: TargetedTailAttack, fire_every_k_slots
+# * src/harness/schema.py :: ATTACK_LABEL_REGISTRY[4] = "targeted_tail"
+# =============================================================================
+
+name: targeted_tail
+attack_label: targeted_tail
+attack_label_id: 4
+
+strength_grid: [0.0, 3.0, 6.0, 9.0, 12.0]
+strength_field: strength_db
+
+# Predicate spec consumed by the sweep materializer (NOT Hydra).
+# ``every_k`` -> attacks.fire_every_k_slots(k); k=3 matches the
+# Sprint 5 smoke test default.
+predicate:
+  kind: every_k
+  k: 3
+
+operator:
+  _target_: attacks.TargetedTailAttack
+  strength_db: 0.0
+  # ``predicate`` is filled in by the sweep materializer (Hydra
+  # cannot construct callables directly).

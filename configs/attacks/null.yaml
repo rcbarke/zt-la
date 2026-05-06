@@ -1,0 +1,26 @@
+# =============================================================================
+# Phase 3 Sprint 5 -- Null attack configuration
+# =============================================================================
+# Identity operator. The control leg of every paired experiment uses
+# this; under the sweep, it is materialized as a single scenario with
+# no strength sweep so paired RUE deltas always have a baseline.
+#
+# References
+# ----------
+# * src/attacks/null.py :: NullAttack
+# * src/harness/schema.py :: ATTACK_LABEL_REGISTRY[0] = "null"
+# =============================================================================
+
+name: null_attack
+attack_label: null
+attack_label_id: 0
+
+# Single-element strength grid keeps the materializer's product loop
+# simple; the value is informational because NullAttack has no knobs.
+strength_grid: [0.0]
+strength_field: strength_db   # ignored; here for shape uniformity
+
+# Hydra instantiation target. The sweep materializer constructs this
+# fresh per scenario; NullAttack takes no arguments.
+operator:
+  _target_: attacks.NullAttack

@@ -1,0 +1,24 @@
+# =============================================================================
+# Phase 3 Sprint 5 -- Under-report attack configuration
+# =============================================================================
+# Constant subtractive -strength_db on every reported SINR. Forces
+# conservative MCS choices and depresses scheduled+goodput RUE.
+# Strength sweep mirrors over_report.yaml so paired analysis
+# compares the two directions on the same grid.
+#
+# References
+# ----------
+# * src/attacks/under_report.py :: UnderReportAttack
+# * src/harness/schema.py :: ATTACK_LABEL_REGISTRY[2] = "under_report"
+# =============================================================================
+
+name: under_report
+attack_label: under_report
+attack_label_id: 2
+
+strength_grid: [0.0, 3.0, 6.0, 9.0, 12.0, 15.0]
+strength_field: strength_db
+
+operator:
+  _target_: attacks.UnderReportAttack
+  strength_db: 0.0

@@ -1,0 +1,29 @@
+# =============================================================================
+# Phase 3 Sprint 5 -- Over-report attack configuration
+# =============================================================================
+# Constant additive +strength_db on every reported SINR. The OLLA
+# slow-compensation signature lives here. Strength sweep covers the
+# 3-15 dB range from Closing the Loop Table II; the lower values
+# stress SALAD-with-CQI's gradient (SALAD compensates within ~5-10
+# slots) and the upper values trigger MCS saturation.
+#
+# References
+# ----------
+# * src/attacks/over_report.py :: OverReportAttack
+# * src/harness/schema.py :: ATTACK_LABEL_REGISTRY[1] = "over_report"
+# =============================================================================
+
+name: over_report
+attack_label: over_report
+attack_label_id: 1
+
+# Strength sweep grid (dB). The sweep materializer expands this into
+# one scenario per value. 0 dB is included as a sanity check (it
+# should be indistinguishable from null up to numerical precision).
+strength_grid: [0.0, 3.0, 6.0, 9.0, 12.0, 15.0]
+strength_field: strength_db
+
+operator:
+  _target_: attacks.OverReportAttack
+  # ``strength_db`` is filled in by the sweep materializer per grid value.
+  strength_db: 0.0
