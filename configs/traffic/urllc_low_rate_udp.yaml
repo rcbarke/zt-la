@@ -1,0 +1,61 @@
+# =============================================================================
+# Phase 3 Sprint 5 -- URLLC low-rate UDP traffic configuration
+# =============================================================================
+# PeriodicUrllcSchedule(period=5): a URLLC deadline-bound packet fires
+# every fifth DL slot. This is the canonical mission-critical
+# downlink-actuation profile in Closing the Loop: low duty cycle,
+# high consequence per packet (a single missed deadline can cost a
+# maneuver authorization, route update, or fallback instruction --
+# see Closing the Loop Sec. I).
+#
+# Tier-B / online_eligible:true because OAI's RFSim transport harness
+# is the limiting factor for online traffic: high-rate UDP floods
+# cause RFSim process death regardless of whether the application
+# traffic is logically realistic (``docs/srk_notes.md`` Sec. 4.3).
+# A period-5 schedule sits well under that ceiling and is the only
+# traffic shape SRK reproduces faithfully online.
+#
+# Hydra ``_target_`` pattern: ``hydra.utils.instantiate(cfg.traffic.schedule)``
+# constructs a frozen :class:`harness.PeriodicUrllcSchedule`. The
+# sweep materializer threads this object directly into
+# ``run_offline``'s ``urllc_schedule`` parameter (see
+# ``tests/integration/test_offline_runner.py`` Line 353 for the
+# constructed call signature this is matched against).
+#
+# References
+# ----------
+# * src/harness/offline_runner.py :: PeriodicUrllcSchedule
+# * docs/srk_notes.md Sec. 4.3 -- low-frequency UDP rationale
+# * Closing the Loop Sec. I -- mission-critical downlink actuation
+# =============================================================================
+
+# Registry-stable name. The sweep materializer uses this name to
+# label every scenario emitted under this traffic shape; downstream
+# analysis filters on it. There is no integer TRAFFIC_REGISTRY in
+# ``src/harness/schema.py`` yet, so the scalar ``traffic_id`` here is
+# the forward-compatible hook: when Phase 5 adds Poisson / on-off
+# models the registry will be added with these IDs already pinned.
+name: urllc_low_rate_udp
+traffic_id: 0
+
+# Tier flag. URLLC low-rate UDP is the only traffic profile the SRK
+# RFSim harness handles without process death, so this is the only
+# online-eligible traffic in the v1 sweep.
+tier: B
+online_eligible: true
+
+# Hydra instantiation target. The sweep materializer constructs this
+# fresh per scenario; PeriodicUrllcSchedule is a frozen dataclass so
+# the same call is bit-equivalent across scenarios.
+schedule:
+  _target_: harness.PeriodicUrllcSchedule
+  # period=5 fires a URLLC packet every fifth DL slot; combined with
+  # the harness's 28/40 TDD pattern this yields ~5.6 URLLC packets
+  # per 40-slot window, well under the ~40 PRB budget per slot in
+  # the Boccuzzi 5G example. Matches the PeriodicUrllcSchedule(period=5)
+  # call site in tests/integration/test_offline_runner.py.
+  period: 5
+  # offset=0 starts URLLC packets at slot 0; the full sweep does not
+  # vary offset, but the field is kept here so future jitter studies
+  # can override it without restructuring the schema.
+  offset: 0

@@ -1,0 +1,128 @@
+# =============================================================================
+# Phase 3 Sprint 5 -- Wheatley-CSI smoke sweep (CI gate)
+# =============================================================================
+# Materializes exactly 12 scenarios so ``scripts/01_generate_wheatley_csi.py
+# --smoke`` finishes in under five minutes on the reference workstation
+# (docs/reproducing_results.md Sec. 3.1; the smoke is a CI gate, not a
+# representative subsample of v1.yaml). The grid is:
+#
+#     3 channels x (1 null + 1 over_report) x 2 baselines
+#     x 1 traffic x 1 mobility x 1 seed = 12 scenarios
+#
+# Each attack contributes exactly one strength because the smoke
+# overrides ``strength_grid`` to a single mid-range value per attack.
+# The full v1 sweep enumerates the strength axis; the smoke does not,
+# and that is the explicit smoke-vs-v1 contract: the smoke tests that
+# the materializer-runner-manifest pipeline is correct end-to-end,
+# not that the strength sweep produces the right curves.
+#
+# Acceptance gates (Sprint 7) the smoke must pass
+# -----------------------------------------------
+#   1. Manifest loads and all 12 shards exist with bit-equal
+#      provenance.json files for the same (channel, baseline, attack,
+#      seed) tuple across two consecutive runs.
+#   2. The directional inequality
+#         RUE_waste(over_report, OLLA, channel) >
+#         RUE_waste(over_report, SALAD,  channel)
+#      holds for every channel in the smoke (the SALAD-MCS-immunity
+#      signal Closing the Loop Sec. VI Fig. 3 depends on).
+#   3. ``ruff check src/ scripts/ tests/ configs/`` is clean.
+#
+# Tier
+# ----
+# Smoke is Tier-B only because (a) it has to run inside the CI's
+# 5-minute budget and (b) Tier-B exercises the full materializer
+# pipeline (channel YAML resolution, traffic resolution, mobility
+# overlay, seed stamping) without needing the slow Sionna RT path
+# solver Tier-A invokes.
+#
+# References
+# ----------
+# * configs/sweep/v1.yaml -- the full sweep this is a subset of
+# * docs/reproducing_results.md Sec. 3.1 -- "A --smoke run finishes
+#   in ~3 minutes and is the right gate for CI"
+# * tests/integration/test_offline_runner.py :: the directional
+#   smoke tests this acceptance-gates against
+# =============================================================================
+
+name: smoke
+description: Phase 3 Sprint 5 CI gate -- 12 scenarios, Tier-B only, ~3-5 min wall clock.
+
+# Same per-scenario slot count as v1 so the smoke exercises the same
+# control-loop transient regimes (OLLA offset settling, SALAD bias-score
+# window filling). 200 slots * 12 scenarios is well inside the 5-min CI
+# budget on the reference workstation.
+n_slots: 200
+
+# Output path. Disjoint from v1's path so ``--smoke`` runs do not
+# clobber a real generation.
+output_root: dataset/wheatley_csi/manifests/smoke/
+
+# Compression off for the smoke -- the size delta is irrelevant at
+# 12 shards and turning it off shaves ~10 percent off generation
+# time, which matters at the 3-5 minute scale.
+hdf5_compression: null
+
+# Single seed -- the smoke is not testing seed variability, it is
+# testing that the pipeline produces a manifest at all.
+seeds_tier_a: []
+seeds_tier_b: [0]
+
+# Stationary only -- mobility overlays add path-solver work the
+# smoke does not need to exercise.
+mobility_profiles:
+  - name: stationary
+    min_speed: 0.0
+    max_speed: 0.0
+
+# Tier-A is empty for the smoke. The materializer treats an empty
+# tier as "skip" (no scenarios emitted from this tier).
+tier_a:
+  channels: []
+  attacks: []
+  baselines: []
+  traffic: []
+  mobility: []
+
+# Tier-B grid -- exactly the 3 x 2 x 2 product DEVELOPMENT.md calls out.
+tier_b:
+  # The three SRK-faithful channels.
+  channels:
+    - awgn
+    - tdl_c
+    - tdl_d
+  # null + over_report. null gives the control leg; over_report at
+  # +9 dB is the canonical attack that exercises OLLA's slow-
+  # compensation cliff *and* SALAD's MCS-layer immunity inside the
+  # same trace, which is what acceptance gate (2) above checks.
+  attacks:
+    # "null" is quoted so PyYAML keeps it as the string "null", matching
+    # the file name configs/attacks/null.yaml. Inside that file the
+    # ``name`` field is "null_attack" -- a deliberate divergence to
+    # avoid collapsing the bare YAML keyword to Python None. The sweep
+    # materializer resolves attack references by FILE name.
+    - name: "null"
+      # null has only one strength (0.0) by construction, but we
+      # restate it here so the materializer's strength-override
+      # pathway is exercised during the smoke.
+      strength_grid: [0.0]
+    - name: over_report
+      # Single mid-range value. +9 dB is high enough that OLLA's
+      # offset takes longer than the 200-slot window to fully
+      # compensate (so the acceptance gate's RUE-waste inequality
+      # is decisive) and low enough that SALAD-with-CQI's gradient
+      # eventually catches up (so the inequality does not also fire
+      # against salad_cqi if it is later added).
+      strength_grid: [9.0]
+  # Two baselines: the slowest-to-compensate report-consumer (OLLA)
+  # and the structurally CSI-immune controller (vanilla SALAD).
+  # Together they bracket the response-regime spectrum -- exactly
+  # the contrast acceptance gate (2) tests for.
+  baselines:
+    - olla
+    - salad
+  # Single traffic, single mobility -- the smoke does not vary these.
+  traffic:
+    - urllc_low_rate_udp
+  mobility:
+    - stationary

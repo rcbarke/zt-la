@@ -1,0 +1,98 @@
+# =============================================================================
+# Phase 3 Sprint 5 -- Vanilla SALAD baseline configuration
+# =============================================================================
+# Wires the CQI-agnostic mode of SALAD into the harness's controller
+# registry. This is the ``vanilla SALAD'' baseline from Wiesmayr et al.
+# 2025: the MCS-selection rule is driven by HARQ ACK/NACK consistency
+# and predicted-BLER calibration, not by any reported CSI/CQI offset.
+# At the MCS-selection layer this controller is therefore *structurally*
+# robust to direct CSI/CQI tampering, which is precisely the third
+# response regime Closing the Loop separates from slow-to-compensate
+# OLLA and adaptively-robust SALAD-with-CQI (see Closing the Loop
+# Sec. II "SALAD provides a stronger benign-feedback baseline ..." and
+# the Threat Model in Sec. III).
+#
+# Important: vanilla SALAD's MCS-layer immunity is *not* general
+# immunity. The displaced threat surfaces (RI/PMI/allocation logic
+# upstream of the controller, and the HARQ feedback the student
+# gradient consumes) remain attackable -- this is exactly why the
+# Sprint 5 sweep grid includes ``ri_*``, ``pmi_randomize``, and
+# ``harq_tamper`` against this baseline (see ``configs/sweep/v1.yaml``).
+#
+# Hydra ``_target_`` pattern: scripts that load this config build the
+# adapter via ``hydra.utils.instantiate(cfg.baseline)``. The harness
+# integration test wires the adapter through a controller_factory
+# closure rather than going through Hydra; both pathways construct
+# the same class with the same defaults.
+#
+# References
+# ----------
+# * src/link_adaptation/salad.py :: SALADLinkAdapter
+# * src/harness/schema.py :: BASELINE_REGISTRY[1] = "salad"
+# * Wiesmayr et al. 2025, "SALAD: Self-Adaptive Link Adaptation,"
+#   arXiv 2510.05784, Sec. III-A (vanilla mode) and Fig. 4a.
+# =============================================================================
+
+# Registry-stable name. Must equal BASELINE_REGISTRY[1] so the offline
+# runner's metadata block round-trips cleanly through HDF5.
+name: salad
+
+# Integer ID -- mirrored from src/harness/schema.py BASELINE_REGISTRY.
+# Keep in sync with that registry; the unit-test gate
+# tests/unit/test_harness_schema.py asserts both values agree.
+baseline_id: 1
+
+# Hydra instantiation target. The Sprint 5 sweep script will use this
+# to build the adapter via ``hydra.utils.instantiate``. Note this is
+# the *parent* class; SALADCQILinkAdapter inherits from it but
+# overrides ``select_mcs`` to consume the reported CSI as a gamma^rep
+# offset. Vanilla SALAD does not.
+_target_: link_adaptation.salad.SALADLinkAdapter
+
+# ---------------------------------------------------------------------
+# SALAD hyperparameters -- intentionally identical to salad_cqi.yaml
+# so the only material axis of comparison between the two baselines
+# is the SALAD-with-CQI ``select_mcs`` override (i.e., whether the
+# reported CSI gamma^rep is consumed). Defaults match the SALAD
+# paper's nominal evaluation.
+# ---------------------------------------------------------------------
+
+# Long-term BLER target tau. 0.1 matches Sionna SYS, the SALAD paper,
+# and the salad_cqi.yaml / olla.yaml defaults.
+bler_target: 0.1
+
+# Initial student SINR estimate gamma_tilde_0 in dB. SALAD's upstream
+# default; reasonable cold-start for sub-6 GHz.
+sinr_init_db: 10.0
+
+# Student learning rate at construction. SALAD's default is 1.0;
+# knowledge distillation (teacher-driven optimization) is disabled
+# in Sprint 2 per the parent adapter's docstring.
+learning_rate_init: 1.0
+
+# Bias-score calibration threshold (rho). Probing fires when the
+# bias-score ratio exceeds this value.
+rho_calibration: 0.25
+
+# Random-probe firing probability per scheduled call. SALAD's default.
+prob_probe: 0.15
+
+# Integral BLER-control gain k_e. SALAD's default.
+k_e: 0.02
+
+# Bias-score history window length. SALAD's default.
+score_window: 15
+
+# Probing BLER target. When SALAD probes, ILLA targets this BLER
+# instead of the long-term ``bler_target`` so the controller can
+# explore higher MCS values when the channel appears better than
+# its current estimate.
+bler_target_probe: 0.95
+
+# Optional integer seed pinned to ``numpy.random`` *before* the
+# inherited SALAD instance is constructed. Required for paired-run
+# reproducibility -- two paired legs with the same seed must produce
+# identical probing decisions even when one leg sees adversarial CSI.
+# ``null`` (None in Python) is non-deterministic and only useful for
+# interactive debugging. Sweeps stamp this from the run seed.
+seed: null

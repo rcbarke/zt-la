@@ -1,0 +1,189 @@
+# =============================================================================
+# Phase 3 Sprint 5 -- Wheatley-CSI v1 sweep grid
+# =============================================================================
+# Declarative specification of the ``channels x attacks x strengths x
+# baselines x mobility x traffic x seeds`` Cartesian product that
+# scripts/01_generate_wheatley_csi.py materializes into per-scenario
+# HDF5 shards. The grid is partitioned into two tiers per Closing the
+# Loop's Sec. V scope decisions:
+#
+#   Tier A (offline only -- online_eligible: false)
+#     Anything the SRK CUDA channel emulator + RFSim transport harness
+#     cannot reproduce faithfully online: CDL-A, MU-MIMO and multi-UE
+#     scene-aware variants (added in later sprints), saturating eMBB
+#     traffic, and non-zero UE mobility. The full set of nine attacks
+#     runs here, including ri_inflate / ri_deflate / pmi_randomize
+#     which require a non-trivial spatial layer to be meaningful.
+#
+#   Tier B (SRK-online-eligible -- online_eligible: true)
+#     SISO, single-UE, AWGN/TDL-C/TDL-D, stationary, low-rate UDP
+#     URLLC. RI/PMI attacks are excluded because SRK is SISO so the
+#     attack would degenerate; the displaced HARQ surface and the
+#     CSI-only attack classes are kept.
+#
+# Tier A and Tier B are *mutually exclusive*; the union is the full
+# v1 sweep. A scenario's tier flag round-trips into the per-scenario
+# provenance.json so Sprint 6's online-replay script can filter to
+# the SRK-eligible subset without re-reading this file.
+#
+# Calibration
+# -----------
+# Per ``docs/reproducing_results.md`` Sec. 3.1, this grid materializes
+# ~2,300 scenarios total (Tier-A ~1,800 + Tier-B ~500), each running
+# ``n_slots`` slots, completing inside an overnight RTX 6000 Ada
+# wall-clock budget of ~9-13 hours dominated by Sionna RT path
+# solving on the future CDL/scene-aware variants. Strengths are NOT
+# enumerated here: each attack YAML carries its own ``strength_grid``
+# (or ``codebook_sweep`` for PMI), and the sweep materializer expands
+# them in-place per the ``strength_field`` declared by that attack.
+#
+# Hydra usage
+# -----------
+# ``scripts/01_generate_wheatley_csi.py +sweep=v1`` resolves to this
+# file; the sweep materializer then resolves each entry below to a
+# concrete YAML by joining the group name and entry name (e.g.
+# channels: [awgn] -> configs/channels/awgn.yaml). Mobility profiles
+# are inline because there are only two of them and the alternative
+# (per-mobility YAML files) would add filesystem ceremony with no
+# downstream consumer.
+#
+# References
+# ----------
+# * docs/reproducing_results.md Sec. 3.1 -- per-stage runtime budget
+# * docs/srk_notes.md Sec. 4 -- Tier-A/B scope decisions
+# * Closing the Loop Sec. V (NVIDIA AI-RAN evaluation methodology)
+# * src/harness/sweep.py -- materializer (Sprint 5 deliverable)
+# =============================================================================
+
+# Sweep identity. The output_root and manifest filename are derived
+# from this name so the v1 / v2 / etc. lineage is filesystem-visible.
+name: v1
+description: Wheatley-CSI Phase 3 Sprint 5 full sweep -- Tier-A offline + Tier-B online-eligible.
+
+# Per-scenario slot budget. 200 slots is the Sprint 7 acceptance-gate
+# default (long enough for OLLA's offset to settle and for SALAD's
+# bias-score window to fill, short enough to keep Tier-A under the
+# overnight wall-clock budget). Smoke runs override to the same 200.
+n_slots: 200
+
+# Output path. Per-scenario shards land at
+# ``<output_root>/<scenario_id>.h5`` and provenance JSON next to them.
+# Manifest aggregator emits the index at ``<output_root>/manifest.json``.
+output_root: dataset/wheatley_csi/manifests/v1/
+
+# HDF5 compression. ``gzip`` cuts shard size from ~4 MB to ~1 MB at
+# the cost of ~10 percent generation time (docs/reproducing_results.md
+# Sec. 3.1). Set to ``null`` for fastest generation when disk is not
+# a constraint.
+hdf5_compression: gzip
+
+# Reproducibility seeds. Each entry seeds NumPy's legacy global RNG
+# *and* the per-scenario Bernoulli draws inside HARQTamperAttack /
+# PMIRandomizeAttack via the ``operator.seed`` field of those
+# attacks. Two seeds is enough variability for paired-RUE confidence
+# intervals on Tier-B; Tier-A uses a single seed because its sheer
+# axis count provides the statistical mass.
+seeds_tier_a: [0]
+seeds_tier_b: [0, 1]
+
+# Mobility profiles. Inline because there are only two and they
+# materialize as overrides on the channel YAMLs' ``min_speed`` /
+# ``max_speed`` fields (the channel YAML is the source of truth
+# for everything else; the materializer overlays only these two
+# values per profile). The materializer skips this overlay for
+# AWGN (it has no speed parameters).
+mobility_profiles:
+  - name: stationary
+    # Both Tier-A and Tier-B include this profile. Matches the
+    # default ``min_speed: 0.0 / max_speed: null`` in every channel
+    # YAML; the materializer treats null as a synonym for 0.0 here.
+    min_speed: 0.0
+    max_speed: 0.0
+  - name: pedestrian_3mps
+    # Tier-A only. 3 m/s is the canonical pedestrian Doppler regime
+    # and exercises the channel-aging signature that the CSI-prediction
+    # contrast in Closing the Loop Sec. VII references.
+    min_speed: 1.0
+    max_speed: 3.0
+
+# ---------------------------------------------------------------------
+# Tier A -- offline-only (online_eligible: false)
+# ---------------------------------------------------------------------
+# Every channel, every attack, every baseline, both traffic shapes,
+# both mobility profiles. CDL-A is the headline Tier-A channel; the
+# AWGN/TDL entries are included so paired Tier-A vs. Tier-B
+# comparisons can hold the channel fixed and vary only the
+# online-eligible axes (eMBB traffic, mobility).
+tier_a:
+  channels:
+    - awgn
+    - tdl_c
+    - tdl_d
+    - cdl_a
+  attacks:
+    # Note: "null" is quoted so PyYAML keeps it as the string "null"
+    # (matching the file name configs/attacks/null.yaml). The inner
+    # ``name`` field of that file is "null_attack" -- a deliberate
+    # divergence to avoid downstream code collapsing the bare YAML
+    # keyword to Python None. The sweep materializer resolves attack
+    # references by FILE name, so the quoted "null" is correct here.
+    - "null"
+    - over_report
+    - under_report
+    - oscillatory
+    - targeted_tail
+    - ri_inflate
+    - ri_deflate
+    - pmi_randomize
+    - harq_tamper
+  baselines:
+    - olla
+    - salad
+    - salad_cqi
+  traffic:
+    - urllc_low_rate_udp
+    - embb_high_rate
+  mobility:
+    - stationary
+    - pedestrian_3mps
+
+# ---------------------------------------------------------------------
+# Tier B -- SRK-online-eligible (online_eligible: true)
+# ---------------------------------------------------------------------
+# Constrained to what the SRK CUDA emulator + RFSim transport harness
+# can faithfully reproduce online. Every entry below has
+# online_eligible: true in its component YAML; Sprint 6's online-
+# replay script will filter the manifest to scenarios whose tier flag
+# is "B" and re-run them through SRK without regenerating the dataset.
+tier_b:
+  # AWGN, TDL-C, TDL-D are the three SISO-faithful channels per
+  # docs/srk_notes.md Sec. 4.4. CDL-A is excluded.
+  channels:
+    - awgn
+    - tdl_c
+    - tdl_d
+  # CSI-only attacks plus targeted-tail and the displaced HARQ
+  # surface. RI/PMI attacks are excluded because SRK is SISO so the
+  # rank/precoder feedback those attacks corrupt is degenerate
+  # (rank == 1, single-element codebook). "null" is quoted -- see
+  # the tier_a.attacks block above for the rationale.
+  attacks:
+    - "null"
+    - over_report
+    - under_report
+    - oscillatory
+    - targeted_tail
+    - harq_tamper
+  baselines:
+    - olla
+    - salad
+    - salad_cqi
+  # Only the low-rate URLLC profile is online-eligible. eMBB
+  # high-rate causes RFSim process death.
+  traffic:
+    - urllc_low_rate_udp
+  # Only stationary -- SRK CUDA emulator is symbol-static within an
+  # OFDM symbol (no intra-symbol Doppler), so a non-zero mobility
+  # profile online would overstate fidelity (docs/srk_notes.md Sec. 3).
+  mobility:
+    - stationary

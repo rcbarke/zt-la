@@ -1,0 +1,62 @@
+# =============================================================================
+# Phase 3 Sprint 5 -- eMBB high-rate traffic configuration
+# =============================================================================
+# PeriodicUrllcSchedule(period=1): every DL slot carries a deadline-
+# bound packet. This is the high-throughput / eMBB-style stress
+# profile from Closing the Loop Table II ("high-throughput TCP/eMBB;
+# mixed traffic"). Used to expose the directional throughput-loss
+# signature of under-reporting attacks (where conservative MCS/rank
+# choices waste resources) and to characterize PPO-ZT-LA's
+# throughput-vs-reliability tradeoff under saturating load.
+#
+# Tier-A / online_eligible:false because high-rate UDP/TCP causes
+# RFSim process death (``docs/srk_notes.md`` Sec. 4.3). Even though
+# PeriodicUrllcSchedule(period=1) is *logically* still URLLC-shaped
+# (one packet per slot, deadline-bound), the resulting offered load
+# saturates the SRK transport harness and is therefore offline-only.
+# Phase 5 will add a true on-off / Poisson model for eMBB; until
+# then we re-use PeriodicUrllcSchedule with period=1 as the
+# deterministic saturating-load proxy.
+#
+# Hydra ``_target_`` pattern: identical to ``urllc_low_rate_udp.yaml``
+# (instantiates a frozen :class:`harness.PeriodicUrllcSchedule`); only
+# the ``period`` value differs. This shape uniformity is intentional
+# so the sweep materializer can iterate over a list of traffic configs
+# without per-shape branching.
+#
+# References
+# ----------
+# * src/harness/offline_runner.py :: PeriodicUrllcSchedule
+# * docs/srk_notes.md Sec. 4.3 -- "High-throughput TCP / eMBB ... run offline"
+# * Closing the Loop Table II -- traffic enumeration
+# =============================================================================
+
+# Registry-stable name. The sweep materializer labels every scenario
+# emitted under this traffic shape; downstream analysis filters on
+# it. ``traffic_id: 1`` reserves the second slot for the future
+# TRAFFIC_REGISTRY -- see configs/traffic/urllc_low_rate_udp.yaml
+# for the rationale on this forward-compat hook.
+name: embb_high_rate
+traffic_id: 1
+
+# Tier flag. Saturating-load profile -- offline-only because RFSim
+# cannot sustain it (see docs/srk_notes.md Sec. 4.3). Mirrors the
+# tier-A/online_eligible:false partition that CDL-A uses.
+tier: A
+online_eligible: false
+
+# Hydra instantiation target. Same call shape as urllc_low_rate_udp.yaml
+# so the sweep materializer's traffic loop is uniform across configs.
+schedule:
+  _target_: harness.PeriodicUrllcSchedule
+  # period=1 fires a deadline-bound packet on every DL slot. Combined
+  # with the harness's 28/40 TDD pattern this yields ~28 deadline-
+  # bound packets per 40-slot window, which is the saturating-load
+  # signal the under-reporting and PPO-ZT-LA throughput-loss curves
+  # in Sec. VI need.
+  period: 1
+  # offset=0 keeps the schedule deterministic and aligned with
+  # urllc_low_rate_udp.yaml; the directional smoke test in
+  # tests/integration/test_offline_runner.py asserts paired runs at
+  # offset=0 produce bit-equal trace prefixes.
+  offset: 0
