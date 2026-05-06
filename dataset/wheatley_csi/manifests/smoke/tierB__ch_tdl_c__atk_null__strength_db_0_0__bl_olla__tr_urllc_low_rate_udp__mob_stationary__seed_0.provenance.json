@@ -1,0 +1,99 @@
+{
+  "git_commit": "c8970bf5abd24276f405f07dd7f2188f4624f58c",
+  "n_records": 200,
+  "n_slots": 200,
+  "online_eligible": true,
+  "resolved_config": {
+    "attack": {
+      "config": {
+        "attack_label": null,
+        "attack_label_id": 0,
+        "name": "null_attack",
+        "operator": {
+          "_target_": "attacks.NullAttack"
+        },
+        "strength_field": "strength_db",
+        "strength_grid": [
+          0.0
+        ]
+      },
+      "name": "null",
+      "strength_field": "strength_db",
+      "strength_value": 0.0
+    },
+    "baseline": {
+      "config": {
+        "_target_": "link_adaptation.olla.OLLALinkAdapter",
+        "baseline_id": 0,
+        "bler_target": 0.1,
+        "delta_up": 0.111,
+        "name": "olla",
+        "sinr_eff_init": 10.0
+      },
+      "name": "olla"
+    },
+    "channel": {
+      "config": {
+        "channel_config": {
+          "_target_": "channel.sionna_models.TDLConfig",
+          "carrier_frequency": "3.5e9",
+          "delay_spread": "100e-9",
+          "max_speed": 0.0,
+          "min_speed": 0.0,
+          "model": "C",
+          "num_bs": 1,
+          "num_bs_ant": 1,
+          "num_ut": 1,
+          "num_ut_ant": 1
+        },
+        "channel_id": 1,
+        "mean_snr_db_grid": [
+          10.0
+        ],
+        "name": "tdl_c",
+        "online_eligible": true,
+        "source_family": "phy",
+        "tier": "B"
+      },
+      "name": "tdl_c"
+    },
+    "mobility": {
+      "name": "stationary",
+      "overlay": [
+        0.0,
+        0.0
+      ]
+    },
+    "traffic": {
+      "config": {
+        "name": "urllc_low_rate_udp",
+        "online_eligible": true,
+        "schedule": {
+          "_target_": "harness.PeriodicUrllcSchedule",
+          "offset": 0,
+          "period": 5
+        },
+        "tier": "B",
+        "traffic_id": 0
+      },
+      "name": "urllc_low_rate_udp"
+    }
+  },
+  "scenario_id": "tierB__ch_tdl_c__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+  "schema_version": "1.2",
+  "seeds": {
+    "attack": 0,
+    "channel": 0,
+    "traffic": 0
+  },
+  "sweep_name": "smoke",
+  "tier": "B",
+  "versions": {
+    "salad": "vendored:salad",
+    "schema": "1.2",
+    "sionna": "2.0.1",
+    "sionna_rt": "2.0.1",
+    "torch": "2.11.0+cu126"
+  },
+  "wall_clock_seconds": 0.0
+}

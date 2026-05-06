@@ -1,0 +1,111 @@
+{
+  "git_commit": "c8970bf5abd24276f405f07dd7f2188f4624f58c",
+  "n_records": 200,
+  "n_slots": 200,
+  "online_eligible": true,
+  "resolved_config": {
+    "attack": {
+      "config": {
+        "attack_label": "over_report",
+        "attack_label_id": 1,
+        "name": "over_report",
+        "operator": {
+          "_target_": "attacks.OverReportAttack",
+          "strength_db": 9.0
+        },
+        "strength_field": "strength_db",
+        "strength_grid": [
+          0.0,
+          3.0,
+          6.0,
+          9.0,
+          12.0,
+          15.0
+        ]
+      },
+      "name": "over_report",
+      "strength_field": "strength_db",
+      "strength_value": 9.0
+    },
+    "baseline": {
+      "config": {
+        "_target_": "link_adaptation.salad.SALADLinkAdapter",
+        "baseline_id": 1,
+        "bler_target": 0.1,
+        "bler_target_probe": 0.95,
+        "k_e": 0.02,
+        "learning_rate_init": 1.0,
+        "name": "salad",
+        "prob_probe": 0.15,
+        "rho_calibration": 0.25,
+        "score_window": 15,
+        "seed": 0,
+        "sinr_init_db": 10.0
+      },
+      "name": "salad"
+    },
+    "channel": {
+      "config": {
+        "channel_config": {
+          "_target_": "channel.sionna_models.TDLConfig",
+          "carrier_frequency": "3.5e9",
+          "delay_spread": "100e-9",
+          "max_speed": 0.0,
+          "min_speed": 0.0,
+          "model": "D",
+          "num_bs": 1,
+          "num_bs_ant": 1,
+          "num_ut": 1,
+          "num_ut_ant": 1
+        },
+        "channel_id": 2,
+        "mean_snr_db_grid": [
+          14.0
+        ],
+        "name": "tdl_d",
+        "online_eligible": true,
+        "source_family": "phy",
+        "tier": "B"
+      },
+      "name": "tdl_d"
+    },
+    "mobility": {
+      "name": "stationary",
+      "overlay": [
+        0.0,
+        0.0
+      ]
+    },
+    "traffic": {
+      "config": {
+        "name": "urllc_low_rate_udp",
+        "online_eligible": true,
+        "schedule": {
+          "_target_": "harness.PeriodicUrllcSchedule",
+          "offset": 0,
+          "period": 5
+        },
+        "tier": "B",
+        "traffic_id": 0
+      },
+      "name": "urllc_low_rate_udp"
+    }
+  },
+  "scenario_id": "tierB__ch_tdl_d__atk_over_report__strength_db_9_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+  "schema_version": "1.2",
+  "seeds": {
+    "attack": 0,
+    "channel": 0,
+    "traffic": 0
+  },
+  "sweep_name": "smoke",
+  "tier": "B",
+  "versions": {
+    "salad": "vendored:salad",
+    "schema": "1.2",
+    "sionna": "2.0.1",
+    "sionna_rt": "2.0.1",
+    "torch": "2.11.0+cu126"
+  },
+  "wall_clock_seconds": 0.0
+}

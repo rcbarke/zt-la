@@ -1,0 +1,135 @@
+{
+  "git_commit": "c8970bf5abd24276f405f07dd7f2188f4624f58c",
+  "n_scenarios": 12,
+  "scenarios": [
+    {
+      "error": null,
+      "n_records": 200,
+      "online_eligible": true,
+      "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_awgn__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
+      "scenario_id": "tierB__ch_awgn__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_awgn__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "tier": "B",
+      "wall_clock_seconds": 3.8247028768528253
+    },
+    {
+      "error": null,
+      "n_records": 200,
+      "online_eligible": true,
+      "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_awgn__atk_null__strength_db_0_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
+      "scenario_id": "tierB__ch_awgn__atk_null__strength_db_0_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_awgn__atk_null__strength_db_0_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "tier": "B",
+      "wall_clock_seconds": 0.9935088430065662
+    },
+    {
+      "error": null,
+      "n_records": 200,
+      "online_eligible": true,
+      "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_awgn__atk_over_report__strength_db_9_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
+      "scenario_id": "tierB__ch_awgn__atk_over_report__strength_db_9_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_awgn__atk_over_report__strength_db_9_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "tier": "B",
+      "wall_clock_seconds": 4.143735468154773
+    },
+    {
+      "error": null,
+      "n_records": 200,
+      "online_eligible": true,
+      "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_awgn__atk_over_report__strength_db_9_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
+      "scenario_id": "tierB__ch_awgn__atk_over_report__strength_db_9_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_awgn__atk_over_report__strength_db_9_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "tier": "B",
+      "wall_clock_seconds": 1.1838973329868168
+    },
+    {
+      "error": null,
+      "n_records": 200,
+      "online_eligible": true,
+      "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_c__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
+      "scenario_id": "tierB__ch_tdl_c__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_c__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "tier": "B",
+      "wall_clock_seconds": 4.088333673076704
+    },
+    {
+      "error": null,
+      "n_records": 200,
+      "online_eligible": true,
+      "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_c__atk_null__strength_db_0_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
+      "scenario_id": "tierB__ch_tdl_c__atk_null__strength_db_0_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_c__atk_null__strength_db_0_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "tier": "B",
+      "wall_clock_seconds": 1.234296364011243
+    },
+    {
+      "error": null,
+      "n_records": 200,
+      "online_eligible": true,
+      "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_c__atk_over_report__strength_db_9_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
+      "scenario_id": "tierB__ch_tdl_c__atk_over_report__strength_db_9_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_c__atk_over_report__strength_db_9_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "tier": "B",
+      "wall_clock_seconds": 4.092634270898998
+    },
+    {
+      "error": null,
+      "n_records": 200,
+      "online_eligible": true,
+      "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_c__atk_over_report__strength_db_9_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
+      "scenario_id": "tierB__ch_tdl_c__atk_over_report__strength_db_9_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_c__atk_over_report__strength_db_9_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "tier": "B",
+      "wall_clock_seconds": 0.9281661331187934
+    },
+    {
+      "error": null,
+      "n_records": 200,
+      "online_eligible": true,
+      "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_d__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
+      "scenario_id": "tierB__ch_tdl_d__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_d__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "tier": "B",
+      "wall_clock_seconds": 3.9895419769454747
+    },
+    {
+      "error": null,
+      "n_records": 200,
+      "online_eligible": true,
+      "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_d__atk_null__strength_db_0_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
+      "scenario_id": "tierB__ch_tdl_d__atk_null__strength_db_0_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_d__atk_null__strength_db_0_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "tier": "B",
+      "wall_clock_seconds": 1.1093561849556863
+    },
+    {
+      "error": null,
+      "n_records": 200,
+      "online_eligible": true,
+      "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_d__atk_over_report__strength_db_9_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
+      "scenario_id": "tierB__ch_tdl_d__atk_over_report__strength_db_9_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_d__atk_over_report__strength_db_9_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "tier": "B",
+      "wall_clock_seconds": 4.098471556091681
+    },
+    {
+      "error": null,
+      "n_records": 200,
+      "online_eligible": true,
+      "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_d__atk_over_report__strength_db_9_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
+      "scenario_id": "tierB__ch_tdl_d__atk_over_report__strength_db_9_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_d__atk_over_report__strength_db_9_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "tier": "B",
+      "wall_clock_seconds": 0.9283863641321659
+    }
+  ],
+  "schema_version": "1.2",
+  "sweep_name": "smoke",
+  "versions": {
+    "salad": "vendored:salad",
+    "schema": "1.2",
+    "sionna": "2.0.1",
+    "sionna_rt": "2.0.1",
+    "torch": "2.11.0+cu126"
+  }
+}
