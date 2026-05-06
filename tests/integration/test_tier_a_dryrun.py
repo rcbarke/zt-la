@@ -440,7 +440,7 @@ def test_rt_path_solver_cache_hit_rate(
     dryrun_outputs: dict[str, Any],
 ) -> None:
     """Acceptance gate (d): the CDL-A-RT path-solver cache hit-rate
-    on the dry-run matches the deterministic ``1 miss + 3 hits``
+    on the dry-run matches the deterministic ``1 miss + 7 hits``
     expected outcome.
 
     Sprint 6 wired the runner's :func:`_build_sinr_source` to
@@ -451,9 +451,25 @@ def test_rt_path_solver_cache_hit_rate(
     run sequentially in one worker process. They share the
     ``(scene, mobility, seed) = (urban_street_canyon, stationary, 0)``
     partition, so the path solver runs exactly once on the first
-    scenario and the remaining three lookups hit the process-local
-    cache. The aggregate across all 12 dryrun shards is therefore
-    exactly ``hits=3, misses=1``.
+    scenario.
+
+    Cache-lookup arithmetic. Each scenario triggers TWO
+    :func:`_rt_cache_get_or_build` calls:
+
+      1. :class:`SionnaRTSinrSource.__post_init__` calls
+         :meth:`_regenerate` once during construction.
+      2. :func:`harness.run_offline_multiue` calls
+         ``sinr_source.reset(seed)`` once per scenario at run start
+         (offline_runner.py line 1231), which re-invokes
+         :meth:`_regenerate`.
+
+    For 4 cdl_a_rt scenarios sharing one partition under n_jobs=1:
+    the very first construct misses; every subsequent lookup
+    (3 more constructs + 4 resets = 7) hits. So the aggregate
+    across all 12 dryrun shards is exactly ``hits=7, misses=1``.
+    cdl_a (PHY) and tdl_c (PHY) scenarios do not touch the RT
+    cache, so their provenance stamps the counter at the value it
+    held when their scenario completed.
 
     Pre-Sprint-6 history: this gate skipped because the runner used
     StochasticSinrSource for everything that was not AWGN, so the
@@ -468,13 +484,12 @@ def test_rt_path_solver_cache_hit_rate(
     provenance_files = sorted(out_root.glob("*.provenance.json"))
     assert provenance_files, "no provenance.json files to inspect"
 
-    # The hit-rate is process-local. Under ``--n-jobs 1`` (pinned in
-    # the fixture) the cache is shared across all 12 scenarios in a
-    # single worker process, so each provenance file records the
-    # SAME final aggregate state (the 12th scenario sees hits=3,
-    # misses=1; earlier scenarios see partial sums up to that). We
-    # take the maximum across all files because that's the final
-    # state after all scenarios completed.
+    # Per-scenario provenance records the counter AT THE TIME OF
+    # SCENARIO COMPLETION, not the final state. Under --n-jobs 1
+    # all 12 scenarios run in one process and share a single
+    # counter; we take the maximum across all files because that
+    # captures the final state (any scenarios after the last
+    # cdl_a_rt one still see the post-cdl_a_rt counter).
     max_hits = 0
     max_misses = 0
     seen_rt_block = 0
@@ -492,27 +507,31 @@ def test_rt_path_solver_cache_hit_rate(
     )
 
     # The 4 cdl_a_rt scenarios share one (scene, mobility, seed)
-    # partition. Under n_jobs=1 the path solver runs exactly once on
-    # the first cdl_a_rt scenario; the remaining 3 lookups are cache
-    # hits. cdl_a (PHY) and tdl_c (PHY) scenarios do NOT touch the RT
-    # cache.
+    # partition, and each scenario triggers 2 cache lookups (one in
+    # __post_init__, one in run_offline_multiue's reset). Under
+    # n_jobs=1 the first construct misses, and the remaining
+    # 3 constructs + 4 resets = 7 lookups all hit.
     assert max_misses == 1, (
         f"expected exactly 1 RT path-solver invocation across the dryrun "
-        f"(one cold-cache miss for the first cdl_a_rt scenario); got "
-        f"{max_misses}. If this is >1, the cache key is not stable "
+        f"(one cold-cache miss for the first cdl_a_rt scenario's construct); "
+        f"got {max_misses}. If this is >1, the cache key is not stable "
         f"across the 4 cdl_a_rt scenarios -- check that the partition "
         f"key in src/channel/sionna_rt_scenes.py::_rt_cache_key still "
-        f"covers (scene, mobility, seed). If this is 0, the runner "
-        f"silently fell back to a non-RT source -- check that "
-        f"_build_sinr_source is dispatching cdl_a_rt to the RT branch."
+        f"covers (scene, mobility, seed) and that "
+        f"_build_default_resource_grid()'s scalar fields are stable. If "
+        f"this is 0, the runner silently fell back to a non-RT source -- "
+        f"check that _build_sinr_source is dispatching cdl_a_rt to the RT "
+        f"branch via source_family='rt'."
     )
-    assert max_hits == 3, (
-        f"expected exactly 3 RT cache hits (the 2nd-4th cdl_a_rt "
-        f"scenarios hitting the partition cached by the 1st); got "
-        f"{max_hits}. If this is <3, joblib distributed the cdl_a_rt "
+    assert max_hits == 7, (
+        f"expected exactly 7 RT cache hits (3 cdl_a_rt constructs after "
+        f"the first miss + 4 resets called by run_offline_multiue); got "
+        f"{max_hits}. If this is <7, joblib distributed the cdl_a_rt "
         f"scenarios across multiple workers (the dispatch should be "
-        f"--n-jobs 1; check the dryrun_outputs fixture). If >3, an "
-        f"unexpected scenario is hitting the RT cache."
+        f"--n-jobs 1; check the dryrun_outputs fixture). If >7, an "
+        f"unexpected scenario is hitting the RT cache, or "
+        f"run_offline_multiue is calling reset() more than once per "
+        f"scenario."
     )
 
 

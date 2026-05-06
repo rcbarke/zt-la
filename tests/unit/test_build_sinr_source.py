@@ -462,3 +462,126 @@ class TestV1ChannelYAMLsAreGrounded:
                 f"{path.name} has source_family=rt but scene_preset="
                 f"{preset!r}; expected one of {sorted(known)}"
             )
+
+    def test_phy_channel_yamls_have_numeric_channel_config_fields(self) -> None:
+        """Sprint 6 regression gate: PyYAML safe_load parses
+        scientific-notation literals like ``3.5e9`` and ``100e-9`` as
+        STRINGS rather than floats under YAML 1.1, which causes
+        Sionna PHY to crash deep inside the channel constructor with
+        ``TypeError: unsupported operand type(s) for /: 'float' and 'str'``
+        (CDL) or ``TypeError: new(): invalid data type 'str'`` (TDL).
+
+        This test parses every PHY channel YAML and asserts that the
+        ``channel_config`` block's known-numeric fields parse as
+        ``int``/``float``. The shipped YAMLs use ``3.5e+9`` /
+        ``1.0e-7`` form to dodge the issue; this gate catches
+        regressions if a future YAML edit accidentally reintroduces
+        the bad form. Defense in depth alongside the runtime
+        coercion in :func:`scripts/01_generate_wheatley_csi.py::
+        _coerce_channel_config_numerics`.
+        """
+        import yaml
+
+        # Fields the dataclasses (AWGNConfig, TDLConfig, CDLConfig)
+        # consume as native floats. Listed here rather than imported
+        # so this test runs without Sionna.
+        numeric_fields = (
+            "carrier_frequency",
+            "delay_spread",
+            "min_speed",
+            "max_speed",
+        )
+        configs_root = _REPO_ROOT / "configs" / "channels"
+        for path in sorted(configs_root.glob("*.yaml")):
+            cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+            if str(cfg.get("source_family", "")).lower() != "phy":
+                continue
+            cc = cfg.get("channel_config")
+            if not isinstance(cc, dict):
+                continue
+            for key in numeric_fields:
+                if key not in cc:
+                    continue
+                val = cc[key]
+                if val is None:  # max_speed: null is allowed
+                    continue
+                assert isinstance(val, (int | float)) and not isinstance(val, bool), (
+                    f"{path.name}: channel_config.{key}={val!r} parsed as "
+                    f"{type(val).__name__}; expected int/float. PyYAML 5.x "
+                    "parses scientific notation like '3.5e9' as a string "
+                    "(YAML 1.1 requires both an explicit '+'/'-' after 'e' "
+                    "AND a decimal point in the mantissa). Use '3.5e+9' or "
+                    "'1.0e-7' style instead."
+                )
+
+
+# ---------------------------------------------------------------------------
+# (6) Defensive numeric coercion helper
+# ---------------------------------------------------------------------------
+
+
+class TestCoerceChannelConfigNumerics:
+    """Sprint 6 added :func:`_coerce_channel_config_numerics` as a
+    runtime safety net for the PyYAML scientific-notation issue
+    (see TestV1ChannelYAMLsAreGrounded above for the parse-time
+    detection gate). Even if a YAML edit reintroduces ``3.5e9``
+    style strings, the runner coerces them transparently before
+    handing the dict to :func:`hydra.utils.instantiate`.
+
+    This test class exercises the helper in isolation."""
+
+    def test_coerces_string_floats_to_floats(self, script_mod: Any) -> None:
+        block = {
+            "_target_": "channel.sionna_models.TDLConfig",
+            "carrier_frequency": "3.5e9",  # PyYAML-parsed-as-string
+            "delay_spread": "100e-9",  # likewise
+            "num_ut": 1,
+            "min_speed": 0.0,
+            "max_speed": None,
+            "model": "C",  # genuine string, must be preserved
+            "direction": "downlink",  # likewise
+        }
+        out = script_mod._coerce_channel_config_numerics(block)
+        assert isinstance(out["carrier_frequency"], float)
+        assert out["carrier_frequency"] == pytest.approx(3.5e9)
+        assert isinstance(out["delay_spread"], float)
+        assert out["delay_spread"] == pytest.approx(100e-9)
+        # Pass-through fields preserved
+        assert out["num_ut"] == 1
+        assert isinstance(out["num_ut"], int)
+        assert out["min_speed"] == 0.0
+        assert out["max_speed"] is None
+        assert out["model"] == "C"
+        assert out["direction"] == "downlink"
+        assert out["_target_"] == "channel.sionna_models.TDLConfig"
+
+    def test_passes_through_well_formed_block(self, script_mod: Any) -> None:
+        """No-op when every field is already correctly typed (the
+        post-fix shipped YAMLs)."""
+        block = {
+            "_target_": "channel.sionna_models.AWGNConfig",
+            "carrier_frequency": 3.5e9,  # already float
+            "num_ut": 1,
+        }
+        out = script_mod._coerce_channel_config_numerics(block)
+        assert out == block
+        assert isinstance(out["carrier_frequency"], float)
+
+    def test_does_not_coerce_non_numeric_strings(self, script_mod: Any) -> None:
+        """Strings that float() rejects are passed through verbatim."""
+        block = {
+            "_target_": "channel.sionna_models.TDLConfig",
+            "model": "C",
+            "direction": "downlink",
+        }
+        out = script_mod._coerce_channel_config_numerics(block)
+        assert out == block
+
+    def test_preserves_none(self, script_mod: Any) -> None:
+        """``max_speed: null`` parses as ``None`` and must stay
+        ``None`` -- TDLConfig/CDLConfig accept ``Optional[float]``
+        and the runner normalizes None to min_speed downstream."""
+        block = {"max_speed": None, "min_speed": 0.0}
+        out = script_mod._coerce_channel_config_numerics(block)
+        assert out["max_speed"] is None
+        assert out["min_speed"] == 0.0

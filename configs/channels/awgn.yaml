@@ -40,7 +40,14 @@ online_eligible: true
 # materializer wraps this in a SionnaPHYDrivenSinrSource at run time.
 channel_config:
   _target_: channel.sionna_models.AWGNConfig
-  carrier_frequency: 3.5e9
+  # NOTE: scientific notation MUST use the form ``<digits>.<digits>e[+-]<digits>``
+  # (explicit ``+``/``-`` after the ``e``, AND a decimal point in the
+  # mantissa). PyYAML 5.x's safe_load follows YAML 1.1, which parses
+  # ``3.5e9`` as a string rather than a float. Sionna PHY then crashes
+  # with "TypeError: unsupported operand type(s) for /: 'float' and 'str'"
+  # when the runner's :func:`_build_phy_driven_sinr_source` instantiates
+  # AWGNConfig with a string carrier_frequency. Use ``3.5e+9`` instead.
+  carrier_frequency: 3.5e+9
   num_ut: 1
   num_ut_ant: 1
   num_bs: 1

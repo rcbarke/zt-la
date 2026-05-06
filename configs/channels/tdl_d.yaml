@@ -21,13 +21,21 @@ online_eligible: true
 
 channel_config:
   _target_: channel.sionna_models.TDLConfig
-  carrier_frequency: 3.5e9
+  # NOTE: PyYAML safe_load parses "3.5e9" as a string under YAML 1.1
+  # (no explicit "+" after "e"). Use "3.5e+9" so it parses as a float;
+  # Sionna PHY otherwise crashes with "float / str" deep in the channel
+  # constructor. See configs/channels/awgn.yaml header comment.
+  carrier_frequency: 3.5e+9
   num_ut: 1
   num_ut_ant: 1
   num_bs: 1
   num_bs_ant: 1
   model: D
-  delay_spread: 100e-9
+  # delay_spread = 100 ns. Written as 1.0e-7 (math-equivalent) to
+  # dodge the same PyYAML scientific-notation issue described on
+  # carrier_frequency above ("100e-9" without a decimal point parses
+  # as a string).
+  delay_spread: 1.0e-7
   min_speed: 0.0
   max_speed: null
 

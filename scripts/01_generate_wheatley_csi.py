@@ -617,9 +617,13 @@ def _build_sinr_source(spec: ScenarioSpec, *, np_random_seed: int) -> Any:
         ``scene_preset`` (RT), ``mean_snr_db_grid``, etc.
     np_random_seed
         Per-scenario seed. Forwarded to the SINR source's ``seed``
-        constructor argument so paired honest-vs-attacked legs (which
-        share this scenario's seed) see bit-identical channel-grounded
-        trajectories.
+        constructor argument. The harness's
+        :func:`run_offline_multiue` later calls ``sinr_source.reset(
+        spec.seed)`` once at run start; ``np_random_seed`` should
+        equal ``spec.seed`` so the construct-time CFR matches the
+        post-reset CFR (both keyed on the same seed). The runner
+        currently always passes ``int(spec.seed)`` here, so this
+        equality holds by construction.
     """
     source_family = str(spec.channel_cfg.get("source_family", "analytic")).lower()
 
@@ -710,6 +714,50 @@ def _build_sinr_config(spec: ScenarioSpec) -> Any:
     return PhyDrivenSinrConfig(mean_snr_db=mean_db)
 
 
+def _coerce_channel_config_numerics(channel_config_block: dict[str, Any]) -> dict[str, Any]:
+    """Coerce string-typed numeric fields in a channel_config block.
+
+    Rationale. PyYAML 5.x's ``safe_load`` follows YAML 1.1, which
+    parses scientific notation like ``3.5e9`` and ``100e-9`` as
+    *strings* rather than floats (the YAML 1.1 float regex requires
+    both an explicit ``+``/``-`` after ``e`` AND a decimal point in
+    the mantissa). Sionna PHY's TDL/CDL constructors then crash deep
+    inside the path with ``TypeError: unsupported operand type(s)
+    for /: 'float' and 'str'`` (CDL) or
+    ``TypeError: new(): invalid data type 'str'`` (TDL), because
+    they consume ``carrier_frequency`` / ``delay_spread`` as native
+    floats. The shipped channel YAMLs have been corrected to use
+    ``3.5e+9`` / ``1.0e-7`` form, but this defensive helper is the
+    second line of defense: any future YAML edit that reintroduces
+    the bad form gets transparently coerced here rather than
+    crashing four call frames deep in Sionna.
+
+    Coercion rules:
+
+    * Any string value that can be parsed by :func:`float` is
+      coerced to a Python float.
+    * Non-string values are passed through unchanged (so existing
+      ``int`` / ``float`` / ``None`` / ``bool`` fields are
+      preserved).
+    * Strings that are NOT numeric (e.g. ``_target_``, ``model``,
+      ``direction``) are passed through unchanged so the
+      Hydra-instantiable target marker and Literal-typed fields
+      are not mangled.
+    """
+    coerced: dict[str, Any] = {}
+    for key, value in channel_config_block.items():
+        if isinstance(value, str):
+            try:
+                coerced[key] = float(value)
+            except ValueError:
+                # Non-numeric string -- pass through. Examples:
+                # ``_target_``, ``model: "A"``, ``direction: "downlink"``.
+                coerced[key] = value
+        else:
+            coerced[key] = value
+    return coerced
+
+
 def _build_phy_driven_sinr_source(spec: ScenarioSpec, *, np_random_seed: int) -> Any:
     """Construct a :class:`SionnaPHYDrivenSinrSource` from ``spec``.
 
@@ -717,10 +765,15 @@ def _build_phy_driven_sinr_source(spec: ScenarioSpec, *, np_random_seed: int) ->
     ``hydra.utils.instantiate`` so the runner does not need to know
     whether it got an :class:`AWGNConfig`, :class:`TDLConfig`, or
     :class:`CDLConfig`. The source's ``__post_init__`` runs
-    ``generate_cfr`` for ``n_slots`` slots up front; subsequent
-    ``reset(seed)`` calls (one per paired-leg) re-run with the new
-    seed so honest and attacked legs share the same channel-grounded
-    trajectory.
+    ``generate_cfr`` for ``n_slots`` slots up front; the harness's
+    :func:`run_offline_multiue` then calls ``reset(seed)`` once per
+    scenario at run start (offline_runner.py line 1231), which
+    re-invokes ``generate_cfr`` with the same seed -- so PHY-driven
+    construction-then-run pays the CFR cost twice per scenario. RT-
+    driven scenarios amortize the second call via the process-local
+    path-solver cache (:func:`_build_rt_driven_sinr_source`); PHY-
+    driven sources have no equivalent shared cache, so this 2x cost
+    is the current PHY budget item.
     """
     # Validate the channel_config block BEFORE the heavy imports so a
     # YAML-shape error surfaces clearly on hosts that lack hydra /
@@ -738,6 +791,10 @@ def _build_phy_driven_sinr_source(spec: ScenarioSpec, *, np_random_seed: int) ->
 
     from channel import SionnaPHYDrivenSinrSource
 
+    # Defensive coercion: cast any string-typed numeric fields to
+    # floats. See :func:`_coerce_channel_config_numerics` for the
+    # PyYAML scientific-notation rationale.
+    channel_config_block = _coerce_channel_config_numerics(channel_config_block)
     channel_config = hutils.instantiate(channel_config_block)
     resource_grid = _build_default_resource_grid()
     return SionnaPHYDrivenSinrSource(

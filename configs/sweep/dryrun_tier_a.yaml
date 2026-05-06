@@ -8,11 +8,15 @@
 # CDL-A path-solving / scene-aware overhead was unmeasured before
 # this dry-run because the smoke never touches a Tier-A scenario.
 #
-# Grid (post-DEVELOPMENT.md Sprint 5.5 spec):
+# Grid (post-Sprint-6 spec):
 #
-#     {cdl_a, tdl_c} x {null, over_report@6dB} x {olla, salad}
+#     {cdl_a, cdl_a_rt, tdl_c} x {null, over_report@6dB} x {olla, salad}
 #     x urllc_low_rate_udp x stationary x seed=0
-#     = 8 scenarios
+#     = 12 scenarios
+#
+# Sprint 6 added cdl_a_rt to fire the RT path-solver cache hit-rate
+# gate non-vacuously (test_tier_a_dryrun.py::test_rt_path_solver_cache_hit_rate);
+# the original Sprint 5.5 dryrun was 8 scenarios with cdl_a + tdl_c only.
 #
 # Why these axes
 # --------------
