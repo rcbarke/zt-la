@@ -1,5 +1,5 @@
 # =============================================================================
-# Phase 3 Sprint 5 -- Wheatley-CSI v1 sweep grid
+# Phase 3 Sprint 5 (rev. post-smoke) -- Wheatley-CSI v1 sweep grid
 # =============================================================================
 # Declarative specification of the ``channels x attacks x strengths x
 # baselines x mobility x traffic x seeds`` Cartesian product that
@@ -26,16 +26,31 @@
 # provenance.json so Sprint 6's online-replay script can filter to
 # the SRK-eligible subset without re-reading this file.
 #
-# Calibration
-# -----------
+# Calibration (rev. post-Sprint-5-smoke)
+# --------------------------------------
+# The Sprint 5 smoke (12 scenarios, Tier-B SISO/AWGN-TDL only) ran
+# in 30.6 s serial worst-case (4.14 s max single scenario; OLLA
+# 4.04 s mean, SALAD 1.06 s mean), 165x under the 5-min CI budget.
+# That headroom is **Tier-B-specific** -- Tier-A's CDL-A path
+# solving, MU-MIMO, multi-UE, scene-aware mobility, and eMBB
+# saturation are unmeasured. We therefore expand only Tier-B and
+# leave Tier-A axes pinned to the original docs/reproducing_results.md
+# Sec. 3.1 budget (~9-13 h overnight on RTX 6000 Ada). Sprint 5.5
+# calibrates Tier-A wall-clock empirically and revisits this file
+# before the overnight kicks off; if Sprint 5.5 surfaces an OLLA-
+# perf fix or a Tier-A budget revision, only the Tier-A block below
+# changes.
+#
 # Per ``docs/reproducing_results.md`` Sec. 3.1, this grid materializes
-# ~2,300 scenarios total (Tier-A ~1,800 + Tier-B ~500), each running
-# ``n_slots`` slots, completing inside an overnight RTX 6000 Ada
-# wall-clock budget of ~9-13 hours dominated by Sionna RT path
-# solving on the future CDL/scene-aware variants. Strengths are NOT
-# enumerated here: each attack YAML carries its own ``strength_grid``
-# (or ``codebook_sweep`` for PMI), and the sweep materializer expands
-# them in-place per the ``strength_field`` declared by that attack.
+# ~3,200 scenarios total (Tier-A ~1,872 + Tier-B ~1,305), each running
+# ``n_slots`` slots, completing inside the same overnight RTX 6000 Ada
+# budget; Tier-B grew from ~500 -> ~1,300 scenarios (+5 seeds, +1
+# harq_tamper strength) and lands in ~7 min parallel wall-clock per
+# Sprint 5 smoke timing, so the overall budget is still Tier-A-bound.
+# Strengths are NOT enumerated here: each attack YAML carries its own
+# ``strength_grid`` (or ``codebook_sweep`` for PMI), and the sweep
+# materializer expands them in-place per the ``strength_field``
+# declared by that attack.
 #
 # Hydra usage
 # -----------
@@ -58,12 +73,18 @@
 # Sweep identity. The output_root and manifest filename are derived
 # from this name so the v1 / v2 / etc. lineage is filesystem-visible.
 name: v1
-description: Wheatley-CSI Phase 3 Sprint 5 full sweep -- Tier-A offline + Tier-B online-eligible.
+description: Wheatley-CSI Phase 3 Sprint 5 full sweep -- Tier-A offline + Tier-B online-eligible (post-smoke seed expansion).
 
 # Per-scenario slot budget. 200 slots is the Sprint 7 acceptance-gate
 # default (long enough for OLLA's offset to settle and for SALAD's
 # bias-score window to fill, short enough to keep Tier-A under the
 # overnight wall-clock budget). Smoke runs override to the same 200.
+# A per-tier n_slots split (Tier-B 400 for SRK-replay fidelity,
+# Tier-A 200 for budget) was considered post-smoke and rejected:
+# the materializer reads a single global n_slots (src/harness/sweep.py
+# line ~778) so a tier split is a Sprint 5.5 code change, not a
+# config-only tweak, and SRK-replay slot-count needs are not yet
+# established empirically.
 n_slots: 200
 
 # Output path. Per-scenario shards land at
@@ -74,17 +95,34 @@ output_root: dataset/wheatley_csi/manifests/v1/
 # HDF5 compression. ``gzip`` cuts shard size from ~4 MB to ~1 MB at
 # the cost of ~10 percent generation time (docs/reproducing_results.md
 # Sec. 3.1). Set to ``null`` for fastest generation when disk is not
-# a constraint.
+# a constraint. With ~3,200 shards at ~1 MB compressed, the v1
+# manifest occupies ~3.2 GB on disk; uncompressed would push past
+# the 12 GB overnight scratch budget.
 hdf5_compression: gzip
 
 # Reproducibility seeds. Each entry seeds NumPy's legacy global RNG
 # *and* the per-scenario Bernoulli draws inside HARQTamperAttack /
 # PMIRandomizeAttack via the ``operator.seed`` field of those
-# attacks. Two seeds is enough variability for paired-RUE confidence
-# intervals on Tier-B; Tier-A uses a single seed because its sheer
-# axis count provides the statistical mass.
+# attacks.
+#
+# Tier-B was bumped from 2 -> 5 seeds post-Sprint-5-smoke (rationale
+# in the Calibration block above): with the smoke headroom
+# concentrated entirely on Tier-B's SISO scenarios, the cheapest way
+# to upgrade Sprint 7's directional-inequality gates from
+# point-estimate to CI-based statements is to give every (channel,
+# attack, baseline, strength) cell n=5 paired runs. 5 seeds is the
+# minimum for a credible 95% paired bootstrap CI on RUE_waste while
+# staying inside the smoke's parallel-wall-clock envelope (~7 min on
+# 8-core loky vs. ~3 min at 2 seeds; Tier-A is unaffected).
+#
+# Tier-A stays at 1 seed because the Tier-A axis count (channels x
+# attacks x strengths x baselines x traffic x mobility = 1872) gives
+# the Phase 4 attack-impact figures their statistical mass already,
+# and adding a second seed would double the overnight budget without
+# a measured basis. Sprint 5.5 revisits this once the empirical
+# Tier-A per-scenario wall-clock is in hand.
 seeds_tier_a: [0]
-seeds_tier_b: [0, 1]
+seeds_tier_b: [0, 1, 2, 3, 4]
 
 # Mobility profiles. Inline because there are only two and they
 # materialize as overrides on the channel YAMLs' ``min_speed`` /
@@ -114,6 +152,11 @@ mobility_profiles:
 # AWGN/TDL entries are included so paired Tier-A vs. Tier-B
 # comparisons can hold the channel fixed and vary only the
 # online-eligible axes (eMBB traffic, mobility).
+#
+# UNCHANGED post-Sprint-5-smoke: the smoke timing data does not
+# bear on Tier-A's path-solver-bound runtime, and the spec's 9-13 h
+# overnight projection remains the budget ceiling. Sprint 5.5
+# revisits this block after a 4-8 scenario Tier-A dry run.
 tier_a:
   channels:
     - awgn
@@ -155,6 +198,13 @@ tier_a:
 # online_eligible: true in its component YAML; Sprint 6's online-
 # replay script will filter the manifest to scenarios whose tier flag
 # is "B" and re-run them through SRK without regenerating the dataset.
+#
+# Cardinality: 3 ch x 29 (attack,strength) x 3 bl x 1 tr x 1 mob x 5 sd = 1305.
+# The 29 (attack,strength) entries are: null=1, over_report=6,
+# under_report=6, oscillatory=5, targeted_tail=5, harq_tamper=6
+# (the 6th harq_tamper strength is p_flip=0.15, added post-smoke
+# to fill the geometric gap between 0.10 and 0.25 -- see
+# configs/attacks/harq_tamper.yaml for the rationale).
 tier_b:
   # AWGN, TDL-C, TDL-D are the three SISO-faithful channels per
   # docs/srk_notes.md Sec. 4.4. CDL-A is excluded.

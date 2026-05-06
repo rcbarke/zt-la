@@ -129,12 +129,187 @@ I'd run Phase 3 as eight gated sprints, each ending in either a unit-test gate, 
 
 **Sprint 5 — Hydra sweep + dataset generation script (~2 days).** Land `scripts/01_generate_wheatley_csi.py` driven by Hydra, sweeping over `channels × attacks × strengths × baselines × mobility × traffic × seeds`. The sweep grid is materialized in `configs/sweep/v1.yaml` and respects the tiered design: Tier-A configs include MU-MIMO / multi-UE / CDL-A / scene-aware with `online_eligible: false`; Tier-B configs are constrained to SISO / single-UE / AWGN-TDL-C-TDL-D / low-rate UDP with `online_eligible: true`. Each scenario emits an HDF5 shard plus a per-scenario `provenance.json` that records the resolved Hydra config, the git commit hash, the Sionna / Sionna RT versions, and the channel/attack/traffic seeds. The script is parallelized via `joblib` over scenarios (each scenario is one subprocess; within a scenario the runner is single-threaded so trace order is deterministic) so the full sweep fits inside a single overnight run on an RTX 6000 Ada per the `docs/reproducing_results.md` budget. Smoke test: `scripts/01_generate_wheatley_csi.py --smoke` produces a 12-scenario subset (3 channels × 2 attacks × 2 baselines, single seed, 200 slots each) in under five minutes, and the resulting manifest passes Sprint 7's acceptance gates.
 
-**Sprint 6 — CIR translator + SRK-eligible subset (~1.5 days).** Build `src/channel/cir_translator.py` to convert Sionna RT CIR exports into the SRK file-loader binary format documented in the SRK Channel Emulator guide: a `config.json` carrying `num_taps`, `num_cirs`, `sigma_scaling`, `sigma_max`, plus a `cirs.bin` whose entries match the documented packed layout (`float norm; float taps[num_taps*2]; uint16_t tap_indices[num_taps]`). The translator must (a) resample the Sionna RT CIR to the SRK tap grid, (b) clip tap delays to the 256-sample SRK ceiling and report the delay-spread truncation in metadata, (c) normalize amplitudes to stay within RFSim scaling limits with explicit gain-normalization annotations, (d) preserve the channel/scenario/seed metadata so a Tier-B online run can be paired with its offline counterpart by manifest lookup. Validate against the SRK pass-through CIR (`plugins/channel_emulation/data/pass_through_cir/`) as the round-trip soundness reference: a unity-gain single-tap Sionna RT export, run through the translator, must reproduce SRK's pass-through binary byte-for-byte. Smoke test: `tests/srk/test_cir_translator.py` covers (a) pass-through round-trip soundness, (b) a 16-tap TDL-C CIR translation produces a binary the SRK file loader's reference Python parser accepts, (c) 257-tap CIRs raise a clear truncation error rather than silently corrupting, (d) the SRK-eligible subset of Wheatley-CSI's manifest yields a non-empty translation output with the per-scenario metadata fully preserved. This sprint is flagged as the most fragile in the phase per `docs/srk_notes.md` §6, so plan a half-day buffer for SRK-format edge cases.
+# Phase 3 Sprint 5.5 / 6 / 7 — Revised Strategy (post-smoke)
 
-**Sprint 7 — manifest, HDF5 sharding, and acceptance gates (~1½ days).** Land the manifest format in `dataset/wheatley_csi/manifests/v1/manifest.json`: a JSON document that lists every scenario shard with its SHA-256, its scenario tuple (channel, attack, strength, baseline, mobility, traffic, seeds), its `online_eligible` flag, the slot count, the Phase 3 schema version, and the git commit hash that produced it. The acceptance gates are run by `scripts/infra/check_dataset.py manifest.json` and consist of: (a) the **Boccuzzi RUE regression** must hold on the AWGN+OLLA+null shard at the documented assumptions (~0.47 ± 0.02), inheriting the Phase 2 gate; (b) the **directional-signature gates** from `tests/integration/test_offline_runner.py` must hold across the full sweep, with the SALAD-vanilla branch asserting structural CSI-immunity at the MCS layer and the SALAD-CQI / OLLA branches asserting the OLLA-style directional inequalities; (c) the **RI-tampering signature gate** asserts that under `ri_inflate.6dB` on a multi-rank scenario, the rank-honest-vs-attacked column shows ≥ 90% perturbation coverage — the test that vanilla SALAD's MCS-immunity does not generalize to rank decisions; (d) the **HARQ-tampering signature gate** asserts that under `harq_tamper.p=0.2` on vanilla SALAD, the `mcs` column *does* diverge from the paired null leg (because HARQ is SALAD's only input) — the empirical anchor for the paper's "displaced threat surface" claim; (e) the **multi-UE Jain-fairness sanity** asserts that the PF allocator on a 4-UE Sionna RT urban-canyon scene reaches a Jain index in [0.85, 1.0] before any attack, a soft regression baseline against the MARL paper's matched-channel numbers; (f) **manifest-checksum integrity** verifies every shard's recorded SHA-256 against its on-disk content. Once these gates pass, Wheatley-CSI v1 is frozen: the manifest gets a version tag, a release archive is written, and the manifest hash is the input to every downstream Phase 5 / Phase 7 / Phase 9 run.
+The Sprint 5 smoke landed cleanly (645/645 unit + integration green; 12 Tier-B
+scenarios materialized in 30.6 s serial / 4.14 s max-single-scenario, 165× under
+the 5-min CI budget) and surfaced two pieces of runtime data that were not
+visible before the live run: a 4× OLLA-vs-SALAD per-scenario wall-clock gap on
+identical Tier-B SISO channels, and zero observed cost on the Tier-A
+path-solver-bound scenarios because the smoke does not exercise them. The
+revisions below take both signals into account: Sprint 5.5 is inserted as a
+calibration gate that converts assumed Tier-A wall-clock into measured Tier-A
+wall-clock before the overnight commits, Sprint 6 is mechanically unchanged but
+re-budgeted against the +801-scenario Tier-B expansion (`seeds_tier_b: [0..4]`,
+`harq_tamper.strength_grid` gains `p_flip=0.15`), and Sprint 7's acceptance
+gates are tightened from point-estimate to confidence-interval statements so
+the seed mass introduced in `configs/sweep/v1.yaml` is actually consumed by the
+Sprint 7 gate code rather than averaged-then-discarded.
 
-#### What this leaves to Phase 4 and beyond
+## Phase 3 — Wheatley-CSI Dataset Generation (rev. post-smoke)
 
-Phase 4 (RQ1 attack-impact analysis) replays the Wheatley-CSI v1 traces through `scripts/02_run_attack_impact.py` and produces the BLER / outage / MCS-stability / RUE figures of the paper's Fig. 3(a, d) — no new harness work, only aggregation and plotting. Phase 5 (the verifier) consumes the trace shards directly via the schema's HDF5 reader and trains the four ablation configurations against the tampering-class labels Phase 3 produces; the multi-rank columns landed in Sprint 0 are exactly the features the verifier's RI-plausibility head will read. Phase 7 (PPO) uses the same shards as offline replay buffers and uses the verifier checkpoint from Phase 5 to score reported CSI online; the multi-UE / scene-aware Tier-A scenarios are where PPO's reward landscape becomes interesting (the MARL paper's matched-channel evaluation protocol gives us the reproducibility template). Phase 9 (SRK online) pulls the Tier-B subset by manifest lookup, runs the CIR translator on each scenario's exported CIR, and replays one or two scenarios against the live SRK gNB — the cherry-picked online validation that demonstrates the offline-grown defense actually behaves the same way at scheduler-time on real hardware.
+**Sprint 5.5 — calibration and Tier-A wall-clock dry run (~½ day).** The
+Sprint 5 smoke supplied per-scenario runtime data for Tier-B only; the v1
+overnight commit also depends on Tier-A's CDL-A path-solving / MU-MIMO /
+scene-aware wall-clock, which is currently a docstring projection rather than
+a measured number. Sprint 5.5 measures it and acts on the result. Concretely:
+(a) profile the OLLA `select_mcs` inner loop with `cProfile` against a
+single-scenario Tier-B run on TDL-C+null+OLLA to localize the 4× gap surfaced
+in the Sprint 5 smoke (the most likely offender per `src/link_adaptation/olla.py`
+inspection is per-slot re-instantiation of the SINR-eff lookup table; cache
+it at `__init__` if confirmed); (b) run a curated 8-scenario Tier-A dry-run
+sweep —`{cdl_a, tdl_c} × {null, over_report.6dB} × {olla, salad} × seed=0`
+on the actual RTX 6000 Ada — through the existing
+`scripts/01_generate_wheatley_csi.py` runner with `n_slots=200` and record
+per-scenario wall-clock to a `dataset/wheatley_csi/manifests/dryrun_tier_a/`
+subdirectory; (c) extrapolate to the full Tier-A grid (1,872 scenarios under
+the post-smoke v1) and confirm the result fits inside the
+`docs/reproducing_results.md` Sec. 3.1 9–13 h budget envelope on the workstation
+GPU. Smoke test: `pytest tests/integration/test_tier_a_dryrun.py` (new) asserts
+(a) all 8 Tier-A dry-run scenarios produce shards that pass the same Phase 3
+schema round-trip checks Sprint 5's `TestPhase3SchemaExtensions` already
+exercises, (b) per-scenario wall-clock is recorded in each provenance.json's
+`wall_clock_seconds` field as a non-zero value (the field is currently the
+deterministic-zero sentinel for Sprint 5 bit-equality reasons; Sprint 5.5
+introduces a sibling `dryrun_wall_clock_seconds` field that does *not*
+participate in the bit-equality contract), (c) the OLLA cProfile output
+contains no per-slot allocation hot spot above 5% of total runtime, (d) the
+CDL-A path-solver cache hit-rate logged by `src/channel/sionna_rt_scenes.py`
+exceeds 0.9 across the dry-run (this is the same `test_rt_shared_cache`
+contract validated in Sprint 5 as a synthetic test, lifted here to the live
+scene). If (c) or the (b) extrapolation projects > 16 h, Sprint 5.5 lands the
+OLLA fix or revises `seeds_tier_a` / Tier-A `mobility` axes in
+`configs/sweep/v1.yaml` *before* the overnight commits; if it projects under
+budget with the OLLA gap unfixed, the OLLA optimization is filed as a Phase 4
+prerequisite rather than a Phase 3 blocker. This sprint is the gate that
+converts the Sprint 5 smoke confidence ("the runner is correct") into the
+v1-overnight confidence ("the runner is correct *and* finishes inside the
+budget on the actual hardware"). It does not touch the trace schema, the
+manifest format, or any acceptance-gate semantics, so it can land between
+Sprints 5 and 6 without affecting the downstream sequencing.
 
-The two highest-leverage Phase 3 design decisions are (1) the **tiered offline / SRK-eligible split** — committing to MU-MIMO / scene-aware / multi-UE offline rather than artificially throttling to SRK's SISO single-UE envelope, which is what unlocks the verifier's RI-plausibility ablation and the PPO actor's rank-bounded action space — and (2) **HARQ tampering as a first-class attack class** — committing to evaluate the displaced threat surface that the SALAD-immunity finding from Phase 2 surfaces, so the paper's Zero-Trust framing has empirical purchase against both CSI consumers (OLLA, SALAD-CQI) and HARQ consumers (vanilla SALAD).
+**Sprint 6 — CIR translator + SRK-eligible subset.** Approx. 1.5 days, +0.5 day buffer for Tier-B-volume rebudget. Build `src/channel/cir_translator.py` to convert.
+Sionna RT CIR exports into the SRK file-loader binary format documented in the
+SRK Channel Emulator guide: a `config.json` carrying `num_taps`, `num_cirs`,
+`sigma_scaling`, `sigma_max`, plus a `cirs.bin` whose entries match the
+documented packed layout (`float norm; float taps[num_taps*2]; uint16_t
+tap_indices[num_taps]`). The translator must (a) resample the Sionna RT CIR
+to the SRK tap grid, (b) clip tap delays to the 256-sample SRK ceiling and
+report the delay-spread truncation in metadata, (c) normalize amplitudes to
+stay within RFSim scaling limits with explicit gain-normalization annotations,
+(d) preserve the channel/scenario/seed metadata so a Tier-B online run can be
+paired with its offline counterpart by manifest lookup. Validate against the
+SRK pass-through CIR (`plugins/channel_emulation/data/pass_through_cir/`) as
+the round-trip soundness reference: a unity-gain single-tap Sionna RT export,
+run through the translator, must reproduce SRK's pass-through binary
+byte-for-byte. The post-smoke Tier-B expansion (504 → 1,305 scenarios from
+`seeds_tier_b: [0..4]` and the `harq_tamper.p=0.15` addition) means Sprint 6's
+SRK-eligible subset grows ~2.6× — the translator must therefore be batch-aware
+and translate the full Tier-B set in a single `joblib`-parallel pass from
+`scripts/06_eval_resilient_la.py` rather than the per-scenario loop that was
+adequate at 504 shards; the translation cost is dominated by Sionna RT CIR
+deserialization rather than the format conversion itself, so the parallel
+pass must amortize the deserialization across `loky` workers (the same
+`test_rt_shared_cache::test_loky_serial_amortization` contract Sprint 5
+validated, applied here at translation time). Smoke test:
+`tests/srk/test_cir_translator.py` covers (a) pass-through round-trip soundness,
+(b) a 16-tap TDL-C CIR translation produces a binary the SRK file loader's
+reference Python parser accepts, (c) 257-tap CIRs raise a clear truncation
+error rather than silently corrupting, (d) the SRK-eligible subset of
+Wheatley-CSI's manifest yields a non-empty translation output with the
+per-scenario metadata fully preserved, (e) the batch translator processes the
+full 1,305-scenario Tier-B subset in under 4 minutes parallel wall-clock on the
+reference workstation (this number is the post-smoke Tier-B parallel
+equivalent; if Sprint 5.5 surfaces an OLLA fix that materially shifts Tier-B
+generation time, this acceptance number is revised before Sprint 6 closes).
+This sprint is flagged as the most fragile in the phase per
+`docs/srk_notes.md` Sec. 6, so plan a half-day buffer for SRK-format edge
+cases — the Tier-B-volume rebudget does not consume that buffer.
+
+**Sprint 7 — manifest, HDF5 sharding, and CI-based acceptance gates.** ~1.5 days. Land the manifest format in
+`dataset/wheatley_csi/manifests/v1/manifest.json`: a JSON document that lists
+every scenario shard with its SHA-256, its scenario tuple (channel, attack,
+strength, baseline, mobility, traffic, seeds), its `online_eligible` flag, the
+slot count, the Phase 3 schema version, and the git commit hash that produced
+it. The acceptance gates are run by `scripts/infra/check_dataset.py
+manifest.json` and consist of: (a) the **Boccuzzi RUE regression** must hold
+on the AWGN+OLLA+null shards at the documented assumptions, with the gate
+tightened from the Phase 2 `0.47 ± 0.02` point-estimate band to a paired
+bootstrap 95% CI on `RUE_avg` over the 5 Tier-B seeds (lower CI bound ≥ 0.45,
+upper CI bound ≤ 0.49), inheriting the Phase 2 factory
+`RUEParams.boccuzzi_example()` Sprint 5 already validated; (b) the
+**directional-signature gates** from
+`tests/integration/test_offline_runner.py::test_directional_rue_signatures`
+are lifted from per-scenario point-estimate to a paired-bootstrap CI form —
+the inequality `RUE_waste(over_report, OLLA, ch) > RUE_waste(over_report,
+SALAD, ch)` must hold with the lower bound of the 95% paired-CI on the
+OLLA-minus-SALAD difference strictly positive on every Tier-B channel, and
+analogously for `salad_cqi` against `salad` on the same channels (the
+SALAD-vanilla branch asserts structural CSI-immunity at the MCS layer; the
+SALAD-CQI / OLLA branches assert the OLLA-style directional inequalities; the
+5-seed Tier-B mass introduced in `configs/sweep/v1.yaml` is what makes the CI
+form tractable inside Sprint 7's wall-clock budget); (c) the **RI-tampering
+signature gate** asserts that under `ri_inflate.6dB` on a multi-rank Tier-A
+scenario, the rank-honest-vs-attacked column shows ≥ 90% perturbation coverage
+— the test that vanilla SALAD's MCS-immunity does not generalize to rank
+decisions; (d) the **HARQ-tampering signature gate** asserts that under
+`harq_tamper.p=0.20` on vanilla SALAD, the `mcs` column diverges from the
+paired null leg in mean absolute distance with the lower 95% CI bound strictly
+greater than the corresponding `harq_tamper.p=0.05` divergence (this is the
+inflection-resolution claim the `p_flip=0.15` grid point added in
+`configs/attacks/harq_tamper.yaml` exists to support — without the
+interpolation point at 0.15, the Phase 4 attack-impact figure cannot
+distinguish a smooth divergence-with-strength curve from a step discontinuity,
+and Sprint 7's gate (d) is the empirical anchor for the paper's "displaced
+threat surface" claim); (e) the **multi-UE Jain-fairness sanity** asserts that
+the PF allocator on a 4-UE Sionna RT urban-canyon Tier-A scene reaches a Jain
+index in [0.85, 1.0] before any attack, a soft regression baseline against the
+MARL paper's matched-channel numbers; (f) **manifest-checksum integrity**
+verifies every shard's recorded SHA-256 against its on-disk content; and
+(g) the **bit-equality regression gate** verifies that re-running
+`scripts/01_generate_wheatley_csi.py --smoke` against the Sprint-5-tagged
+commit (`c8970bf5...`) produces 12 provenance.json files byte-equal to the
+ones written by the live Sprint 5 smoke run (`wall_clock_seconds=0.0` sentinel
+intact, sorted keys, trailing newline, all axes recorded), so any future
+commit's regression-gate failure is localizable to a specific provenance
+field rather than a checksum-of-checksums delta — this gate did not exist in
+the original Sprint 7 plan and is added here because Sprint 5 produced the
+first concrete bit-equal anchor the rest of Phase 3 / Phase 4 / Phase 7 will
+regress against. Once gates (a)–(g) pass, Wheatley-CSI v1 is frozen: the
+manifest gets a version tag, a release archive is written, and the manifest
+hash is the input to every downstream Phase 5 / Phase 7 / Phase 9 run.
+
+#### What this leaves to Phase 4 and beyond (unchanged from original plan)
+
+Phase 4 (RQ1 attack-impact analysis) replays the Wheatley-CSI v1 traces
+through `scripts/02_run_attack_impact.py` and produces the BLER / outage /
+MCS-stability / RUE figures of the paper's Fig. 3(a, d) — no new harness
+work, only aggregation and plotting; the post-smoke Tier-B 5-seed mass means
+Phase 4's RUE curves come with native paired-CI shading rather than
+single-seed point estimates. Phase 5 (the verifier) consumes the trace
+shards directly via the schema's HDF5 reader and trains the four ablation
+configurations against the tampering-class labels Phase 3 produces; the
+multi-rank columns landed in Sprint 0 are exactly the features the verifier's
+RI-plausibility head will read. Phase 7 (PPO) uses the same shards as
+offline replay buffers and uses the verifier checkpoint from Phase 5 to
+score reported CSI online; the multi-UE / scene-aware Tier-A scenarios are
+where PPO's reward landscape becomes interesting. Phase 9 (SRK online) pulls
+the Tier-B subset by manifest lookup, runs the CIR translator on each
+scenario's exported CIR (Sprint 6's batch-aware path), and replays one or
+two scenarios against the live SRK gNB.
+
+The two highest-leverage Phase 3 design decisions remain unchanged
+post-smoke: (1) the **tiered offline / SRK-eligible split** — committing to
+MU-MIMO / scene-aware / multi-UE offline rather than artificially throttling
+to SRK's SISO single-UE envelope, which is what unlocks the verifier's
+RI-plausibility ablation and the PPO actor's rank-bounded action space —
+and (2) **HARQ tampering as a first-class attack class** — committing to
+evaluate the displaced threat surface that the SALAD-immunity finding from
+Phase 2 surfaces. The post-smoke revisions add a third, lower-leverage
+decision worth recording: (3) **CI-based acceptance gates** — Sprint 7's
+directional inequalities and Boccuzzi RUE regression are tightened from
+point-estimate to paired-bootstrap-CI form, made tractable by the Tier-B
+seed expansion enabled by the Sprint 5 smoke's measured headroom; this
+upgrade is invisible to Phase 4 / 5 / 7 / 9 (those phases consume traces,
+not gates) but materially raises the publication-grade-ness of every claim
+that cites a Sprint 7 gate as its empirical anchor.

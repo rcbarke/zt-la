@@ -1,5 +1,5 @@
 # =============================================================================
-# Phase 3 Sprint 5 -- HARQ tamper attack configuration
+# Phase 3 Sprint 5 (rev. post-smoke) -- HARQ tamper attack configuration
 # =============================================================================
 # Bernoulli ACK<->NACK flip on the HARQ feedback that the
 # controller consumes. Strength sweep is on flip probability
@@ -19,10 +19,26 @@ name: harq_tamper
 attack_label: harq_tamper
 attack_label_id: 5
 
-# Probability sweep. 0.0 is a null-equivalent sanity check;
-# 0.05/0.10 are realistic stealth regimes; 0.25/0.50 stress test
-# SALAD's gradient stability when ACK/NACK is no longer reliable.
-strength_grid: [0.0, 0.05, 0.10, 0.25, 0.50]
+# Probability sweep. 0.00 is a null-equivalent sanity check;
+# 0.05 / 0.10 / 0.15 are realistic stealth regimes; 0.25 / 0.50
+# stress test SALAD's gradient stability when ACK/NACK is no longer
+# reliable.
+#
+# p_flip = 0.15 was added post-Sprint-5-smoke to resolve the
+# displaced-threat-surface curve at its inflection. The original
+# grid jumped from 0.10 to 0.25 (2.5x geometric gap), which is
+# exactly the regime where Sprint 7 acceptance gate (d) -- "under
+# harq_tamper.p=0.2 on vanilla SALAD, the mcs column diverges from
+# the paired null leg" -- needs an interpolation point to
+# distinguish a smooth divergence-with-strength from a step
+# discontinuity. With p=0.15 in the grid, the Phase 4 attack-
+# impact figure resolves the SALAD-MCS-divergence onset without
+# requiring a separate ablation pass. Cost: +1 Tier-A scenario per
+# (channel x baseline x traffic x mobility) cell = +48 Tier-A;
+# +1 Tier-B scenario per (channel x baseline x seed) cell = +45
+# Tier-B. Total +93 scenarios on the v1 sweep, ~30 s additional
+# Tier-B wall-clock parallel.
+strength_grid: [0.0, 0.05, 0.10, 0.15, 0.25, 0.50]
 strength_field: p_flip
 
 operator:
