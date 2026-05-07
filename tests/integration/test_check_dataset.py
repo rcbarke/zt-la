@@ -296,7 +296,7 @@ class TestGateC:
             attack="ri_inflate",
             baseline="olla",
             seed=0,
-            strength_value=6.0,
+            strength_value=3.0,
             strength_field="shift_units",
         )
         path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
@@ -325,7 +325,7 @@ class TestGateC:
             attack="ri_inflate",
             baseline="olla",
             seed=0,
-            strength_value=6.0,
+            strength_value=3.0,
             strength_field="shift_units",
             n_slots=n,
         )
@@ -354,7 +354,7 @@ class TestGateC:
             attack="ri_inflate",
             baseline="olla",
             seed=0,
-            strength_value=6.0,
+            strength_value=3.0,
             strength_field="shift_units",
             n_slots=n,
         )
@@ -401,14 +401,14 @@ class TestGateD:
             _write_synth_shard(high_shard, n_slots=n, extra_columns={"mcs": high_mcs})
             scenarios.append(
                 _manifest_entry(
-                    scenario_id=f"tierB__ch_awgn__atk_harq_tamper_p020__bl_salad__seed_{seed}",
+                    scenario_id=f"tierB__ch_awgn__atk_harq_tamper_p025__bl_salad__seed_{seed}",
                     shard_path=high_shard,
                     tier="B",
                     channel="awgn",
                     attack="harq_tamper",
                     baseline="salad",
                     seed=seed,
-                    strength_value=0.20,
+                    strength_value=0.25,
                     strength_field="p_flip",
                     n_slots=n,
                 )
