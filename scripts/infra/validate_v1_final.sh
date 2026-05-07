@@ -42,6 +42,33 @@ REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "${REPO_ROOT}"
 export HDF5_USE_FILE_LOCKING=FALSE
 
+# -----------------------------------------------------------------------------
+# GPU memory hygiene for the Step-4 CDL-A regen.
+# -----------------------------------------------------------------------------
+# Sprint 8.3 upgraded CDL-A from 1x1 SISO to 2x4 MIMO + ue_rank=2.
+# The Step-4 --resume dispatch ships a uniformly-heavy CDL-A set
+# (Step 2 routinely flags ~444/444 stale shards), which inflates
+# the per-worker GPU footprint past what the historical
+# n_jobs=-1==all-logical-CPUs default can host on a 24 GiB device.
+# The script now auto-resolves n_jobs against torch.cuda.mem_get_info()
+# (see scripts/01_generate_wheatley_csi.py::_resolve_n_jobs); the env
+# vars below tune that resolver for the reference workstation
+# (i9-14900K + RTX 4090, 24 GiB) and reduce allocator fragmentation.
+export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
+export WHEATLEY_PER_WORKER_GPU_MIB="${WHEATLEY_PER_WORKER_GPU_MIB:-1024}"
+export WHEATLEY_GPU_HEADROOM_MIB="${WHEATLEY_GPU_HEADROOM_MIB:-1024}"
+
+# Surface any stale CUDA residents up front. The 2026-05-07 OOM trace
+# captured a ~74 MiB stranded process plus a ~420 MiB parent from a
+# prior aborted sweep; both consumed budget that the regen needed.
+# nvidia-smi is best-effort -- the script does not fail on its absence
+# (CI / CPU-only hosts).
+if command -v nvidia-smi >/dev/null 2>&1; then
+  echo "[validate_v1] GPU residents at start (informational):"
+  nvidia-smi --query-compute-apps=pid,process_name,used_memory \
+    --format=csv,noheader 2>/dev/null || true
+fi
+
 V1_DIR="dataset/wheatley_csi/manifests/v1"
 SMOKE_DIR="dataset/wheatley_csi/manifests/smoke"
 V1_MANIFEST="${V1_DIR}/manifest.json"
@@ -149,21 +176,32 @@ echo "[validate_v1] Step 3: ${N_CORRUPT} corrupted shards flagged"
 
 # -----------------------------------------------------------------------------
 # Step 4 -- regenerate. Delete the union of stale + corrupted shards,
-# then re-run the v1 sweep with --resume so only the missing scenarios
-# materialize. Estimated wall-clock for the CDL-A regen on RTX 4090:
-# 1.5-2 h based on Sprint 5.5 dryrun extrapolation; corrupt-shard
-# regen is whatever subset of the full sweep was bad (typically <20).
+# then re-run the v1 sweep with --resume so missing scenarios materialize.
+#
+# IMPORTANT: this step runs unconditionally. The 2026-05-07 OOM trace
+# exposed a workflow trap: when a previous attempt deletes stale shards
+# and then OOMs mid-regen, those shards become MISSING (not stale) on
+# the next attempt. Step 2's scanner only catches existing-but-wrong
+# shards, so it would silently report 0 stale and a conditional
+# "if N_STALE > 0" guard would skip the regen entirely, leaving the
+# manifest pointing at files that no longer exist on disk and gates
+# (f)/(g) failing for non-obvious reasons. ``--resume`` is idempotent
+# against the filesystem (it skips scenarios whose shard + provenance
+# files are already present), so an unconditional dispatch is safe even
+# when Step 2 finds nothing to delete.
+# Estimated wall-clock for the CDL-A regen on RTX 4090: 1.5-2 h based on
+# Sprint 5.5 dryrun extrapolation; full no-op resume returns in seconds.
 # -----------------------------------------------------------------------------
 echo "[validate_v1] Step 4: regenerate stale + corrupted shards"
 if [[ "${N_STALE}" -gt 0 || "${N_CORRUPT}" -gt 0 ]]; then
   cat "${STALE_LIST}" "${CORRUPT_LIST}" | sort -u | while IFS= read -r f; do
     [[ -n "${f}" ]] && rm -f "${f}" "${f%.h5}.provenance.json"
   done
-  echo "[validate_v1] Step 4: dispatching --resume sweep"
-  python scripts/01_generate_wheatley_csi.py +sweep=v1 --resume
+  echo "[validate_v1] Step 4: deleted stale + corrupted; dispatching --resume sweep"
 else
-  echo "[validate_v1] Step 4: no shards to regenerate; skipping"
+  echo "[validate_v1] Step 4: 0 stale, 0 corrupted; dispatching --resume sweep anyway to backfill any shards missing from disk (idempotent no-op if everything is present)"
 fi
+python scripts/01_generate_wheatley_csi.py +sweep=v1 --resume
 echo "[validate_v1] Step 4: OK"
 
 rm -f "${STALE_LIST}" "${CORRUPT_LIST}"
@@ -208,15 +246,7 @@ echo
 echo "[validate_v1] Step 7: suggested commit + tag commands:"
 cat <<EOF
 
-  git add configs/channels/cdl_a.yaml \\
-          src/feedback/csi_report.py \\
-          src/attacks/injector.py \\
-          src/harness/offline_runner.py \\
-          scripts/01_generate_wheatley_csi.py \\
-          scripts/infra/check_dataset.py \\
-          tests/integration/test_check_dataset.py \\
-          ${V1_DIR}/manifest.json \\
-          ${V1_DIR}/release/
+  git add .
 
   git commit -m "phase3: v1 frozen (3381 scenarios, 7 PASS / 0 SKIP / 0 FAIL)
 

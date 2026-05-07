@@ -5,9 +5,12 @@ Hydra-driven entry point that materializes the sweep grid in
 ``configs/sweep/v1.yaml`` (or ``configs/sweep/smoke.yaml`` under
 ``--smoke``) into per-scenario HDF5 shards plus per-scenario
 ``provenance.json`` files. Scenarios are dispatched in parallel via
-``joblib.Parallel(n_jobs=-1, backend="loky")``; each scenario runs
+``joblib.Parallel(n_jobs=..., backend="loky")``; each scenario runs
 single-threaded inside its subprocess so the trace order stays
-deterministic.
+deterministic. The default ``--n-jobs -1`` is GPU-aware: it clamps the
+worker count to whatever the GPU can host concurrently (see
+``_resolve_n_jobs`` in this module). Pass an explicit integer to bypass
+the auto-resolution.
 
 Usage
 -----
@@ -159,7 +162,14 @@ def _parse_args(argv: list[str] | None = None) -> CLIArgs:
         "--n-jobs",
         type=int,
         default=-1,
-        help="joblib n_jobs (default: -1 = all logical CPUs).",
+        help=(
+            "joblib n_jobs. Default -1 = GPU-aware auto: clamp to "
+            "min(os.cpu_count(), free_gpu_mib // per_worker_mib). "
+            "Override per_worker_mib via WHEATLEY_PER_WORKER_GPU_MIB "
+            "(default 1024) and headroom via "
+            "WHEATLEY_GPU_HEADROOM_MIB (default 1024). Pass an "
+            "explicit positive integer to bypass the GPU check."
+        ),
     )
     parser.add_argument(
         "--fail-fast",
@@ -1689,6 +1699,113 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if not failures else 1
 
 
+# Per-worker GPU footprint estimate (MiB). Each joblib worker imports
+# Sionna PHY (TF backend) + PyTorch and pre-allocates a CUDA context
+# (~300-500 MiB) plus an active tensor working set. Empirically observed
+# at 488-954 MiB per worker on the v1 CDL-A 2x4 MIMO regen
+# (Sprint 8.3 patch); 1024 MiB is the conservative upper bound that
+# protects against the bimodal init/active distribution. Override via
+# ``WHEATLEY_PER_WORKER_GPU_MIB`` if running on heavier (e.g. larger
+# MIMO geometries) or lighter (CPU-only / SISO-only) workloads.
+_DEFAULT_PER_WORKER_GPU_MIB = 1024
+# Headroom (MiB) reserved for the parent / dispatcher process itself
+# (joblib loky coordinator plus the script's own TF/torch contexts) and
+# for any other GPU residents (Jupyter kernels, X server, nvidia-smi).
+_DEFAULT_GPU_HEADROOM_MIB = 1024
+
+
+def _resolve_n_jobs(n_jobs_request: int) -> int:
+    """Resolve the requested ``n_jobs`` against host GPU capacity.
+
+    Sprint 8.3 wired CDL-A from 1x1 SISO to 2x4 MIMO + ue_rank=2. After
+    the upgrade, every joblib worker holds materially more on the GPU
+    than it did during the original v1 sweep. The ``--resume`` dispatch
+    that closes the validate_v1 workflow ships a uniformly-heavy CDL-A
+    set, so the historical ``n_jobs=-1 == "all logical CPUs"`` default
+    no longer fits inside a single 24 GiB device (32 workers x ~750 MiB
+    >= 24 GiB; see ``v1_final.log`` 2026-05-07 OOM trace).
+
+    This helper preserves the original semantics for explicit positive
+    values (user knows their budget) and ``n_jobs == 1`` (serial-mode
+    debug). For ``n_jobs <= 0`` (the historical "use all CPUs" alias),
+    it queries CUDA for free memory at startup and clamps to whatever
+    the GPU can actually host concurrently, divided by an empirical
+    per-worker footprint. Falls back to ``os.cpu_count()`` on hosts
+    without a usable CUDA device, matching the prior behavior.
+
+    Two environment overrides exist for operational tuning:
+
+    * ``WHEATLEY_PER_WORKER_GPU_MIB`` -- override the per-worker GPU
+      footprint estimate (default 1024 MiB).
+    * ``WHEATLEY_GPU_HEADROOM_MIB`` -- override the parent + 3rd-party
+      GPU reservation (default 1024 MiB).
+    """
+    if n_jobs_request == 1:
+        return 1
+    if n_jobs_request > 1:
+        # Honor explicit requests verbatim; users with multi-GPU rigs
+        # or smaller MIMO grids may legitimately want a higher count.
+        return n_jobs_request
+
+    cpu_cap = os.cpu_count() or 1
+
+    # Pull the budgets up front so a malformed override is loud.
+    try:
+        per_worker_mib = int(
+            os.environ.get("WHEATLEY_PER_WORKER_GPU_MIB", _DEFAULT_PER_WORKER_GPU_MIB)
+        )
+        headroom_mib = int(os.environ.get("WHEATLEY_GPU_HEADROOM_MIB", _DEFAULT_GPU_HEADROOM_MIB))
+    except ValueError:
+        # Malformed env override -> fall through to CPU-cap behavior so
+        # the sweep still runs; surface the issue on stderr.
+        print(
+            "[wheatley-csi] WARN: malformed WHEATLEY_PER_WORKER_GPU_MIB / "
+            "WHEATLEY_GPU_HEADROOM_MIB; ignoring overrides",
+            file=sys.stderr,
+        )
+        per_worker_mib = _DEFAULT_PER_WORKER_GPU_MIB
+        headroom_mib = _DEFAULT_GPU_HEADROOM_MIB
+
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return cpu_cap
+        # mem_get_info() returns (free, total) in *bytes* and reflects
+        # the current state of the device, including memory held by
+        # other processes (Jupyter kernels, prior leaked workers, etc.).
+        # Querying free rather than total is the right move because the
+        # OOM trace this fixes shows the GPU shared with several
+        # ~954 MiB residents from a previous session.
+        free_bytes, _total_bytes = torch.cuda.mem_get_info()
+        free_mib = int(free_bytes // (1024 * 1024))
+    except Exception as exc:  # broad on purpose: torch import / CUDA query
+        # No torch, no CUDA driver, or a transient query failure: keep
+        # the historical CPU-cap behavior so non-GPU hosts (CI, smoke
+        # boxes) and broken drivers do not silently serialize.
+        print(
+            f"[wheatley-csi] WARN: GPU memory query failed ({exc!r}); "
+            f"falling back to cpu_count={cpu_cap}",
+            file=sys.stderr,
+        )
+        return cpu_cap
+
+    budget_mib = max(0, free_mib - headroom_mib)
+    gpu_cap = max(1, budget_mib // per_worker_mib)
+    resolved = min(cpu_cap, gpu_cap)
+
+    # Always log the resolution so the sweep logs are self-documenting
+    # when re-run. Matches the existing ``[wheatley-csi]`` prefix used
+    # by the dispatcher's progress lines.
+    print(
+        f"[wheatley-csi] n_jobs auto-resolved: cpu_cap={cpu_cap} "
+        f"gpu_free={free_mib} MiB headroom={headroom_mib} MiB "
+        f"per_worker={per_worker_mib} MiB -> n_jobs={resolved}",
+        file=sys.stderr,
+    )
+    return resolved
+
+
 def _dispatch(
     scenarios: list[ScenarioSpec],
     *,
@@ -1709,6 +1826,12 @@ def _dispatch(
     # of the runtime environment.
     if os.environ.get("WHEATLEY_FORCE_SERIAL") == "1":
         n_jobs = 1
+
+    # Resolve "-1 = all CPUs" against the GPU's actual free-memory
+    # budget. Sprint 8.3's CDL-A 2x4 MIMO upgrade pushed the per-worker
+    # footprint past the point where 32 workers fit in a single 24 GiB
+    # device; see ``_resolve_n_jobs`` for the rationale and overrides.
+    n_jobs = _resolve_n_jobs(n_jobs)
 
     if n_jobs == 1:
         return [

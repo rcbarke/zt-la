@@ -697,6 +697,118 @@ class TestGateG:
         )
         assert not result.passed
 
+    def test_passes_for_cross_sweep_anchor_with_only_sweep_name_diff(self, tmp_path: Path) -> None:
+        """Sprint 8.4 cross-sweep contract.
+
+        The smoke anchor is generated under sweep_name="smoke" while
+        the live v1 manifest sits at sweep_name="v1". The 2026-05-07
+        validate_v1 trace flagged 12/12 provenance.json mismatches
+        with a uniform +3-byte delta in the anchor (len('"smoke"') -
+        len('"v1"') == 3) -- a structural artifact of the per-sweep
+        identity field, not a real reproducibility defect. The gate
+        must fall through from byte-equality to JSON-structural
+        equality (modulo the documented per-sweep fields) and PASS
+        when only sweep_name differs.
+
+        This regression test pins that contract: change the
+        normalization set in ``gate_g_bit_equality`` and this test
+        will tell you whether you broke the v1 acceptance workflow.
+        """
+        shard = tmp_path / "shard.h5"
+        _write_synth_shard(shard)
+        # Identical content modulo sweep_name.
+        live_obj = {
+            "scenario_id": "tierB__ch_awgn__atk_null__bl_olla__seed_0",
+            "schema_version": "v1.0",
+            "sweep_name": "v1",
+            "wall_clock_seconds": 0.0,
+            "git_commit": "abc123",
+        }
+        anchor_obj = {**live_obj, "sweep_name": "smoke"}
+        prov_path = shard.with_suffix(".provenance.json")
+        prov_path.write_text(json.dumps(live_obj, sort_keys=True, indent=2), encoding="utf-8")
+        anchor_dir = tmp_path / "anchor"
+        anchor_dir.mkdir()
+        (anchor_dir / prov_path.name).write_text(
+            json.dumps(anchor_obj, sort_keys=True, indent=2), encoding="utf-8"
+        )
+        # Confirm the synthetic input reproduces the 3-byte delta
+        # observed in the field log -- if this assertion fails, the
+        # test fixture is no longer modelling the real defect.
+        live_size = prov_path.stat().st_size
+        anchor_size = (anchor_dir / prov_path.name).stat().st_size
+        assert anchor_size - live_size == 3, (
+            f"fixture must reproduce the field-observed +3-byte delta "
+            f"(anchor={anchor_size}, live={live_size})"
+        )
+        entry = _manifest_entry(
+            scenario_id="tierB__ch_awgn__atk_null__bl_olla__seed_0",
+            shard_path=shard,
+            tier="B",
+            channel="awgn",
+            attack="null",
+            baseline="olla",
+            seed=0,
+        )
+        entry["provenance_path"] = str(prov_path)
+        path = _write_manifest(tmp_path, sweep_name="v1", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_g_bit_equality(
+            manifest, manifest_dir=path.parent, bit_equality_anchor=anchor_dir
+        )
+        assert result.passed, result.message
+
+    def test_fails_when_cross_sweep_anchor_diverges_beyond_normalization(
+        self, tmp_path: Path
+    ) -> None:
+        """Normalization must NOT mask real reproducibility defects.
+
+        Same scenario id, different sweep_name (legitimately different)
+        AND different git_commit (illegitimately different). The
+        gate must still FAIL because a different commit means the
+        two provenance JSONs were generated from different code,
+        which is a real defect under the v1 contract.
+        """
+        shard = tmp_path / "shard.h5"
+        _write_synth_shard(shard)
+        live_obj = {
+            "scenario_id": "tierB__ch_awgn__atk_null__bl_olla__seed_0",
+            "sweep_name": "v1",
+            "wall_clock_seconds": 0.0,
+            "git_commit": "abc123",
+        }
+        anchor_obj = {**live_obj, "sweep_name": "smoke", "git_commit": "DIFFERENT"}
+        prov_path = shard.with_suffix(".provenance.json")
+        prov_path.write_text(json.dumps(live_obj, sort_keys=True, indent=2), encoding="utf-8")
+        anchor_dir = tmp_path / "anchor"
+        anchor_dir.mkdir()
+        (anchor_dir / prov_path.name).write_text(
+            json.dumps(anchor_obj, sort_keys=True, indent=2), encoding="utf-8"
+        )
+        entry = _manifest_entry(
+            scenario_id="tierB__ch_awgn__atk_null__bl_olla__seed_0",
+            shard_path=shard,
+            tier="B",
+            channel="awgn",
+            attack="null",
+            baseline="olla",
+            seed=0,
+        )
+        entry["provenance_path"] = str(prov_path)
+        path = _write_manifest(tmp_path, sweep_name="v1", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_g_bit_equality(
+            manifest, manifest_dir=path.parent, bit_equality_anchor=anchor_dir
+        )
+        assert not result.passed
+        # The diagnostic message must clearly indicate that the
+        # mismatch is structural, not a wall-clock or sweep-name
+        # artifact -- otherwise the operator cannot tell at a glance
+        # whether a re-run will help.
+        assert result.details is not None
+        reasons = [m["reason"] for m in result.details["mismatches"]]
+        assert any("structurally differs" in r for r in reasons), reasons
+
 
 # ---------------------------------------------------------------------------
 # Gate (e) -- skip path + multi-UE selection (Sprint 8)

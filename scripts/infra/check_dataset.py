@@ -51,7 +51,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 import sys
 from collections import defaultdict
 from collections.abc import Callable, Iterable
@@ -1190,11 +1189,27 @@ def gate_g_bit_equality(
 
     Compares provenance JSONs in
     ``<output_root>/<scenario_id>.provenance.json`` against the
-    anchor directory's files of the same basename. The
-    ``wall_clock_seconds=0.0`` sentinel must be intact in both
-    sides; the manifest's ``wall_clock_seconds`` field carries the
-    actual measurement and is intentionally not part of this
-    comparison (per Sprint 5 design).
+    anchor directory's files of the same basename. The comparison
+    is two-tiered:
+
+    1. Byte-equality. The historical Sprint-5 contract; succeeds
+       when the anchor was generated under the same sweep config
+       as the live manifest. ``_write_provenance`` already zeros
+       ``wall_clock_seconds`` at write time so two consecutive
+       runs of the same sweep at the same commit produce
+       byte-equal files.
+    2. Structural equality, modulo a fixed set of documented
+       cross-sweep fields. Fires when the anchor was generated
+       under a *different* sweep config (the v1 acceptance case
+       where the smoke anchor sits at sweep_name="smoke" while
+       the live manifest sits at sweep_name="v1"). The
+       normalization strips ``sweep_name``,
+       ``wall_clock_seconds``, and ``dryrun_wall_clock_seconds``
+       from both sides before comparing -- those three fields
+       are sweep-identity / timing artifacts, not part of the
+       reproducibility contract. Anything else differing is a
+       genuine defect (different git commit, different resolved
+       Hydra config, different schema version, etc.).
     """
     # Sprint 8.3 auto-anchor discovery. The smoke manifest is the
     # canonical bit-equality anchor for v1 acceptance: it is the
@@ -1234,6 +1249,37 @@ def gate_g_bit_equality(
             message=f"bit-equality anchor directory not found: {anchor_dir}",
         )
 
+    # Fields that legitimately differ between the smoke anchor and the
+    # v1 manifest *by design*, and must therefore be normalized away
+    # before the JSON-structural comparison fires. The smoke is run as
+    # a separate sweep config (sweep_name="smoke") whereas v1 records
+    # sweep_name="v1"; this is a 3-byte delta that hits every shared
+    # provenance.json in lockstep and is not a real defect. Wall-clock
+    # fields are the original Sprint-5 byte-equality exclusions kept
+    # for defense-in-depth even though _build_provenance already
+    # zeroes them at write time.
+    _BIT_EQUALITY_NORMALIZED_FIELDS = (
+        "sweep_name",
+        "wall_clock_seconds",
+        "dryrun_wall_clock_seconds",
+    )
+
+    def _normalize_provenance_for_bit_equality(raw: bytes) -> bytes:
+        """Return a canonical byte form with cross-sweep fields stripped.
+
+        Parses the JSON, drops the keys that legitimately differ
+        between the smoke anchor and the v1 manifest, and re-emits in
+        the same canonical form (sorted keys, 2-space indent) used by
+        ``scripts/01_generate_wheatley_csi.py::_write_provenance``.
+        Two normalized forms are byte-equal iff the underlying
+        scenario provenance is structurally equivalent modulo the
+        documented exclusions.
+        """
+        obj = json.loads(raw.decode("utf-8"))
+        for key in _BIT_EQUALITY_NORMALIZED_FIELDS:
+            obj.pop(key, None)
+        return json.dumps(obj, sort_keys=True, indent=2).encode("utf-8")
+
     mismatches: list[dict[str, Any]] = []
     n_checked = 0
     for entry in manifest["scenarios"]:
@@ -1250,26 +1296,39 @@ def gate_g_bit_equality(
         n_checked += 1
         live_bytes = prov_path.read_bytes()
         anchor_bytes = anchor_path.read_bytes()
-        if live_bytes != anchor_bytes:
-            try:
-                live_obj = json.loads(live_bytes.decode("utf-8"))
-                if not math.isclose(float(live_obj.get("wall_clock_seconds", -1)), 0.0):
-                    mismatches.append(
-                        {
-                            "provenance_path": str(prov_path),
-                            "reason": "wall_clock_seconds sentinel != 0.0",
-                            "live_wall_clock": live_obj.get("wall_clock_seconds"),
-                        }
-                    )
-                    continue
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                pass
+        if live_bytes == anchor_bytes:
+            # Same-sweep anchor case: byte-equal end-to-end. This is
+            # the original Sprint-5 contract and the strongest signal
+            # that the dataset is reproducible at the byte level.
+            continue
+        # Cross-sweep anchor case (smoke -> v1): the raw bytes differ
+        # by the documented per-sweep fields. Fall back to normalized
+        # comparison; if that still differs, it is a real defect.
+        try:
+            live_norm = _normalize_provenance_for_bit_equality(live_bytes)
+            anchor_norm = _normalize_provenance_for_bit_equality(anchor_bytes)
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             mismatches.append(
                 {
                     "provenance_path": str(prov_path),
-                    "reason": "provenance.json bytes differ from anchor",
+                    "reason": f"provenance.json not parseable as JSON: {exc!r}",
                     "live_size": len(live_bytes),
                     "anchor_size": len(anchor_bytes),
+                }
+            )
+            continue
+        if live_norm != anchor_norm:
+            mismatches.append(
+                {
+                    "provenance_path": str(prov_path),
+                    "reason": (
+                        "provenance.json structurally differs from anchor "
+                        f"(after normalizing {list(_BIT_EQUALITY_NORMALIZED_FIELDS)})"
+                    ),
+                    "live_size": len(live_bytes),
+                    "anchor_size": len(anchor_bytes),
+                    "live_normalized_size": len(live_norm),
+                    "anchor_normalized_size": len(anchor_norm),
                 }
             )
 
