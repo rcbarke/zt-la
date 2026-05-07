@@ -1030,7 +1030,7 @@ Three gates must fire green on the frozen v1 release for Phase 4 to close. They 
 
 **G3 — Reproducibility from frozen v1.** Every Sprint 1–6 output is regenerable byte-for-byte from `dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__eca76accaeff.json` at the Phase 4 close commit. The gate runs the full Phase 4 pipeline twice and compares SHA-256s of every emitted JSON, table, and SVG.
 
-The gates are wired into `scripts/02_run_attack_impact.py --gates g1,g2,g3` and a phase-4-equivalent of `validate_v1.sh` (provisional name `scripts/infra/validate_phase4.sh`) will orchestrate them. Phase 4 closes when all three pass.
+The gates are wired into `scripts/02_run_attack_impact.py --gates g1,g2,g3` and a phase-4-equivalent of `validate_v1.sh` (provisional name `scripts/infra/validate_asr.sh`) will orchestrate them. Phase 4 closes when all three pass.
 
 ### Phase 4 deliverables summary
 
@@ -1053,7 +1053,7 @@ tests/integration/test_rue_emitter.py            Sprint 3 gate
 tests/integration/test_three_way_separation.py   Sprint 4 gate
 tests/integration/test_jain_fairness.py          Sprint 5 gate
 tests/integration/test_paper_figures.py          Sprint 6 gates
-scripts/infra/validate_phase4.sh                 Sprint 7 closing entry point
+scripts/infra/validate_asr.sh                 Sprint 7 closing entry point
 ```
 
 After Sprint 7, Phase 5 begins by training the verifier on the frozen v1 archive plus the Phase 4 result tables (the latter give the verifier its calibration baseline for "what does benign attack-induced harm look like"). The Phase 5 RI-plausibility head, which is the verifier's central novelty contribution, can now train on real multi-rank Tier-A traces because of Sprint 8.3's CDL-A 2×4 MIMO schema work; that is the chief reason Phase 4 is a fast replay-only phase rather than another generation phase.

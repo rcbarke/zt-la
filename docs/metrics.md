@@ -171,6 +171,68 @@ RUE_waste_W   = RUE_sched_W − RUE_good_W
 
 A successful ZT-LA defense should reduce `RUE_waste` and `ΔRUE_good` while preserving BLER and deadline reliability.
 
+### 4.3 Per-attack-class metric tables (Phase 4 Sprint 2)
+
+Phase 4 Sprint 2 promotes the per-cell metric extraction code paths that Phase 3's `check_dataset.py` exercises only at gate-fire time into a reusable per-`(channel x attack x strength x baseline)` table emitter at `src/attacks/impact/per_attack_metrics.py`. The emitter walks the frozen Wheatley-CSI v1 release archive once and writes one JSON file per `(channel, attack_family, baseline)` triple under `results/rq1/per_attack_metrics/`, plus a top-level `index.json` carrying SHA-256 checksums of every emitted file.
+
+#### Threat-family map
+
+The triple's `attack_family` slot follows `configs/attacks/README.md`:
+
+| Family | Operators |
+|---|---|
+| `cqi_sinr_bias` | `over_report`, `under_report` |
+| `oscillatory` | `oscillatory` |
+| `targeted_tail` | `targeted_tail` |
+| `spatial_harq` | `ri_inflate`, `ri_deflate`, `ri_oscillatory`, `pmi_randomize`, `harq_tamper`, `composite` |
+
+The `null` control leg is consumed as the paired reference by `iter_paired_legs(null_attack="null")` and is not emitted as a cell of its own.
+
+#### Per-cell record (`PerCellMetrics`)
+
+Each cell of the cube carries:
+
+| Field | Meaning |
+|---|---|
+| `channel`, `attack`, `baseline`, `strength_field`, `strength_value` | Cube coordinates. |
+| `n_seeds`, `seeds` | Number of paired seeds and their list (ascending). |
+| `bler_mean`, `bler_ci_lower`, `bler_ci_upper`, `bler_per_seed` | Empirical BLER mean and percentile-bootstrap 95% CI over per-seed values. |
+| `outage_prob` | Sprint 5 reduction: per-slot NACK rate, mean over seeds. Phase 3+ HARQ retransmission accounting will replace the body of `metrics.bler_outage.outage_probability` without changing the field name. |
+| `mcs_variance` | MCS variance, mean over seeds. |
+| `mcs_oscillation_rate_per_slot` | Per-slot MCS reversal rate (`metrics.stability.mcs_oscillation_rate` units), mean over seeds. |
+| `mcs_oscillation_rate_per_100_slots` | `mcs_oscillation_rate_per_slot * 100`. The unit the Sprint 2 spec calls out. |
+| `rank_oscillation_rate` | RI changes per slot, mean over seeds. Identically zero on Sprint 5 SISO traces. |
+| `deadline_miss_prob` | URLLC deadline-miss probability, mean over seeds **whose trace carries at least one URLLC packet**. `nan` (no measurement) when no seed in the cell carries URLLC packets. |
+| `n_seeds_with_urllc` | Denominator sanity-check for `deadline_miss_prob`. |
+| `recovery_time_slots_mean`, `recovery_time_slots_per_seed` | Slots from attack onset to MCS recovery against the paired null leg, computed by `metrics.stability.recovery_time_slots` with `attack_onset_slot=0` and `mcs_tolerance=1`. |
+| `bootstrap_n_resamples`, `bootstrap_ci_level`, `bootstrap_rng_seed` | Bootstrap parameters carried for reproducibility. Default RNG seed is `4`, distinct from the Phase 3 gate seeds (0, 1, 2, 3). |
+
+#### The `bler_observed` convention
+
+The Wheatley-CSI v1.3 schema does not ship a `bler_observed` column. It ships `decoded` (per-slot bool) and `num_allocated_re` (zero on unscheduled slots). `attacks.impact.per_attack_metrics.bler_observed_column(columns)` returns the per-slot block-error indicator on scheduled slots:
+
+```
+bler_observed[t] = (num_allocated_re[t] > 0) & (not decoded[t])
+                 = nan,  if num_allocated_re[t] == 0
+```
+
+cast to `float64`. Its `np.nanmean` equals `metrics.bler_outage.empirical_bler` by construction. The Sprint 2 acceptance gate (`tests/unit/test_per_attack_metrics.py::test_bler_matches_recorded_column`) asserts this equality to within `np.finfo(np.float64).eps`, validating the *path* of the metric extraction (release loader → column dict → BLER mean) against the same column-level computation.
+
+#### On-disk layout
+
+```
+results/rq1/per_attack_metrics/
+  index.json
+  per_attack_metrics__ch_awgn__fam_cqi_sinr_bias__bl_olla.json
+  per_attack_metrics__ch_awgn__fam_cqi_sinr_bias__bl_salad.json
+  per_attack_metrics__ch_awgn__fam_oscillatory__bl_olla.json
+  ...
+```
+
+`index.json` records the release identity (`manifest_sha256`, `short_sha`, `sweep_name`, `schema_version`, `n_scenarios`, `frozen_at`), the bootstrap parameters (`n_resamples`, `ci_level`, `rng_seed`), and a `files` array carrying `{filename, sha256, channel, attack_family, baseline, n_cells}` per emitted file. Sprint 6 (paper figure pipeline) and Sprint 7 (Phase 4 gate runner) pin against this index without re-hashing the cells.
+
+NaN placeholders are emitted with `allow_nan=True` (the JSON default) and downstream consumers must accept JS-style `NaN`. This matches the "no measurement" vs. "no harm" convention established by `deadline_miss_prob`.
+
 ---
 
 ## 5. Timing and Compute Metrics (RQ5)

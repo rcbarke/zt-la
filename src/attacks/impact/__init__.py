@@ -42,6 +42,16 @@ Out of scope for Phase 4
 
 from __future__ import annotations
 
+from attacks.impact.per_attack_metrics import (
+    ATTACK_FAMILIES,
+    DEFAULT_PER_ATTACK_RNG_SEED,
+    PerCellMetrics,
+    PerCellSummary,
+    attack_family_for,
+    bler_observed_column,
+    compute_per_cell_metrics,
+    emit_per_attack_metrics_table,
+)
 from attacks.impact.replay import (
     FrozenRelease,
     PairedLegResult,
@@ -50,8 +60,16 @@ from attacks.impact.replay import (
 )
 
 __all__ = [
+    "ATTACK_FAMILIES",
+    "DEFAULT_PER_ATTACK_RNG_SEED",
     "FrozenRelease",
     "PairedLegResult",
+    "PerCellMetrics",
+    "PerCellSummary",
+    "attack_family_for",
+    "bler_observed_column",
+    "compute_per_cell_metrics",
+    "emit_per_attack_metrics_table",
     "iter_paired_legs",
     "load_frozen_release",
 ]
