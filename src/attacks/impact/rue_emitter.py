@@ -773,6 +773,27 @@ def _per_seed_rue_waste(
     can be intersected on shared seeds before differencing. The
     optional ``tier`` filter lets the directional emitter scope to
     Tier-B (matching gate (b)'s tier convention).
+
+    Last-write-wins on duplicate seed keys
+    --------------------------------------
+    This helper does NOT filter by ``strength_value``. Sweep configs
+    that include multiple strengths per ``(channel, attack, baseline)``
+    cell (e.g. ``configs/attacks/over_report.yaml``'s
+    ``strength_grid: [0.0, 3.0, 6.0, 9.0, 12.0, 15.0]``) emit one
+    shard per strength per seed, all sharing the same seed key. We
+    use last-write-wins (``out[seed] = ...``) so the helper's output
+    matches ``check_dataset.gate_b_directional_signatures``'s
+    ``_per_seed_rue_waste`` byte-for-byte. With manifests sorted by
+    ascending strength (the gen-script convention), this picks the
+    *strongest* per-seed shard, which is the meaningful operating
+    point for the directional double-difference.
+
+    A previous version of this helper used ``setdefault`` (first-
+    wins). On the v1 ``over_report`` sweep where ``strength_grid``
+    starts at ``0.0`` ("indistinguishable from null up to numerical
+    precision" per the YAML comment), first-wins selected the
+    strength-0 shard and the resulting ``delta_attack`` was zero by
+    construction. This is the bug Sprint 4 Phase 4 found and fixed.
     """
     out: dict[int, float] = {}
     for entry in _select_scenarios_for_cell(
@@ -788,7 +809,7 @@ def _per_seed_rue_waste(
         columns = _load_columns_for_entry(release, entry)
         if columns is None:
             continue
-        out.setdefault(int(seed), float(rue_waste(columns, params)))
+        out[int(seed)] = float(rue_waste(columns, params))
     return out
 
 

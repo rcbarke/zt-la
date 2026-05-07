@@ -22,7 +22,8 @@ modules to this package:
   with paired-bootstrap CIs.
 * Sprint 4 -- :mod:`attacks.impact.three_way_separation`. The
   OLLA / vanilla SALAD / SALAD-with-CQI three-way contrast that
-  paper Sec. III highlights.
+  paper Sec. III highlights, plus the SALAD-with-CQI 5-10 slot
+  transient metric and the vanilla-SALAD MCS-layer immunity claim.
 * Sprint 5 -- :mod:`attacks.impact.jain_fairness`. Multi-UE Jain
   fairness curve under attack strength.
 * Sprint 6 -- ``scripts/10_make_paper_figures.py`` consumes the
@@ -68,26 +69,62 @@ from attacks.impact.rue_emitter import (
     compute_per_cell_rue,
     emit_rue_table,
 )
+from attacks.impact.three_way_separation import (
+    DEFAULT_OVERLAP_RNG_SEED,
+    DEFAULT_THREE_WAY_RNG_SEED,
+    DEFAULT_TRANSIENT_WINDOW_END,
+    DEFAULT_TRANSIENT_WINDOW_START,
+    GATE_B_RNG_SEED_OLLA_VS_SALAD,
+    GATE_B_RNG_SEED_SALAD_CQI_VS_SALAD,
+    MCS_LAYER_IMMUNITY_ATTACKS,
+    MCSDivergenceClaim,
+    OverlapTestResult,
+    ThreeWayContrast,
+    ThreeWaySeparationSummary,
+    TransientWindowMetric,
+    compute_mcs_divergence_claim,
+    compute_overlap_test,
+    compute_three_way_contrast,
+    compute_transient_window_metric,
+    emit_three_way_separation_table,
+)
 
 __all__ = [
     "ATTACK_FAMILIES",
+    "DEFAULT_OVERLAP_RNG_SEED",
     "DEFAULT_PER_ATTACK_RNG_SEED",
     "DEFAULT_RUE_DIRECTIONAL_RNG_SEED",
     "DEFAULT_RUE_RNG_SEED",
+    "DEFAULT_THREE_WAY_RNG_SEED",
+    "DEFAULT_TRANSIENT_WINDOW_END",
+    "DEFAULT_TRANSIENT_WINDOW_START",
+    "GATE_B_RNG_SEED_OLLA_VS_SALAD",
+    "GATE_B_RNG_SEED_SALAD_CQI_VS_SALAD",
+    "MCS_LAYER_IMMUNITY_ATTACKS",
     "DirectionalContrast",
     "FrozenRelease",
+    "MCSDivergenceClaim",
+    "OverlapTestResult",
     "PairedLegResult",
     "PerCellMetrics",
     "PerCellRUE",
     "PerCellSummary",
     "RUETableSummary",
+    "ThreeWayContrast",
+    "ThreeWaySeparationSummary",
+    "TransientWindowMetric",
     "attack_family_for",
     "bler_observed_column",
     "compute_directional_contrast",
+    "compute_mcs_divergence_claim",
+    "compute_overlap_test",
     "compute_per_cell_metrics",
     "compute_per_cell_rue",
+    "compute_three_way_contrast",
+    "compute_transient_window_metric",
     "emit_per_attack_metrics_table",
     "emit_rue_table",
+    "emit_three_way_separation_table",
     "iter_paired_legs",
     "load_frozen_release",
 ]
