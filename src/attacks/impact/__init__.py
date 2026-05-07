@@ -26,8 +26,10 @@ modules to this package:
   transient metric and the vanilla-SALAD MCS-layer immunity claim.
 * Sprint 5 -- :mod:`attacks.impact.jain_fairness`. Multi-UE Jain
   fairness curve under attack strength.
-* Sprint 6 -- ``scripts/10_make_paper_figures.py`` consumes the
-  Sprint 1-5 result tables for Fig. 3(a) and Fig. 3(d).
+* Sprint 6 -- :mod:`attacks.impact.figures` plus
+  ``scripts/10_make_paper_figures.py``. Paper-figure builders and
+  loaders for Fig. 3(a) (BLER / outage vs strength) and Fig. 3(d)
+  (RUE family). Fig. 3(b) and Fig. 3(c) are Phase 8 deliverables.
 * Sprint 7 -- Phase 4 acceptance gates (G1 / G2 / G3) wired through
   ``scripts/02_run_attack_impact.py --gates g1,g2,g3``.
 
@@ -43,6 +45,35 @@ Out of scope for Phase 4
 
 from __future__ import annotations
 
+from attacks.impact.figures import (
+    BIT_EQUALITY_TIMESTAMP,
+    DEFAULT_ATTACK_FAMILIES,
+    DEFAULT_BASELINES,
+    DEFAULT_CHANNELS,
+    DEFAULT_RUE_PANELS,
+    FIG_3A_FILENAME_STEM,
+    FIG_3D_FILENAME_STEM,
+    FIG_METADATA_FILENAME,
+    MATPLOTLIB_HASHSALT,
+    FigureMetadata,
+    PerAttackPoint,
+    RUEPoint,
+    build_fig_3a_points,
+    build_fig_3d_points,
+    canonicalize_svg_bytes,
+    configure_matplotlib_for_reproducibility,
+    emit_fig_metadata,
+    load_fig_metadata,
+    load_jain_fairness,
+    load_per_attack_metrics_dir,
+    load_rue_table,
+    load_three_way_separation,
+    make_fig_3a,
+    make_fig_3d,
+    save_figure_canonically,
+    sha256_of_bytes,
+    sha256_of_file,
+)
 from attacks.impact.jain_fairness import (
     DEFAULT_JAIN_ALLOCATORS,
     DEFAULT_JAIN_ATTACKS,
@@ -102,35 +133,50 @@ from attacks.impact.three_way_separation import (
 
 __all__ = [
     "ATTACK_FAMILIES",
+    "BIT_EQUALITY_TIMESTAMP",
+    "DEFAULT_ATTACK_FAMILIES",
+    "DEFAULT_BASELINES",
+    "DEFAULT_CHANNELS",
     "DEFAULT_JAIN_ALLOCATORS",
     "DEFAULT_JAIN_ATTACKS",
     "DEFAULT_JAIN_RNG_SEED",
     "DEFAULT_OVERLAP_RNG_SEED",
     "DEFAULT_PER_ATTACK_RNG_SEED",
     "DEFAULT_RUE_DIRECTIONAL_RNG_SEED",
+    "DEFAULT_RUE_PANELS",
     "DEFAULT_RUE_RNG_SEED",
     "DEFAULT_THREE_WAY_RNG_SEED",
     "DEFAULT_TRANSIENT_WINDOW_END",
     "DEFAULT_TRANSIENT_WINDOW_START",
+    "FIG_3A_FILENAME_STEM",
+    "FIG_3D_FILENAME_STEM",
+    "FIG_METADATA_FILENAME",
     "GATE_B_RNG_SEED_OLLA_VS_SALAD",
     "GATE_B_RNG_SEED_SALAD_CQI_VS_SALAD",
+    "MATPLOTLIB_HASHSALT",
     "MCS_LAYER_IMMUNITY_ATTACKS",
     "DirectionalContrast",
+    "FigureMetadata",
     "FrozenRelease",
     "JainFairnessSummary",
     "MCSDivergenceClaim",
     "OverlapTestResult",
     "PairedLegResult",
+    "PerAttackPoint",
     "PerCellJain",
     "PerCellMetrics",
     "PerCellRUE",
     "PerCellSummary",
+    "RUEPoint",
     "RUETableSummary",
     "ThreeWayContrast",
     "ThreeWaySeparationSummary",
     "TransientWindowMetric",
     "attack_family_for",
     "bler_observed_column",
+    "build_fig_3a_points",
+    "build_fig_3d_points",
+    "canonicalize_svg_bytes",
     "compute_directional_contrast",
     "compute_mcs_divergence_claim",
     "compute_overlap_test",
@@ -139,12 +185,24 @@ __all__ = [
     "compute_per_cell_rue",
     "compute_three_way_contrast",
     "compute_transient_window_metric",
+    "configure_matplotlib_for_reproducibility",
+    "emit_fig_metadata",
     "emit_jain_fairness_table",
     "emit_per_attack_metrics_table",
     "emit_rue_table",
     "emit_three_way_separation_table",
     "iter_paired_legs",
+    "load_fig_metadata",
     "load_frozen_release",
+    "load_jain_fairness",
+    "load_per_attack_metrics_dir",
+    "load_rue_table",
+    "load_three_way_separation",
+    "make_fig_3a",
+    "make_fig_3d",
     "per_ue_allocated_re",
     "prb_jain_index",
+    "save_figure_canonically",
+    "sha256_of_bytes",
+    "sha256_of_file",
 ]

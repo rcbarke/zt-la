@@ -684,3 +684,268 @@ def test_lfs_pointer_header_regex_matches_real_pointer() -> None:
     # Sanity-check the regex object itself is a compiled pattern, not
     # a stringly-typed leftover from an earlier draft.
     assert isinstance(_LFS_POINTER_HEADER_RE, re.Pattern)
+
+
+# ---------------------------------------------------------------------------
+# Sprint 2-5 dispatch -- ``scripts/02_run_attack_impact.py --emit <subset>``
+# ---------------------------------------------------------------------------
+
+
+def _load_sprint6_synth_builder() -> Any:
+    """Pull the richer Sprint 6 synthetic-release builder via importlib.
+
+    The Sprint 1 fixture (:func:`_build_synthetic_frozen_release`)
+    has just enough coverage for the smoke-gate self-skip path
+    (1 channel x 1 baseline x 2 attacks x N seeds). The Sprint 2-5
+    emitters need a richer cube to produce non-empty result tables;
+    the Sprint 6 figure tests already define one
+    (3 channels x 3 baselines x 7 (attack, strength) x 5 seeds = 315
+    shards). We reuse that builder rather than duplicating it.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "_sprint6_synth_builder_for_emit_dispatch_tests",
+        _REPO_ROOT / "tests" / "integration" / "test_paper_figures.py",
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module._build_synth_release
+
+
+def _run_emit_via_subprocess(
+    *,
+    manifest: Path,
+    output: Path,
+    emit: str,
+    bootstrap_resamples: int = 256,
+    extra_args: tuple[str, ...] = (),
+) -> tuple[int, str, str]:
+    """Invoke ``scripts/02_run_attack_impact.py --emit <subset>`` as a
+    subprocess.
+
+    ``bootstrap_resamples`` is kept tiny by default so the integration
+    test runs in a few seconds; the dispatch behaviour is independent
+    of the resample count.
+    """
+    script_path = _REPO_ROOT / "scripts" / "02_run_attack_impact.py"
+    cmd = [
+        sys.executable,
+        str(script_path),
+        "--manifest",
+        str(manifest),
+        "--output",
+        str(output),
+        "--emit",
+        emit,
+        "--bootstrap-resamples",
+        str(bootstrap_resamples),
+        *extra_args,
+    ]
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=600,
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+@pytest.fixture(scope="module")
+def emit_synth_release(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Build the richer Sprint 6 synthetic release once per module.
+
+    The Sprint 2-5 emitters are deterministic given the release; we
+    pay the build cost (and the 315-shard h5py write) once and let
+    every emit-dispatch test share the release.
+    """
+    build = _load_sprint6_synth_builder()
+    out_root = tmp_path_factory.mktemp("emit_dispatch_synth_release")
+    return build(out_root)
+
+
+class TestEmitDispatch:
+    """Sprint 2-5 acceptance: ``02_run_attack_impact.py --emit`` must
+    walk a frozen v1 release through every requested emitter and land
+    the result tables on the canonical ``results/rq1/`` paths so the
+    Sprint 6 paper-figure pipeline can consume them. Each test below
+    exercises the literal CLI surface (argparse + exit code + on-disk
+    artifacts), not the in-Python ``main()``, so any wrapper-level
+    regression also fires.
+    """
+
+    def test_emit_all_writes_every_expected_table(
+        self, emit_synth_release: Path, tmp_path: Path
+    ) -> None:
+        rq1 = tmp_path / "results" / "rq1"
+        rc, stdout, stderr = _run_emit_via_subprocess(
+            manifest=emit_synth_release,
+            output=rq1,
+            emit="all",
+        )
+        assert rc == 0, f"rc={rc} stdout={stdout!r} stderr={stderr!r}"
+        # Every Sprint 2-5 table is on disk under the rq1 directory.
+        # The script convention is: per_attack_metrics emitter takes
+        # rq1 directly; rue / three-way / jain emitters take the
+        # parent and create rq1 themselves. Both shapes land here.
+        for relpath in (
+            "per_attack_metrics/index.json",
+            "rue_table.json",
+            "three_way_separation.json",
+            "jain_fairness.json",
+            "emit_summary.json",
+        ):
+            assert (rq1 / relpath).is_file(), f"missing: {relpath}"
+
+    def test_emit_subset_only_writes_requested_tables(
+        self, emit_synth_release: Path, tmp_path: Path
+    ) -> None:
+        rq1 = tmp_path / "results" / "rq1"
+        rc, _, _ = _run_emit_via_subprocess(
+            manifest=emit_synth_release,
+            output=rq1,
+            emit="per_attack_metrics,jain_fairness",
+        )
+        assert rc == 0
+        assert (rq1 / "per_attack_metrics" / "index.json").is_file()
+        assert (rq1 / "jain_fairness.json").is_file()
+        # And the un-requested emitters must not have written anything.
+        assert not (rq1 / "rue_table.json").exists()
+        assert not (rq1 / "three_way_separation.json").exists()
+
+    def test_emit_summary_records_per_emitter_status(
+        self, emit_synth_release: Path, tmp_path: Path
+    ) -> None:
+        """``emit_summary.json`` is the byte-stable artifact a
+        downstream consumer (Sprint 7 acceptance gate) reads to
+        confirm dispatch outcomes without re-running the emitters.
+        """
+        rq1 = tmp_path / "results" / "rq1"
+        rc, _, _ = _run_emit_via_subprocess(
+            manifest=emit_synth_release,
+            output=rq1,
+            emit="all",
+        )
+        assert rc == 0
+        summary = json.loads((rq1 / "emit_summary.json").read_text())
+        assert summary["mode"] == "emit"
+        assert summary["all_ok"] is True
+        # Every requested emitter has a per-emitter record with
+        # status, wall-clock, and the sprint's bootstrap params.
+        per_emitter = summary["per_emitter"]
+        for name in (
+            "per_attack_metrics",
+            "rue_table",
+            "three_way_separation",
+            "jain_fairness",
+        ):
+            assert name in per_emitter
+            assert per_emitter[name]["status"] == "ok"
+            assert per_emitter[name]["n_resamples"] == 256
+            assert per_emitter[name]["ci_level"] == 0.95
+            assert per_emitter[name]["wall_clock_seconds"] >= 0.0
+        # The release identity is captured for provenance.
+        assert summary["release"]["manifest_sha256"]
+        assert summary["release"]["sweep_name"]
+        assert summary["dispatch"]["targets"] == [
+            "per_attack_metrics",
+            "rue_table",
+            "three_way_separation",
+            "jain_fairness",
+        ]
+
+    def test_unknown_emit_target_exits_two(self, emit_synth_release: Path, tmp_path: Path) -> None:
+        """A typo in --emit must fail fast with rc=2 (ie. ``invalid
+        usage``), not run partially or hide behind exit 1."""
+        rq1 = tmp_path / "results" / "rq1"
+        rc, _, stderr = _run_emit_via_subprocess(
+            manifest=emit_synth_release,
+            output=rq1,
+            emit="bogus_target",
+        )
+        assert rc == 2
+        assert "unknown target" in stderr
+
+    def test_emit_all_cannot_be_combined_with_other_targets(
+        self, emit_synth_release: Path, tmp_path: Path
+    ) -> None:
+        rq1 = tmp_path / "results" / "rq1"
+        rc, _, stderr = _run_emit_via_subprocess(
+            manifest=emit_synth_release,
+            output=rq1,
+            emit="all,rue_table",
+        )
+        assert rc == 2
+        assert "cannot be combined" in stderr
+
+    def test_smoke_and_emit_compose(self, emit_synth_release: Path, tmp_path: Path) -> None:
+        """``--smoke --emit <subset>`` runs both dispatch arms in the
+        same invocation. This is the call shape the future
+        ``validate_asr.sh`` orchestrator will use.
+        """
+        rq1 = tmp_path / "results" / "rq1"
+        rc, _, _ = _run_emit_via_subprocess(
+            manifest=emit_synth_release,
+            output=rq1,
+            emit="per_attack_metrics",
+            extra_args=("--smoke",),
+        )
+        assert rc == 0
+        # Both summaries land side-by-side in the rq1 dir.
+        assert (rq1 / "smoke_summary.json").is_file()
+        assert (rq1 / "emit_summary.json").is_file()
+        assert (rq1 / "per_attack_metrics" / "index.json").is_file()
+
+    def test_emit_outputs_feed_paper_figure_pipeline(
+        self, emit_synth_release: Path, tmp_path: Path
+    ) -> None:
+        """End-to-end Phase 4 contract: --emit all on a frozen v1
+        release writes the ``results/rq1/`` table set Sprint 6's
+        paper-figure pipeline reads as input. The Sprint 6 figures
+        emit byte-equally on a re-render -- ie. the full
+        manifest -> rq1 -> figure SVG path is reproducible.
+        """
+        rq1 = tmp_path / "results" / "rq1"
+        rc, _, _ = _run_emit_via_subprocess(
+            manifest=emit_synth_release,
+            output=rq1,
+            emit="all",
+        )
+        assert rc == 0
+        # Run the Sprint 6 figure pipeline against the rq1 dir we
+        # just produced. ``--check-bit-equality`` re-renders the SVG
+        # and SHA-256-compares against the canonical emit; an
+        # rc=0 here is the literal Sprint 6 acceptance gate.
+        fig_dir = tmp_path / "results" / "figures"
+        fig_script = _REPO_ROOT / "scripts" / "10_make_paper_figures.py"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(fig_script),
+                "--input-dir",
+                str(rq1),
+                "--output-dir",
+                str(fig_dir),
+                "--check-bit-equality",
+                "--quiet",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=300,
+        )
+        assert proc.returncode == 0, (
+            f"figure pipeline rc={proc.returncode} "
+            f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+        )
+        # All six figure formats plus the metadata sidecar exist.
+        for relpath in (
+            "fig_3a.svg",
+            "fig_3a.pdf",
+            "fig_3a.png",
+            "fig_3d.svg",
+            "fig_3d.pdf",
+            "fig_3d.png",
+            "fig_metadata.json",
+        ):
+            assert (fig_dir / relpath).is_file()
