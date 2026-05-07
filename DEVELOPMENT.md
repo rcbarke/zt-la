@@ -3,8 +3,8 @@ We will separate this project into the following modular phases, which are mappe
 
 1. Environment Setup (Completed)
 2. Sionna + Sionna RT Adversarial CSI pipeline development (ILLA, OLLA, SALAD, and all offline channel models) (Completed)
-3. Wheatley-CSI Dataset Generation (in progress; Phase 3 now closes through Sprint 8 validation and v1 freeze)
-4. Attack Success Rate Analysis
+3. Wheatley-CSI Dataset Generation (Completed)
+4. Attack Success Rate Analysis (Active)
 5. Zero-Trust CSI Verifier AD Training
 6. Zero-Trust CSI Verifier AD Evaluation (Offline)
 7. PPO-ZT-LA Training
@@ -881,3 +881,179 @@ Fig. 3(a, d) and the multi-UE scheduler-impact analysis. The Sprint
 RI-plausibility head training data the Sprint 7 contract anticipated
 but the pre-Sprint-8.3 harness could not produce. No further harness
 work is required to land Phase 3.
+
+---
+
+## Phase 3 Sprint 8.4 — Acceptance closure (final)
+
+Sprint 8.3 landed the multi-rank wiring and updated `check_dataset.py` so gates (c), (d), and (g) FAIL (instead of SKIP) on the missing-data conditions the v1 contract forbids. The first end-to-end acceptance pass against that contract surfaced three workflow defects that had to be fixed before Phase 3 could close cleanly. Sprint 8.4 is the closing sprint that fixes them, regenerates the residual stale shards at HEAD, and consolidates the two validate scripts into a single canonical entry point. After Sprint 8.4 the v1 manifest produces 7 PASS / 0 SKIP / 0 FAIL on `check_dataset.py` and is frozen at manifest sha256 `eca76accaeff` against 3,381 scenarios.
+
+### Defect 1 — GPU OOM during the CDL-A regen (`scripts/01_generate_wheatley_csi.py`)
+
+Sprint 8.3 upgraded CDL-A from 1×1 SISO to 2×4 MIMO with `ue_rank: 2`. The Step-4 `--resume` dispatch in `validate_v1_final.sh` then shipped a uniformly heavy CDL-A set (~444/444 stale shards), which inflated the per-worker GPU footprint past what the historical `joblib.Parallel(n_jobs=-1)` default could host on a 24 GiB device. With 32 logical cores each importing Sionna PHY (TF backend) plus PyTorch, every worker grabbed roughly 750 MiB of CUDA context and tensors, totaling ~24 GiB and tripping CUDA OOM mid-sweep.
+
+Fix: `_resolve_n_jobs(n_jobs_request: int) -> int` in `scripts/01_generate_wheatley_csi.py` clamps the joblib worker count to `min(cpu_count, (free_mib − headroom) // per_worker)`, querying the device via `torch.cuda.mem_get_info()`. Defaults are 1024 MiB per worker plus 1024 MiB headroom, giving roughly 22 workers on a freshly booted RTX 4090. Both budgets are env-overridable through `WHEATLEY_PER_WORKER_GPU_MIB` and `WHEATLEY_GPU_HEADROOM_MIB`. An explicit positive `--n-jobs N` is honored verbatim (no clamp), and `--n-jobs 1` short-circuits before any CUDA query so CPU-only hosts and minimal CI configurations never touch the GPU. Fourteen unit tests in `tests/unit/test_resolve_n_jobs.py` cover the explicit-honor path, the GPU-bound clamp, the CPU-bound clamp, the floor-at-one safety net under severe pressure, the no-CUDA fallback, the `torch.cuda.mem_get_info` exception fallback, and the env-variable override and malformed-override paths.
+
+### Defect 2 — Step 4 short-circuit hid missing shards (`scripts/infra/validate_v1_final.sh`)
+
+The original `validate_v1_final.sh` Step 4 ran `--resume` only when `N_STALE > 0 || N_CORRUPT > 0`. After the OOM-aborted prior run had already deleted 444 stale shards before failing the regen, those files were now MISSING (not stale) on the next attempt. Step 2's scanner only detects existing-but-wrong shards via filesystem glob, so it reported 0 stale, the conditional guard skipped Step 4 entirely, and the manifest pointed at non-existent files. Gates (f) and (g) then failed for non-obvious reasons.
+
+Fix: Step 4 now runs unconditionally. The `--resume` dispatch is filesystem-idempotent (it skips scenarios whose shard + provenance files are already present), so calling it with nothing to do is a fast no-op. The stale-detection scan still runs and triggers deletion when needed; only the gate is removed.
+
+The same script also gained two pieces of GPU hygiene that Sprint 8.4 consolidated into the unified entry point: `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` to reduce allocator fragmentation under the multi-worker `--resume` regen pattern, and a `nvidia-smi --query-compute-apps` probe that surfaces stale CUDA residents up front so the user sees exactly which processes are competing for the 24 GiB device before the regen starts. The 2026-05-07 OOM trace had captured a ~74 MiB stranded process plus a ~420 MiB parent from a prior aborted sweep both eating into the regen budget; the probe makes that condition visible without making the script fail when it cannot find them (CI / CPU-only hosts).
+
+### Defect 3 — Gate (g) byte-equality structurally impossible cross-sweep (`scripts/infra/check_dataset.py`)
+
+Gate (g) compared raw bytes of `provenance.json` between the smoke manifest (`sweep_name="smoke"`) and the v1 manifest (`sweep_name="v1"`). Every shared scenario showed exactly +3 bytes of delta, equal to `len('"smoke"') − len('"v1"')`. Sprint 8.3's auto-anchor-discovery had wired `manifests/smoke/` as the v1 anchor without updating the byte-equality semantics, so the gate failed structurally on 12 Tier-B AWGN+OLLA+null shared scenarios that should have been the easiest pass.
+
+Fix: `gate_g_bit_equality` now uses a two-tiered comparison. First it tries strict byte-equality (preserving the Sprint-5 same-sweep contract), and only falls back to a normalized comparison if bytes differ. The fallback parses both JSONs, strips the documented per-sweep fields `_BIT_EQUALITY_NORMALIZED_FIELDS = ("sweep_name", "wall_clock_seconds", "dryrun_wall_clock_seconds")`, re-emits canonically (sorted keys, fixed separators), and compares the normalized form. Real defects (different `git_commit`, different `seeds`, different resolved attack/baseline names) still fail with the diagnostic `"provenance.json structurally differs from anchor (after normalizing [...])"`. Two regression tests in `tests/integration/test_check_dataset.py::TestGateG` cover both paths: `test_passes_for_cross_sweep_anchor_with_only_sweep_name_diff` confirms the cross-sweep anchor passes when only the sweep name differs, and `test_fails_when_cross_sweep_anchor_diverges_beyond_normalization` confirms a `git_commit` mismatch still fails with the new diagnostic.
+
+### Residual: 12 Tier-B provenance files with stale `git_commit`
+
+After the three defects above were patched, gate (g) flagged 12 Tier-B AWGN+OLLA+null and AWGN+over_report+OLLA shards as structurally divergent from the smoke anchor. The divergence was real: those 12 files had been emitted during the original v1 sweep at an older commit, and Sprint 8.3 had only touched CDL-A code paths so the `--resume` dispatch had no reason to regenerate them. Solution: delete the 12 `.h5` + `.provenance.json` pairs and `--resume` to regenerate them at HEAD. Gate (f) confirmed the regenerated SHAs match the manifest after the regen, which is the audit trail that says the dataset is verifiably reproducible at this commit.
+
+### Workflow consolidation: one `validate_v1.sh`
+
+Sprint 8 had shipped `validate_v1.sh` (full build path) and Sprint 8.3 had shipped `validate_v1_final.sh` (post-multi-rank acceptance path). The two scripts had different responsibilities — fresh build vs revalidation after a schema patch — but the names did not communicate that, and reviewers reading `dataset/README.md`, `docs/reproducing_results.md`, and `scripts/README.md` could not tell which one was canonical. Sprint 8.4 merges them into a single `scripts/infra/validate_v1.sh` that auto-detects mode based on whether `dataset/wheatley_csi/manifests/v1/manifest.json` exists on disk:
+
+```text
+build mode  (manifest absent)   lint -> tests -> smoke -> dryruns ->
+                                preflight -> full v1 sweep -> gates -> freeze
+accept mode (manifest present)  lint -> tests -> smoke anchor -> stale +
+                                corrupt scan -> --resume backfill -> gates -> freeze
+```
+
+Both modes converge on the same seven-gate `check_dataset.py` invocation and the same `freeze_v1_release.py` step; they only differ in whether v1 is generated from scratch or revalidated. Explicit `--mode build` and `--mode accept` flags override the auto-detection, and `--skip-tests`, `--skip-freeze`, and `--dry-run` are preserved from the prior `validate_v1.sh`. The `validate_v1_final.sh` filename is retired. Every doc that previously referenced either name now points at the single `validate_v1.sh` and describes both modes.
+
+### Final acceptance result
+
+```text
+[check_dataset] sweep=v1 passed=7 failed=0 skipped=0
+  [PASS] a_boccuzzi_rue: rue_sched mean=0.4091 CI95=[0.4056,0.4130] over 5 Tier-B AWGN+OLLA+null shards
+  [PASS] b_directional_signatures: paired-bootstrap directional gates over 3 Tier-B channels: all passed
+  [PASS] c_ri_tampering: rank-perturbation coverage min=1.000 mean=1.000 over 60 Tier-A ri_inflate.strength=3 shards
+  [PASS] d_harq_tampering: MCS-divergence(p=0.25) - MCS-divergence(p=0.05) CI95=[4.2560,6.9080], lower > 0
+  [PASS] e_jain_fairness: structural PRB-allocation check passed (degraded-mode note recorded)
+  [PASS] f_manifest_checksum: 3381 / 3381 SHA-256 matches
+  [PASS] g_bit_equality: 12 / 12 provenance.json byte-equal to smoke anchor
+[freeze_v1_release] frozen sweep=v1 manifest_sha256=eca76accaeff
+```
+
+Full pytest suite: 803 passed in 107 s. Zero skips, zero xfails. The frozen archive at `dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__eca76accaeff.json` is the canonical input every Phase 4+ sprint binds to.
+
+A note on cardinality reconciliation: Sprint 5.5 planning estimated ~3,177 Tier-A + Tier-B + ~136 multi-UE = ~3,313 total. The materializer's actual emit is 3,381, which is well inside the unit-test budget envelope of 2,400–4,000 (`tests/unit/test_sweep_materializer.py::TestV1Sweep::test_v1_cardinality_in_budget`). The 68-scenario delta comes from strength × allocator expansions inside the multi-UE block that the planning math collapsed. The paper draft section V annotation and Table II value (`3,313`) should be updated to `3,381` for camera-ready; the source of truth is gate (f)'s SHA-256 manifest count.
+
+---
+
+## Phase 4 — RQ1 Attack-Impact Analysis on Frozen v1
+
+Phase 4 is the first replay-driven phase. It does not generate any new traces. It replays the frozen Wheatley-CSI v1 release archive through the empty stub at `scripts/02_run_attack_impact.py` and emits the BLER / outage / MCS-stability / RUE / Jain-fairness deliverables for paper Fig. 3(a) and Fig. 3(d), plus the supporting result tables and the paired-bootstrap CI metadata that paper §VI calls out as the headline contrast. RQ1 is the attack-impact research question (paper §III); it covers the three-way separation among slow-to-compensate OLLA, adaptively robust SALAD-with-CQI, and structurally CSI-agnostic vanilla SALAD. The verifier (RQ2 / Phase 5), PPO-ZT-LA (RQ3 / Phase 7), resilient LA evaluation (Phase 8), online SRK (Phase 9), and timing/compute (RQ5) are out of scope. Hard-guard OLLA, online SRK, and the RQ5 timing study are reserved as future work in the paper draft.
+
+The phase is laid out as seven gated sprints following the same discipline as Phase 3 (smoke gate first, paired-bootstrap CI as the headline contrast, byte-stable provenance on every result file, acceptance gates that hard-fail on missing-data conditions). Every sprint ends with at least one scoped pytest test that the sprint owns and that subsequent sprints do not relax. The whole phase is replay-only and should run end-to-end in approximately 30 minutes on the i9-14900K + RTX 4090 reference workstation, with the dominant cost being the paired-bootstrap CI evaluation (5,000 resamples × 24 (channel × attack × baseline) cells × 3 metric families). No GPU resource pressure is expected; Phase 4 is CPU-bound.
+
+### Sprint 1 — Replay harness skeleton
+
+Wire `scripts/02_run_attack_impact.py` and emit a smoke-equivalent acceptance run.
+
+**Deliverables:**
+
+* `scripts/02_run_attack_impact.py`: CLI surface accepting `--manifest <path>`, `--output <path>`, `--gates <subset>`, `--smoke`, `--seed <int>`, `--bootstrap-resamples <int>` (default 5000), `--ci-level <float>` (default 0.95). Loads the frozen release archive at `dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__<short-sha>.json`, asserts `frozen=true` and `manifest_sha256` matches the sibling `manifest.json`, then dispatches to `src/attacks/impact/replay.py`.
+* `src/attacks/impact/replay.py`: New module. `load_frozen_release(release_path: Path) -> FrozenRelease`, `iter_paired_legs(release: FrozenRelease, channel: str, attack: str, baseline: str) -> Iterator[PairedLegResult]`, where each `PairedLegResult` carries the (null leg, attacked leg) HDF5 records so paired-CI metrics can be computed at the slot level without re-reading manifests.
+* `src/metrics/paired_bootstrap.py`: Promotion of the existing `_paired_bootstrap_ci` helper from `check_dataset.py::gate_b_directional_signatures` into a reusable, package-level function with a documented contract (paired upstream RNG state, fixed bootstrap seed, vectorized resampling, returns `BootstrapCI(mean, lower, upper, n_resamples, ci_level)`).
+
+**Acceptance gate:** `scripts/02_run_attack_impact.py --manifest <smoke> --smoke` reproduces gate (a)'s rue_sched value (0.4091) and gate (b)'s 3-channel directional signature exactly from the frozen release archive. The smoke run must take under 60 s wall-clock on the reference workstation. The gate is implemented as `tests/integration/test_attack_impact_replay.py::test_smoke_replay_reproduces_phase3_gates`.
+
+### Sprint 2 — Per-attack-class metric extraction
+
+Lift the metric-extraction code paths that Phase 3's `check_dataset.py` exercises only at gate-fire time into a reusable per-(channel, attack, strength, baseline) table-emitter.
+
+**Deliverables:**
+
+* `src/attacks/impact/per_attack_metrics.py`: Computes, for each cell of the (channel × attack × strength × baseline) cube, BLER (mean + 95% CI), outage probability, MCS variance, MCS oscillation rate (sign-flip count per 100 slots), rank oscillation rate, deadline-miss probability (URLLC traffic only), and recovery time after attack onset. The implementations exist piecewise in `src/metrics/{bler.py, deadline.py, stability.py}` but have not been driven from a release-archive replay; this sprint connects them.
+* `results/rq1/per_attack_metrics.json`: Table emitter. One JSON per (channel, attack family, baseline) triple plus a top-level index manifest with SHA-256 checksums. The schema is documented in `docs/metrics.md` §4 (new section).
+
+**Acceptance gate:** Replay one Tier-B AWGN+over_report+OLLA shard from frozen v1 and confirm the BLER mean computed by `per_attack_metrics.py` matches the per-shard `bler_observed` column to within float64 epsilon (this is a structural test; the metric is a re-computation, not a re-measurement). Implemented as `tests/unit/test_per_attack_metrics.py::test_bler_matches_recorded_column`.
+
+### Sprint 3 — RUE telemetry derivation from frozen shards
+
+Phase 3 gate (a) computes `rue_sched` once on Tier-B AWGN+OLLA+null shards. Phase 4 needs the full RUE family — `rue_sched`, `rue_good`, `rue_waste`, `delta_rue_good` — across every (channel × attack × strength × baseline) cell, plus the windowed forms paper §VI defines.
+
+**Deliverables:**
+
+* `src/metrics/rue.py` extension: `compute_rue_window(records: list[Record], window: SchedulingWindow) -> RUEWindowResult`. The `SchedulingWindow` carries the TDD pattern (28/40 DL slots), η_BW (0.982), η_CP (0.933), N_PRB_max, N_sym, and the per-slot Boccuzzi pinning constants. The implementation already exists internally to gate (a); this sprint promotes it.
+* `src/attacks/impact/rue_emitter.py`: Walks the frozen release archive, computes (rue_sched, rue_good, rue_waste, delta_rue_good) per cell, emits `results/rq1/rue_table.json` with paired-bootstrap CIs.
+* The emitter produces both single-attack absolute values and the directional double-difference `[delta_attack(olla) − delta_attack(salad)]` that paper §VI Table III gate (b) defines as the headline contrast.
+
+**Acceptance gate:** The cell `(channel=AWGN, attack=null, strength=0, baseline=OLLA, tier=B)` of the rue_table reproduces the gate (a) value `rue_sched=0.4091, CI95=[0.4056,0.4130]` to four decimal places. Implemented as `tests/integration/test_rue_emitter.py::test_gate_a_value_reproduced_from_frozen_release`.
+
+### Sprint 4 — Three-way controller separation analysis
+
+Compute and report the OLLA-vs-vanilla-SALAD and OLLA-vs-SALAD-with-CQI paired-bootstrap CIs that paper §VI calls out as the central RQ1 result. The three-way separation is what distinguishes Closing the Loop from prior CSI-tampering work; gate (b) of Phase 3 already proves the OLLA-vs-vanilla-SALAD direction empirically, but Phase 4 packages it for the paper and adds the SALAD-with-CQI contrast that paper §III highlights.
+
+**Deliverables:**
+
+* `src/attacks/impact/three_way_separation.py`: For each (channel ∈ {AWGN, TDL-C, TDL-D, CDL-A}) × (attack ∈ {over_report, oscillatory, targeted_tail}) cell, compute the paired-bootstrap delta double-difference CI on directional RUE-waste between OLLA and vanilla SALAD, and between OLLA and SALAD-with-CQI. Report the SALAD-with-CQI 5–10 slot transient as a separate windowed metric (the gradient compensation should erase the constant CSI bias by slot ~10; paper §III claim).
+* `results/rq1/three_way_separation.json`: Per-(channel, attack) CI table.
+* For vanilla SALAD, additionally emit "MCS-layer harm under CSI-only attacks is structurally zero" as a verifiable claim (the paired-leg MCS divergence should be exactly zero modulo HARQ-coupled paths). This corresponds to the paper §VI claim that vanilla SALAD's MCS layer is structurally robust.
+
+**Acceptance gate:** At least one (channel, attack) pair has a 95% CI lower bound on the OLLA-vs-vanilla-SALAD double-difference strictly greater than zero, and the corresponding OLLA-vs-SALAD-with-CQI lower bound is statistically distinguishable from the OLLA-vs-vanilla-SALAD lower bound by overlap test. This is the paper §III "three-way separation" requirement made into a fail-fast acceptance gate. Implemented as `tests/integration/test_three_way_separation.py::test_olla_vs_salad_directional_signature_holds_on_v1` (which also reproduces Phase 3 gate (b) byte-for-byte).
+
+### Sprint 5 — Multi-UE Jain fairness analysis
+
+Phase 3 gate (e) covers per-UE Jain fairness with a fallback to structural PRB-allocation when the PF allocator's winner-take-all schedule produces zero decoded slots in the 4-UE shared-cell operating point. Phase 4 packages this for the paper, and additionally reports the Jain-vs-attack-strength curve under the 136 Tier-A multi-UE shards.
+
+**Deliverables:**
+
+* `src/attacks/impact/jain_fairness.py`: For each (allocator ∈ {PF, RR}) × (attack ∈ {null, over_report, ri_inflate, harq_tamper}), compute the per-UE Jain index over delivered bits and over allocated PRBs. Report both forms; the throughput Jain falls back to PRB Jain when no decoded slots exist (Phase 3 gate (e) degraded-mode contract).
+* `results/rq1/jain_fairness.json`: Per-(allocator, attack) Jain CI table.
+
+**Acceptance gate:** Reproduces Phase 3 gate (e)'s structural PRB Jain pass on the 6 PF Tier-A multi-UE null-attack shards. Implemented as `tests/integration/test_jain_fairness.py::test_jain_pass_reproduces_gate_e`.
+
+### Sprint 6 — Paper figure generation (Fig. 3a, 3d)
+
+Wire `scripts/10_make_paper_figures.py` to consume the Sprint 1–5 result tables and emit Fig. 3(a) (BLER/outage vs tampering strength across the four attack families and three baselines) and Fig. 3(d) (the RUE family — scheduled, goodput-weighted, waste, delta_rue_good — across attack and defense). Fig. 3(b) (throughput–BLER tradeoff under defenses) and Fig. 3(c) (MCS/rank stability under oscillatory tampering) are deferred to Phase 8 because they require the PPO-ZT-LA controller from Phase 7.
+
+**Deliverables:**
+
+* `scripts/10_make_paper_figures.py`: Populated with `make_fig_3a()` and `make_fig_3d()` plus the necessary helpers. Stub entry points for `make_fig_3b()` and `make_fig_3c()` raise `NotImplementedError("Phase 8 deliverable")` to keep the CLI surface stable.
+* `results/figures/fig_3a.{pdf,svg,png}` and `results/figures/fig_3d.{pdf,svg,png}` plus a `results/figures/fig_metadata.json` that records the source result-table SHA-256s, the RNG seeds, the matplotlib version, and the timestamp. Reproducibility contract: regenerating the same figure from the same release archive at the same git commit must produce byte-equal SVG / PDF.
+
+**Acceptance gate:** `scripts/10_make_paper_figures.py --check-bit-equality` reproduces a previously-emitted figure SVG byte-for-byte from the same input release archive. Implemented as `tests/integration/test_paper_figures.py::test_fig_3a_bit_equality` and `test_fig_3d_bit_equality`.
+
+### Sprint 7 — Phase 4 acceptance gates
+
+Three gates must fire green on the frozen v1 release for Phase 4 to close. They mirror the Phase 3 discipline (one-shot CI command, hard-fail on missing data, byte-stable artifacts).
+
+**G1 — RUE-waste directional CI is positive on every Tier-B channel.** For each channel ∈ {AWGN, TDL-C, TDL-D}, the paired-bootstrap delta double-difference CI on rue_waste between OLLA and vanilla SALAD under `over_report.strength=9dB` has a strictly positive lower bound at the 95% level. This is the strict superset of Phase 3 gate (b) and is the empirical anchor for paper §III's claim that OLLA is the worst-case CSI-tampering victim in scope.
+
+**G2 — Three-way controller separation holds on at least one channel-attack pair.** At least one (channel ∈ {TDL-C, TDL-D, CDL-A}, attack ∈ {over_report, oscillatory}) pair has both: (i) OLLA-vs-vanilla-SALAD double-difference CI lower bound > 0, and (ii) OLLA-vs-SALAD-with-CQI double-difference CI lower bound that is at least 50% smaller in magnitude than the OLLA-vs-vanilla-SALAD lower bound (operationalizing "SALAD-with-CQI's gradient cancels constant bias" from paper §III). Failures are reported per-cell so the paper's narrative can adjust if a particular channel does not separate.
+
+**G3 — Reproducibility from frozen v1.** Every Sprint 1–6 output is regenerable byte-for-byte from `dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__eca76accaeff.json` at the Phase 4 close commit. The gate runs the full Phase 4 pipeline twice and compares SHA-256s of every emitted JSON, table, and SVG.
+
+The gates are wired into `scripts/02_run_attack_impact.py --gates g1,g2,g3` and a phase-4-equivalent of `validate_v1.sh` (provisional name `scripts/infra/validate_phase4.sh`) will orchestrate them. Phase 4 closes when all three pass.
+
+### Phase 4 deliverables summary
+
+```
+scripts/02_run_attack_impact.py                  Sprint 1-7 driver
+scripts/10_make_paper_figures.py (partial)       Sprint 6 (Fig. 3a, 3d only)
+src/attacks/impact/{replay,per_attack_metrics,
+                    rue_emitter,three_way_separation,
+                    jain_fairness}.py            Sprint 1-5
+src/metrics/paired_bootstrap.py                  Sprint 1 promotion
+src/metrics/rue.py (extended)                    Sprint 3
+results/rq1/{per_attack_metrics,rue_table,
+             three_way_separation,
+             jain_fairness}.json                 Sprint 2-5 outputs
+results/figures/fig_3{a,d}.{pdf,svg,png}         Sprint 6 outputs
+results/figures/fig_metadata.json                Sprint 6 reproducibility metadata
+tests/integration/test_attack_impact_replay.py   Sprint 1 gate
+tests/unit/test_per_attack_metrics.py            Sprint 2 gate
+tests/integration/test_rue_emitter.py            Sprint 3 gate
+tests/integration/test_three_way_separation.py   Sprint 4 gate
+tests/integration/test_jain_fairness.py          Sprint 5 gate
+tests/integration/test_paper_figures.py          Sprint 6 gates
+scripts/infra/validate_phase4.sh                 Sprint 7 closing entry point
+```
+
+After Sprint 7, Phase 5 begins by training the verifier on the frozen v1 archive plus the Phase 4 result tables (the latter give the verifier its calibration baseline for "what does benign attack-induced harm look like"). The Phase 5 RI-plausibility head, which is the verifier's central novelty contribution, can now train on real multi-rank Tier-A traces because of Sprint 8.3's CDL-A 2×4 MIMO schema work; that is the chief reason Phase 4 is a fast replay-only phase rather than another generation phase.

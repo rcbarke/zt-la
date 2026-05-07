@@ -16,6 +16,6 @@ CLI entry points for Closing the Loop. Numbered to match the development phases 
 | `09_run_srk_online.sh` | 9 | — | ⏳ stub | Online SRK end-to-end (Tier-B subset only; CIR translator + MAC injector required) |
 | `10_make_paper_figures.py` | 10 | — | ⏳ stub | Regenerate every figure and table in the paper |
 
-`infra/` holds the build/validation/profiling/freeze tooling (`verify_environment.py`, `check_dataset.py`, `validate_v1.sh`, `freeze_v1_release.py`, `preflight_v1.py`, `extrapolate_tier_a.py`, `profile_olla.py`, `translate_cir_batch.py`, `probe_srk_passthrough.py`, `sync_third_party.sh`).
+`infra/` holds the build/validation/profiling/freeze tooling (`verify_environment.py`, `check_dataset.py`, `validate_v1.sh`, `freeze_v1_release.py`, `preflight_v1.py`, `extrapolate_tier_a.py`, `profile_olla.py`, `translate_cir_batch.py`, `probe_srk_passthrough.py`, `probe_generation_checkpoint.py`, `sync_third_party.sh`).
 
-The Phase 3 closing entry point is `bash scripts/infra/validate_v1.sh`. It runs lint → tests → smoke → Tier-A dryrun → multi-UE dryrun → preflight → full v1 build → 7 acceptance gates → freeze.
+The canonical Phase 3 entry point is `bash scripts/infra/validate_v1.sh`. The script is idempotent and auto-detects build vs accept mode based on whether `dataset/wheatley_csi/manifests/v1/manifest.json` is already on disk. From a clean clone it runs lint → tests → smoke → Tier-A dryrun → multi-UE dryrun → preflight → full v1 build → 7 acceptance gates → freeze. After a schema patch (or any subsequent run) it runs lint → tests → smoke anchor → stale + corrupt scan → `--resume` backfill → 7 gates → freeze. Both modes converge on the same gate suite and the same release archive.

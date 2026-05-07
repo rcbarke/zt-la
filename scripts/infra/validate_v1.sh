@@ -1,60 +1,57 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Phase 3 Sprint 8 closing artifact: validate_v1.sh
+# Closing the Loop -- single Phase 3 entry point: validate_v1.sh
 # =============================================================================
-# End-to-end validation pipeline for the Wheatley-CSI v1 dataset.
-# Intended invocation: from the repo root, with the wheatley-csi
-# venv (or conda env) activated and CUDA / Sionna / Sionna RT
-# already installed.
+# This is the ONE script a reviewer runs to reproduce the frozen
+# Wheatley-CSI v1 release end-to-end. It is idempotent and auto-detects
+# what to do based on whether the v1 manifest already exists on disk:
 #
-# What this script does (in order)
-# --------------------------------
-#   1. ruff lint + format check (fast static gate)
-#   2. pytest -q on tests/unit and tests/integration (the Sprint 8
-#      regression surface; ~40 s on i9-14900K)
-#   3. smoke regen via 01_generate_wheatley_csi.py --smoke
-#      (12 single-UE scenarios; ~3 min)
-#   4. Tier-A dryrun (12 scenarios with RT cache hits)
-#   5. Multi-UE dryrun (2 scenarios; Sprint 8 dispatch path)
-#   6. preflight_v1.py orchestrator (re-runs 3-5 + check_dataset
-#      on the smoke manifest; idempotent under --skip-* flags)
-#   7. Full v1 sweep: scripts/01_generate_wheatley_csi.py +sweep=v1
-#      (~7-11 hours wall clock on RTX 4090; the user is expected
-#      to nohup or screen this, see ./logs/v1_<timestamp>.log).
-#   8. check_dataset.py against the v1 manifest (gates a-g)
-#   9. freeze_v1_release.py to tag the manifest
+#   * MODE=build  (v1 manifest NOT on disk)    fresh build pipeline
+#                 lint -> tests -> smoke -> dryruns -> preflight ->
+#                 full v1 sweep (~7-11 h on RTX 4090) -> gates -> freeze
 #
-# Steps 1-6 are gates: any non-zero exit aborts the script before
-# the long v1 wall-clock burns. Steps 7-9 are sequential; step 7
-# is the only one that takes hours.
+#   * MODE=accept (v1 manifest IS on disk)     acceptance / revalidation
+#                 lint -> tests -> smoke (anchor) -> stale + corrupt
+#                 scan -> --resume backfill -> gates -> freeze
 #
-# Reference workstation profile (per docs/reproducing_results.md
-# Sec. 1.1)
-# -----------------------------------------------------------
+# In both modes the gate suite is the same (check_dataset.py over the
+# v1 manifest, contract: 7 PASS / 0 SKIP / 0 FAIL) and the freeze step
+# is the same (freeze_v1_release.py). The two modes only differ in
+# whether we generate v1 from scratch or revalidate an existing build.
+# This unification was Sprint 8.4: prior to it we shipped two scripts
+# (validate_v1.sh for build, validate_v1_final.sh for the post-Sprint-8.3
+# acceptance pass), which confused reviewers who could not tell which
+# one was canonical. Sprint 8.4 also introduced GPU-aware n_jobs
+# resolution in scripts/01_generate_wheatley_csi.py and a normalized
+# cross-sweep comparison in gate (g) of check_dataset.py; this script
+# is the workflow-side complement to those two patches.
+#
+# Reference workstation
+# ---------------------
 #   * Intel Core i9-14900K (8P + 16E = 24 logical cores)
 #   * NVIDIA RTX 4090 (24 GB GDDR6X)
 #   * 64 GB DDR5-6400 RAM
 #   * Ubuntu 22.04 LTS, CUDA 12.x
-# Substitute equivalents (RTX A6000 Ada, RTX 5090, Threadripper
-# PRO 7965WX) scale roughly linearly with single-GPU FP32
-# throughput. The expected v1 wall-clock on this profile is
-# 7-11 hours; on RTX 6000 Ada it is 9-13 hours.
+# Build-mode wall-clock on this profile is 7-11 h (urban-canyon path
+# solver bound). Accept-mode wall-clock is 1.5-2 h if Step 6 needs to
+# regenerate the ~444 CDL-A Tier-A shards (post-Sprint-8.3 multi-rank
+# schema patch) or seconds if the manifest is already consistent.
 #
 # Usage
 # -----
-#   bash scripts/infra/validate_v1.sh                  # full pipeline
-#   bash scripts/infra/validate_v1.sh --skip-tests     # skip step 2
-#   bash scripts/infra/validate_v1.sh --dry-run        # echo commands only
-#   bash scripts/infra/validate_v1.sh --skip-v1-build  # everything except step 7
+#   bash scripts/infra/validate_v1.sh                  # auto-detect
+#   bash scripts/infra/validate_v1.sh --mode build     # force build
+#   bash scripts/infra/validate_v1.sh --mode accept    # force accept
+#   bash scripts/infra/validate_v1.sh --skip-tests     # skip Step 1
+#   bash scripts/infra/validate_v1.sh --skip-freeze    # gates only
+#   bash scripts/infra/validate_v1.sh --dry-run        # echo commands
 #
 # Exit codes
 # ----------
-#   0 -- every step succeeded; v1 manifest is frozen and ready for
-#        release.
-#   1 -- a gate (steps 1-6) failed; v1 build NOT attempted.
-#   2 -- the v1 build (step 7) or check_dataset (step 8) failed.
-#   3 -- freeze_v1_release.py (step 9) failed; v1 build is on
-#        disk but not tagged.
+#   0 every step succeeded; v1 manifest is frozen.
+#   1 a pre-build gate (lint, tests, dryruns, preflight) failed.
+#   2 build (Step 5) or acceptance gates (Step 7) failed.
+#   3 freeze (Step 8) failed; v1 manifest is on disk but not tagged.
 # =============================================================================
 
 set -euo pipefail
@@ -63,32 +60,40 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
+V1_DIR="dataset/wheatley_csi/manifests/v1"
+SMOKE_DIR="dataset/wheatley_csi/manifests/smoke"
+V1_MANIFEST="${V1_DIR}/manifest.json"
+
 # ----- CLI flags -------------------------------------------------------------
+MODE_OVERRIDE=""
 SKIP_TESTS=0
 DRY_RUN=0
-SKIP_V1_BUILD=0
 SKIP_FREEZE=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --mode)
+            MODE_OVERRIDE="$2"
+            shift 2
+            ;;
+        --mode=*)
+            MODE_OVERRIDE="${1#*=}"
+            shift
+            ;;
         --skip-tests)
             SKIP_TESTS=1
-            shift
-            ;;
-        --dry-run)
-            DRY_RUN=1
-            shift
-            ;;
-        --skip-v1-build)
-            SKIP_V1_BUILD=1
             shift
             ;;
         --skip-freeze)
             SKIP_FREEZE=1
             shift
             ;;
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
         -h|--help)
-            grep '^# ' "$0" | sed 's/^# \?//' | head -80
+            grep '^# ' "$0" | sed 's/^# \?//' | head -60
             exit 0
             ;;
         *)
@@ -99,14 +104,31 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# ----- Mode resolution -------------------------------------------------------
+if [[ -n "$MODE_OVERRIDE" ]]; then
+    MODE="$MODE_OVERRIDE"
+elif [[ -f "$V1_MANIFEST" ]]; then
+    MODE="accept"
+else
+    MODE="build"
+fi
+
+case "$MODE" in
+    build|accept) ;;
+    *)
+        echo "[validate_v1] FATAL: --mode must be 'build' or 'accept' (got: $MODE)" >&2
+        exit 1
+        ;;
+esac
+
 # ----- Logging helpers -------------------------------------------------------
-TS=$(date +%Y%m%dT%H%M%S)
+TS=$(date -u +%Y%m%dT%H%M%SZ)
 LOG_DIR="$REPO_ROOT/logs"
 mkdir -p "$LOG_DIR"
-LOG_FILE="$LOG_DIR/validate_v1_${TS}.log"
+LOG_FILE="$LOG_DIR/validate_v1_${MODE}_${TS}.log"
 
 log() {
-    printf '[validate_v1 %s] %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$LOG_FILE"
+    printf '[validate_v1 %s] %s\n' "$(date -u +%H:%M:%SZ)" "$*" | tee -a "$LOG_FILE"
 }
 
 run() {
@@ -115,135 +137,302 @@ run() {
         return 0
     fi
     "$@" 2>&1 | tee -a "$LOG_FILE"
-    # ${PIPESTATUS[0]} is bash's way to read the exit status of
-    # the first command in the pipeline (i.e., the `"$@"` we
-    # actually care about). Without this we read tee's exit code
-    # and never see the underlying failure.
+    # PIPESTATUS[0] is bash's way to read the exit status of the first
+    # command in the pipeline (the "$@" we care about). Without this we
+    # would read tee's exit code and never see the underlying failure.
     return "${PIPESTATUS[0]}"
 }
 
-log "Phase 3 Sprint 8 v1 validation pipeline"
+log "Closing the Loop -- v1 validation pipeline"
 log "log file: $LOG_FILE"
-log "repo: $REPO_ROOT"
-log "dry-run mode: $DRY_RUN"
+log "repo:     $REPO_ROOT"
+log "mode:     $MODE  ($([ -f "$V1_MANIFEST" ] && echo "v1 manifest exists" || echo "v1 manifest absent"))"
+log "dry-run:  $DRY_RUN"
 
 # =============================================================================
-# Step 1 -- ruff lint + format check
+# Environment hygiene -- always runs
 # =============================================================================
-log "step 1/9 -- ruff lint + format check"
+# HDF5 file locking off so parallel readers do not collide on NFS or
+# bind mounts. PyTorch CUDA allocator with expandable segments reduces
+# fragmentation under the multi-worker --resume regen pattern.
+export HDF5_USE_FILE_LOCKING=FALSE
+export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
+
+# Sprint 8.3/8.4 GPU-aware n_jobs resolver tuning. The defaults are
+# calibrated against the i9-14900K + RTX 4090 (24 GiB) reference
+# workstation; override on heavier or lighter hardware.
+#   * WHEATLEY_PER_WORKER_GPU_MIB -- per-worker GPU footprint estimate
+#   * WHEATLEY_GPU_HEADROOM_MIB   -- parent + 3rd-party CUDA budget
+# See scripts/01_generate_wheatley_csi.py::_resolve_n_jobs for the
+# arithmetic and the env-override grammar.
+export WHEATLEY_PER_WORKER_GPU_MIB="${WHEATLEY_PER_WORKER_GPU_MIB:-1024}"
+export WHEATLEY_GPU_HEADROOM_MIB="${WHEATLEY_GPU_HEADROOM_MIB:-1024}"
+
+# Surface stranded CUDA residents so the user sees exactly which
+# processes are competing for the 24 GiB device before the regen
+# starts. The 2026-05-07 OOM trace had a ~74 MiB stranded process
+# plus a ~420 MiB parent from a prior aborted sweep both eating
+# into the regen budget. nvidia-smi is best-effort -- the script
+# does not fail on its absence (CI / CPU-only hosts).
+if command -v nvidia-smi >/dev/null 2>&1; then
+    log "GPU residents at start (informational):"
+    nvidia-smi --query-compute-apps=pid,process_name,used_memory \
+        --format=csv,noheader 2>/dev/null | tee -a "$LOG_FILE" || true
+fi
+
+# =============================================================================
+# Step 0 -- ruff lint + format check (always)
+# =============================================================================
+log "Step 0/8 -- ruff lint + format check"
 run python -m ruff check src/ scripts/ tests/ || {
-    log "step 1 FAILED: ruff check found violations"
+    log "Step 0 FAILED: ruff check found violations"
     exit 1
 }
 run python -m ruff format --check src/ scripts/ tests/ || {
-    log "step 1 FAILED: ruff format would change files; run 'ruff format' locally"
+    log "Step 0 FAILED: ruff format would change files; run 'ruff format' locally"
     exit 1
 }
-log "step 1 PASS"
+log "Step 0 PASS"
 
 # =============================================================================
-# Step 2 -- unit + integration tests
+# Step 1 -- pytest unit + integration (always; --skip-tests opts out)
 # =============================================================================
 if [[ "$SKIP_TESTS" -eq 0 ]]; then
-    log "step 2/9 -- pytest unit + integration"
+    log "Step 1/8 -- pytest unit + integration"
     run python -m pytest -q tests/unit tests/integration || {
-        log "step 2 FAILED: tests"
+        log "Step 1 FAILED: tests"
         exit 1
     }
-    log "step 2 PASS"
+    log "Step 1 PASS"
 else
-    log "step 2/9 -- SKIPPED via --skip-tests"
+    log "Step 1/8 -- SKIPPED via --skip-tests"
 fi
 
 # =============================================================================
-# Step 3 -- smoke regen
+# Step 2 -- smoke regen (anchor for gate (g))
 # =============================================================================
-log "step 3/9 -- smoke regen (~3 min on RTX 4090)"
-run python scripts/01_generate_wheatley_csi.py --smoke || {
-    log "step 3 FAILED: smoke generation"
-    exit 1
-}
-log "step 3 PASS"
-
-# =============================================================================
-# Step 4 -- Tier-A dryrun
-# =============================================================================
-log "step 4/9 -- Tier-A dryrun (12 scenarios, RT cache hit verification)"
-run python scripts/01_generate_wheatley_csi.py \
-    +sweep=dryrun_tier_a \
-    --output-root dataset/wheatley_csi/manifests/dryrun_tier_a/ \
-    --n-jobs 1 || {
-    log "step 4 FAILED: Tier-A dryrun"
-    exit 1
-}
-log "step 4 PASS"
-
-# =============================================================================
-# Step 5 -- Multi-UE dryrun (Sprint 8)
-# =============================================================================
-log "step 5/9 -- Multi-UE dryrun (2 scenarios; Sprint 8 dispatch path)"
-run python scripts/01_generate_wheatley_csi.py \
-    +sweep=dryrun_multiue \
-    --output-root dataset/wheatley_csi/manifests/dryrun_multiue/ \
-    --n-jobs 1 || {
-    log "step 5 FAILED: multi-UE dryrun"
-    exit 1
-}
-log "step 5 PASS"
-
-# =============================================================================
-# Step 6 -- preflight orchestrator (idempotent re-check of 3-5)
-# =============================================================================
-log "step 6/9 -- preflight orchestrator (idempotent; --skip-* flags re-use 3-5)"
-run python scripts/infra/preflight_v1.py \
-    --skip-smoke \
-    --skip-dryrun \
-    --skip-multiue-dryrun || {
-    log "step 6 FAILED: preflight (check_dataset on smoke manifest)"
-    exit 1
-}
-log "step 6 PASS -- gates green; cleared for v1 build"
-
-# =============================================================================
-# Step 7 -- full v1 sweep (the long one)
-# =============================================================================
-if [[ "$SKIP_V1_BUILD" -eq 1 ]]; then
-    log "step 7/9 -- SKIPPED via --skip-v1-build"
+# In build mode: always run, since smoke is the gate-(g) anchor.
+# In accept mode: run only if smoke is missing -- the prior smoke is
+# the canonical anchor and rebuilding it would invalidate gate (g)
+# unless the user truly wants to refresh both.
+log "Step 2/8 -- smoke manifest (gate (g) anchor)"
+if [[ "$MODE" == "build" || ! -f "${SMOKE_DIR}/manifest.json" ]]; then
+    run python scripts/01_generate_wheatley_csi.py --smoke || {
+        log "Step 2 FAILED: smoke generation"
+        exit 1
+    }
+    log "Step 2 PASS"
 else
-    log "step 7/9 -- full v1 sweep (~7-11 hours wall-clock on RTX 4090)"
-    log "this is the long one. Output: dataset/wheatley_csi/manifests/v1/"
+    log "Step 2: ${SMOKE_DIR}/manifest.json already exists; skipping (accept mode)"
+    log "Step 2 PASS (no-op)"
+fi
+
+# =============================================================================
+# Step 3 -- preflight (build mode only)
+# =============================================================================
+# Build mode runs the Tier-A dryrun, multi-UE dryrun, and preflight
+# orchestrator. Accept mode skips this entirely because the v1
+# manifest already passed it once when it was originally built.
+if [[ "$MODE" == "build" ]]; then
+    log "Step 3/8 -- Tier-A dryrun"
+    run python scripts/01_generate_wheatley_csi.py \
+        +sweep=dryrun_tier_a \
+        --output-root dataset/wheatley_csi/manifests/dryrun_tier_a/ \
+        --n-jobs 1 || {
+        log "Step 3 FAILED: Tier-A dryrun"
+        exit 1
+    }
+
+    log "Step 3/8 -- multi-UE dryrun"
+    run python scripts/01_generate_wheatley_csi.py \
+        +sweep=dryrun_multiue \
+        --output-root dataset/wheatley_csi/manifests/dryrun_multiue/ \
+        --n-jobs 1 || {
+        log "Step 3 FAILED: multi-UE dryrun"
+        exit 1
+    }
+
+    log "Step 3/8 -- preflight orchestrator"
+    run python scripts/infra/preflight_v1.py \
+        --skip-smoke \
+        --skip-dryrun \
+        --skip-multiue-dryrun || {
+        log "Step 3 FAILED: preflight"
+        exit 1
+    }
+    log "Step 3 PASS -- gates green; cleared for v1 build"
+else
+    log "Step 3/8 -- SKIPPED (accept mode; preflight already passed when v1 was built)"
+fi
+
+# =============================================================================
+# Step 4 -- stale + corrupt shard scan (always)
+# =============================================================================
+# In build mode: scan the (empty) output dir; trivially zero stale,
+# zero corrupt; the Step-5 build sweep emits everything fresh.
+# In accept mode: identify shards that need to be re-emitted under
+# the current code+config (for example after the Sprint 8.3 multi-rank
+# patch upgraded CDL-A from SISO to 2x4 MIMO), or shards whose HDF5
+# read raises (gate-(d) OSError surface).
+log "Step 4/8 -- stale + corrupt shard scan"
+STALE_LIST="$(mktemp)"
+CORRUPT_LIST="$(mktemp)"
+
+# Stale CDL-A scan: ri_honest must be >= 2 after Sprint 8.3.
+python - <<'PY' > "${STALE_LIST}"
+import glob, h5py, sys
+stale = []
+total = 0
+for path in sorted(glob.glob("dataset/wheatley_csi/manifests/v1/tierA__ch_cdl_a*.h5")):
+    total += 1
+    try:
+        with h5py.File(path, "r") as f:
+            if "ri_honest" not in f or int(f["ri_honest"][:].max()) <= 1:
+                stale.append(path)
+    except (OSError, RuntimeError):
+        # corrupt shards are caught in the corrupt-list scan
+        continue
+print(f"# scanned={total} stale={len(stale)}", file=sys.stderr)
+for p in stale:
+    print(p)
+PY
+
+# Corrupt-shard scan: try to touch first byte of every dataset to
+# exercise gzip filter and surface decode failures up front.
+python - <<'PY' > "${CORRUPT_LIST}"
+import glob, h5py, sys
+bad = []
+total = 0
+for path in sorted(glob.glob("dataset/wheatley_csi/manifests/v1/*.h5")):
+    total += 1
+    try:
+        with h5py.File(path, "r") as f:
+            for name in f:
+                _ = f[name][:1]
+    except (OSError, RuntimeError):
+        bad.append(path)
+print(f"# scanned={total} corrupted={len(bad)}", file=sys.stderr)
+for p in bad:
+    print(p)
+PY
+
+N_STALE="$(wc -l < "${STALE_LIST}" || echo 0)"
+N_CORRUPT="$(wc -l < "${CORRUPT_LIST}" || echo 0)"
+log "Step 4: ${N_STALE} stale CDL-A shards, ${N_CORRUPT} corrupted shards"
+log "Step 4 PASS (scan complete)"
+
+# =============================================================================
+# Step 5 -- build OR --resume (mode-dependent)
+# =============================================================================
+# In build mode: full v1 sweep from scratch (~7-11 h).
+# In accept mode: delete stale + corrupt union, then --resume to
+# backfill anything missing. The --resume dispatch is intentionally
+# unconditional: the 2026-05-07 OOM trace exposed a workflow trap
+# where a previous OOMed run had already deleted stale shards before
+# crashing, leaving them MISSING (not stale) on the next attempt.
+# Step 4's scanner only catches existing-but-wrong shards, so a
+# conditional `if N_STALE > 0` guard would have skipped the regen
+# entirely, leaving the manifest pointing at non-existent files
+# and gates (f)/(g) failing for non-obvious reasons. --resume is
+# idempotent against the filesystem (skips scenarios already
+# present), so unconditional dispatch is safe even when Step 4
+# finds nothing to delete.
+if [[ "$MODE" == "build" ]]; then
+    log "Step 5/8 -- full v1 sweep (~7-11 h on RTX 4090)"
+    log "this is the long one; output at ${V1_DIR}"
     run python scripts/01_generate_wheatley_csi.py +sweep=v1 || {
-        log "step 7 FAILED: v1 build (partial output may be in dataset/wheatley_csi/manifests/v1/)"
+        log "Step 5 FAILED: v1 build (partial output may be in ${V1_DIR})"
         exit 2
     }
-    log "step 7 PASS"
+    log "Step 5 PASS"
+else
+    log "Step 5/8 -- delete stale + corrupt; --resume backfill"
+    if [[ "${N_STALE}" -gt 0 || "${N_CORRUPT}" -gt 0 ]]; then
+        cat "${STALE_LIST}" "${CORRUPT_LIST}" | sort -u | while IFS= read -r f; do
+            [[ -n "${f}" ]] && rm -f "${f}" "${f%.h5}.provenance.json"
+        done
+        log "Step 5: deleted stale + corrupted; dispatching --resume"
+    else
+        log "Step 5: 0 stale, 0 corrupted; --resume runs anyway to backfill any shards missing from disk (idempotent no-op if everything is present)"
+    fi
+    run python scripts/01_generate_wheatley_csi.py +sweep=v1 --resume || {
+        log "Step 5 FAILED: --resume regeneration"
+        exit 2
+    }
+    log "Step 5 PASS"
+fi
+
+rm -f "${STALE_LIST}" "${CORRUPT_LIST}"
+
+# =============================================================================
+# Step 6 -- assert v1 manifest exists (sanity)
+# =============================================================================
+if [[ ! -f "${V1_MANIFEST}" ]]; then
+    log "Step 6 FAILED: ${V1_MANIFEST} not on disk after Step 5"
+    exit 2
 fi
 
 # =============================================================================
-# Step 8 -- check_dataset on v1 manifest
+# Step 7 -- seven acceptance gates (always)
 # =============================================================================
-log "step 8/9 -- check_dataset on v1 manifest (gates a-g)"
-run python scripts/infra/check_dataset.py \
-    dataset/wheatley_csi/manifests/v1/manifest.json || {
-    log "step 8 FAILED: check_dataset on v1"
+log "Step 7/8 -- check_dataset on v1 manifest (gates a-g)"
+run python scripts/infra/check_dataset.py "${V1_MANIFEST}" || {
+    log "Step 7 FAILED: check_dataset on v1"
     exit 2
 }
-log "step 8 PASS -- v1 dataset integrity verified"
+
+# Hard-assert the Sprint 8.3 contract: 7 PASS / 0 SKIP / 0 FAIL.
+# A skipped gate is interpreted as a build/scope failure: every gate
+# must have enough data to fire on the v1 manifest.
+if [[ "$DRY_RUN" -eq 0 ]]; then
+    python - <<PY
+import json, sys
+report = json.loads(open("${V1_DIR}/check_dataset_report.json").read())
+summary = report["summary"]
+if summary["failed"] != 0:
+    sys.exit(f"FAIL: {summary['failed']} gates failed")
+if summary["skipped"] != 0:
+    sys.exit(f"FAIL: {summary['skipped']} gates skipped (v1 contract forbids skips)")
+if summary["passed"] != 7:
+    sys.exit(f"FAIL: expected 7 PASS, got {summary['passed']}")
+print("[validate_v1] Step 7 assertion: 7 PASS / 0 SKIP / 0 FAIL confirmed")
+PY
+fi
+log "Step 7 PASS"
 
 # =============================================================================
-# Step 9 -- freeze v1 release
+# Step 8 -- freeze v1 release archive (always; --skip-freeze opts out)
 # =============================================================================
 if [[ "$SKIP_FREEZE" -eq 1 ]]; then
-    log "step 9/9 -- SKIPPED via --skip-freeze"
+    log "Step 8/8 -- SKIPPED via --skip-freeze"
 else
-    log "step 9/9 -- freeze v1 release (tag manifest, write release notes)"
-    run python scripts/infra/freeze_v1_release.py \
-        dataset/wheatley_csi/manifests/v1/manifest.json || {
-        log "step 9 FAILED: freeze_v1_release (v1 manifest is on disk but not tagged)"
+    log "Step 8/8 -- freeze v1 release archive"
+    run python scripts/infra/freeze_v1_release.py "${V1_MANIFEST}" || {
+        log "Step 8 FAILED: freeze_v1_release (v1 manifest is on disk but not tagged)"
         exit 3
     }
-    log "step 9 PASS -- v1 release tagged"
+    log "Step 8 PASS"
 fi
 
-log "validate_v1.sh COMPLETE -- Phase 3 closing artifact produced"
-log "next steps: review $LOG_FILE, push the v1 manifest tag, kick off Phase 4"
+# =============================================================================
+# Done. Suggested commit + tag commands are printed below; the script
+# does not execute git operations because the user may want to inspect
+# the release archive before pushing.
+# =============================================================================
+SHORT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo "<commit>")"
+log ""
+log "validate_v1.sh COMPLETE -- mode=${MODE}, log=${LOG_FILE}"
+log ""
+log "Suggested commit + tag commands:"
+cat <<EOF
+
+  git add .
+  git commit -m "phase3: v1 validated (${SHORT_SHA}, mode=${MODE})
+
+Acceptance: 7 PASS / 0 SKIP / 0 FAIL on check_dataset.py.
+Release archive at ${V1_DIR}/release/wheatley_csi_v1__<short-sha>.json"
+
+  # Tag only on a fresh build or after a manifest-changing acceptance pass.
+  git tag -a wheatley-csi-v1 -m "Wheatley-CSI v1 frozen release"
+  git push && git push --tags
+EOF

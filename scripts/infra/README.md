@@ -12,8 +12,9 @@ Build, validation, gating, profiling, and freeze tooling. Not phase-numbered bec
 | `profile_olla.py` | cProfile harness for `OLLALinkAdapter.select_mcs`. Used to localize the OLLA-vs-SALAD per-scenario gap surfaced in the Sprint 5 smoke | 3 (Sprint 5.5) |
 | `translate_cir_batch.py` | Batch SRK CIR translator. Reads a manifest, filters to Tier-B, writes one SRK CIR pack per `(channel, seed, mobility, n_slots)` partition | 3 (Sprint 6) |
 | `probe_srk_passthrough.py` | SRK pass-through CIR layout diagnostic. Dumps the reference vs. translator-golden bytes when integration tests fail | 3 (Sprint 6) |
+| `probe_generation_checkpoint.py` | Diagnose mid-sweep generation state (which scenarios live on disk, which provenance JSONs roundtrip). Used during Sprint 8.4's --resume debugging | 3 (Sprint 8.3) |
 | `freeze_v1_release.py` | Stamp manifest as `frozen=true` + write release archive at `manifests/v1/release/wheatley_csi_v1__<short-sha>.json` | 3 (Sprint 7) |
-| `validate_v1.sh` | **Phase 3 closing artifact.** Lint → tests → smoke → dryruns → preflight → full v1 build → 7 gates → freeze | 3 (Sprint 8) |
+| `validate_v1.sh` | **Single Phase 3 entry point.** Auto-detects build vs accept mode based on whether `manifests/v1/manifest.json` exists. Build mode: lint → tests → smoke → dryruns → preflight → full v1 build → 7 gates → freeze. Accept mode: lint → tests → smoke anchor → stale + corrupt scan → `--resume` backfill → 7 gates → freeze. | 3 (Sprint 8) |
 
 ## Notes on gate scoping
 

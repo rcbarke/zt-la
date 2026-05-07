@@ -12,7 +12,7 @@ This repository implements the evaluation pipeline described in the INFOCOM 2026
 |---|---|---|
 | 1 | Environment bootstrap (`wheatley-csi` venv, Sionna 2.0.1 + Sionna RT + SALAD) | ✅ Complete |
 | 2 | Sionna + Sionna RT adversarial-CSI link-adaptation harness (ILLA, OLLA, vanilla SALAD) | ✅ Complete |
-| 3 | Wheatley-CSI v1 dataset generation (3,313 scenarios; 9 attack operators across 4 threat families; SALAD-CQI added; multi-UE urban canyon) | ✅ Complete |
+| 3 | Wheatley-CSI v1 dataset generation (3,381 scenarios; 9 attack operators across 4 threat families; SALAD-CQI added; multi-UE urban canyon) | ✅ Complete |
 | 4 | RQ1 attack-impact analysis (replay v1 → BLER/outage/MCS-stability/RUE figures) | ⏳ Next |
 | 5 | Zero-Trust CSI Verifier training | ⏳ Pending |
 | 6 | Verifier offline evaluation (FA/FR, ROC, PR, detection delay) | ⏳ Pending |
@@ -21,7 +21,7 @@ This repository implements the evaluation pipeline described in the INFOCOM 2026
 | 9 | Online SRK standup (CIR translator + MAC injector; Tier-B subset only) | ⏳ Pending (DGX Spark / Jetson Orin) |
 | 10 | Paper figure regenerator | ⏳ Pending |
 
-**Phase 3 just closed.** The frozen v1 manifest (3,313 scenarios — 1,872 Tier-A single-UE + 1,305 Tier-B SRK-eligible + 136 Tier-A multi-UE urban-canyon) is the input every downstream phase trains and evaluates against. See `DEVELOPMENT.md` for the full sprint history and `dataset/README.md` for v1 cardinality and gating details.
+**Phase 3 just closed.** The frozen v1 manifest (3,381 scenarios — 1,872 Tier-A single-UE + 1,305 Tier-B SRK-eligible + 136 Tier-A multi-UE urban-canyon, plus 68 derived strength × allocator expansions; manifest sha256 `eca76accaeff`) is the input every downstream phase trains and evaluates against. See `DEVELOPMENT.md` for the full sprint history and `dataset/README.md` for v1 cardinality and gating details.
 
 ---
 
@@ -159,7 +159,7 @@ closing-the-loop/
 │       ├── translate_cir_batch.py       # Batch SRK CIR translator (Sprint 6)
 │       ├── probe_srk_passthrough.py     # SRK pass-through CIR layout diagnostic
 │       ├── freeze_v1_release.py         # Stamp manifest as frozen + write release archive
-│       └── validate_v1.sh               # Phase 3 closing artifact (lint → tests → smoke → v1 → freeze)
+│       └── validate_v1.sh               # Single Phase 3 entry point — auto-detects build vs accept mode (Sprint 8.4)
 │
 ├── notebooks/                           # Exploratory / diagnostic (Phase 4+)
 │   ├── 01_channel_visualization.ipynb
@@ -210,9 +210,9 @@ The directory layout mirrors the paper's evaluation pipeline. Each stage is a se
 
 **`src/srk_integration/` — SRK/OAI Bindings.** Will house the MAC-injector patch, CUDA-channel CIR hooks, and an optional FlexRIC xApp for online telemetry. SRK's current SISO/RFSim/single-CIR limitations are documented in `docs/srk_notes.md`. Subdirectories carry README placeholders; the implementation lands in Phase 9 once the SRK hardware is online.
 
-**`dataset/wheatley_csi/` — Wheatley-CSI Dataset.** *Wireless Heterogeneous Evidence for Adversarial Trust in Link-adaptation Evaluation.* The frozen v1 manifest carries 3,313 scenarios across the two tiers; the schema records every field needed to retrain the verifier and PPO controller from scratch. See `dataset/README.md` for the full v1 cardinality and gating story.
+**`dataset/wheatley_csi/` — Wheatley-CSI Dataset.** *Wireless Heterogeneous Evidence for Adversarial Trust in Link-adaptation Evaluation.* The frozen v1 manifest carries 3,381 scenarios across the two tiers; the schema records every field needed to retrain the verifier and PPO controller from scratch. See `dataset/README.md` for the full v1 cardinality and gating story.
 
-**`scripts/` — Reproducibility Entry Points.** Numbered to match the research questions and phases. `scripts/00_*` and `scripts/01_*` are wired (Phase 1–3); `scripts/02_*`–`scripts/10_*` are stubs that will be populated in Phases 4–10. `scripts/infra/validate_v1.sh` is the Phase 3 closing artifact that runs lint → tests → smoke → dryruns → preflight → full v1 build → 7 acceptance gates → freeze.
+**`scripts/` — Reproducibility Entry Points.** Numbered to match the research questions and phases. `scripts/00_*` and `scripts/01_*` are wired (Phase 1–3); `scripts/02_*`–`scripts/10_*` are stubs that will be populated in Phases 4–10. `scripts/infra/validate_v1.sh` is the single canonical entry point for Phase 3 reproduction: it auto-detects whether the v1 manifest is already on disk and dispatches accordingly (build mode = lint → tests → smoke → dryruns → preflight → full v1 build → 7 gates → freeze; accept mode = lint → tests → smoke → stale + corrupt scan → `--resume` backfill → 7 gates → freeze).
 
 ---
 
@@ -244,7 +244,7 @@ bash scripts/09_run_srk_online.sh
 python scripts/10_make_paper_figures.py
 ```
 
-`validate_v1.sh` is the canonical entry point for Phase 3. It runs lint, the unit/integration test suite, the smoke sweep, the Tier-A and multi-UE dryruns, the preflight chain, the full v1 build, the seven acceptance gates (Boccuzzi RUE regression, paired-bootstrap directional CSI signature, multi-rank coverage, strength-monotonic divergence, multi-UE Jain fairness, manifest-checksum integrity, byte-equality against the frozen Sprint-5 anchor), and the freeze step.
+`validate_v1.sh` is the canonical entry point for Phase 3. It is idempotent and auto-detects which workflow to run based on whether `dataset/wheatley_csi/manifests/v1/manifest.json` is already on disk: a fresh clone runs the full build (lint → tests → smoke → dryruns → preflight → v1 sweep → gates → freeze), and any subsequent run revalidates the existing build (lint → tests → smoke anchor → stale + corrupt scan → `--resume` backfill → gates → freeze). Both modes converge on the same seven acceptance gates (Boccuzzi RUE regression, paired-bootstrap directional CSI signature, multi-rank coverage, strength-monotonic divergence, multi-UE Jain fairness, manifest-checksum integrity, byte-equality against the smoke anchor) and the same freeze step.
 
 ---
 

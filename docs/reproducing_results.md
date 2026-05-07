@@ -70,7 +70,7 @@ The numbered scripts in `scripts/` correspond to the research questions in §VI 
 
 ### 3.1 Stage 1 — Generate the Wheatley-CSI dataset
 
-The recommended path is the Phase 3 closing artifact, which orchestrates lint + tests + smoke + dryruns + preflight + full v1 build + 7 acceptance gates + freeze in a single command:
+The recommended path is the single Phase 3 entry point, which is idempotent and auto-detects whether you are running a fresh build or revalidating an existing manifest. From a clean clone it orchestrates lint + tests + smoke + dryruns + preflight + full v1 build + 7 acceptance gates + freeze. Run it again afterwards and it skips the long build, runs the stale + corrupt scan, dispatches a `--resume` backfill (a no-op if the manifest is already consistent), reruns the gates, and re-freezes:
 
 ```bash
 bash scripts/infra/validate_v1.sh
@@ -112,7 +112,7 @@ python scripts/infra/freeze_v1_release.py dataset/wheatley_csi/manifests/v1/mani
 - Deadline outcome
 - Per-window RUE telemetry — derived at metric time from the scheduler-action columns via `src/metrics/rue.py`
 
-**Expected runtime on the reference workstation (RTX 4090, i9-14900K).** The Hydra sweep grid in `configs/sweep/v1.yaml` (channels × attacks × strengths × baselines × mobility × traffic × seeds) materializes **3,313 scenarios** across the two tiers in the frozen v1 release: Tier-A single-UE offline (1,872 scenarios; 4 channels × 9 attacks × 3 baselines × 2 traffic × 2 mobility × 1 seed), Tier-B SRK-eligible (1,305 scenarios; 3 channels × CSI+HARQ-only attacks × 3 baselines × 1 mobility × 1 traffic × 5 seeds), and Tier-A multi-UE urban-canyon (136 scenarios; 4 vehicle UEs × `{null, over_report, ri_inflate, harq_tamper}` × {OLLA, SALAD} × {PF, RR} × 2 seeds). Each scenario runs 200 slots by default. Wall-clock costs split four ways:
+**Expected runtime on the reference workstation (RTX 4090, i9-14900K).** The Hydra sweep grid in `configs/sweep/v1.yaml` (channels × attacks × strengths × baselines × mobility × traffic × seeds) materializes **3,381 scenarios** across the two tiers in the frozen v1 release: Tier-A single-UE offline (1,872 scenarios; 4 channels × 9 attacks × 3 baselines × 2 traffic × 2 mobility × 1 seed, with AWGN-degenerate axes collapsed by the materializer), Tier-B SRK-eligible (1,305 scenarios; 3 channels × CSI+HARQ-only attacks × 3 baselines × 1 mobility × 1 traffic × 5 seeds), Tier-A multi-UE urban-canyon (136 scenarios; 4 vehicle UEs × `{null, over_report, ri_inflate, harq_tamper}` × {OLLA, SALAD} × {PF, RR} × 2 seeds), and 68 derived strength × allocator expansions across the multi-UE block. The total cardinality (3,381) is the source-of-truth value reported by gate (f) on the frozen v1 manifest; the unit-test budget envelope `tests/unit/test_sweep_materializer.py::TestV1Sweep::test_v1_cardinality_in_budget` allows 2,400–4,000. Each scenario runs 200 slots by default. Wall-clock costs split four ways:
 
 | Stage | Per-scenario cost | Where it dominates |
 |---|---|---|
@@ -135,7 +135,7 @@ Headline budget: ~7-11 hours wall-clock on RTX 4090 for the full v1 sweep, domin
 urban-canyon path solver. RTX 6000 Ada finishes at ~9-13 hours.
 ```
 
-The recommended Phase 3 closing entry point is `bash scripts/infra/validate_v1.sh`, which orchestrates lint → tests → smoke → Tier-A dryrun → multi-UE dryrun → preflight → full v1 build → 7 acceptance gates → freeze in a single command. See §3.1 of this document for the per-stage breakdown if you want to run the steps manually.
+The recommended Phase 3 entry point is `bash scripts/infra/validate_v1.sh`, which auto-detects build vs accept mode and orchestrates lint → tests → smoke → (dryruns + preflight, build mode only) → (full v1 build OR stale + corrupt scan + `--resume`) → 7 acceptance gates → freeze in a single command. See §3.1 of this document for the per-stage breakdown if you want to run the steps manually.
 
 A `--smoke` run (12 scenarios — 3 channels × {null, over_report} × 2 baselines × 1 seed, 200 slots each) finishes in ≈ 30 seconds on the reference workstation and is the right gate for CI.
 
@@ -143,9 +143,9 @@ A `--smoke` run (12 scenarios — 3 channels × {null, over_report} × 2 baselin
 
 | Component | Size |
 |---|---|
-| HDF5 shards, full v1 sweep (3,313 scenarios), gzip level 4 | ≈ 3.3 GB |
+| HDF5 shards, full v1 sweep (3,381 scenarios), gzip level 4 | ≈ 3.4 GB |
 | HDF5 shards, full v1 sweep, uncompressed | ≈ 12 GB |
-| Per-scenario `provenance.json` files (3,313) | ≈ 26 MB |
+| Per-scenario `provenance.json` files (3,381) | ≈ 27 MB |
 | `manifest.json` (scenario index + SHA-256 list) | ≈ 9 MB |
 | `release/wheatley_csi_v1__<short-sha>.json` | ≈ 5 KB |
 | Sionna RT CIR cache (urban canyon, retained for Phase 9 CIR translation) | ≈ 4 GB |

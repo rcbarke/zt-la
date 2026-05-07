@@ -22,10 +22,10 @@ dataset/
 │   │   │   └── tier{A,B}__ch_*__atk_*__strength_db_*__bl_*__tr_*__mob_*__seed_*.{h5, provenance.json}
 │   │   ├── dryrun_tier_a/              # 12-scenario Tier-A wall-clock dryrun (Sprint 5.5/6)
 │   │   ├── dryrun_multiue/             # 2-scenario multi-UE dispatch dryrun (Sprint 8)
-│   │   └── v1/                         # Frozen 3,313-scenario Phase 3 release
+│   │   └── v1/                         # Frozen 3,381-scenario Phase 3 release
 │   │       ├── manifest.json
-│   │       ├── <3,313 scenario shards>.h5
-│   │       ├── <3,313 scenario shards>.provenance.json
+│   │       ├── <3,381 scenario shards>.h5
+│   │       ├── <3,381 scenario shards>.provenance.json
 │   │       └── release/
 │   │           └── wheatley_csi_v1__<short-sha>.json
 │   ├── loaders.py                      # Phase 5 stub: PyTorch / TF data loaders
@@ -44,7 +44,7 @@ Per-scenario shards land at `<output_root>/<scenario_id>.h5` with a sibling `<sc
 * **Sweep materializer** — `src/harness/sweep.py`. Turns a sweep YAML into a deterministic, byte-stable list of `ScenarioSpec` rows so two consecutive runs of the same YAML at the same git commit produce byte-equal provenance JSONs (gate (g)).
 * **Acceptance gates** — `scripts/infra/check_dataset.py`. Seven gates (a–g) over a manifest; exit code 0 iff every non-skipped gate passes.
 * **Freezer** — `scripts/infra/freeze_v1_release.py`. Stamps `frozen=true` / `frozen_at` / `manifest_sha256` and writes the release archive.
-* **Closing artifact** — `scripts/infra/validate_v1.sh`. The single Phase 3 closing workflow: lint → tests → smoke → Tier-A dryrun → multi-UE dryrun → preflight → full v1 build → 7 gates → freeze.
+* **Closing artifact** — `scripts/infra/validate_v1.sh`. The single Phase 3 entry point. Auto-detects build vs accept mode based on whether the v1 manifest is on disk: build mode runs lint → tests → smoke → Tier-A dryrun → multi-UE dryrun → preflight → full v1 build → 7 gates → freeze; accept mode runs lint → tests → smoke anchor → stale + corrupt scan → `--resume` backfill → 7 gates → freeze. Both converge on the same gate suite and the same release archive.
 
 ---
 
@@ -55,7 +55,7 @@ Per-scenario shards land at `<output_root>/<scenario_id>.h5` with a sibling `<sc
 | **A** (offline-only) | 1,872 | 4 channels (AWGN, TDL-C, TDL-D, CDL-A); SISO, 1 UE | 9 operators | OLLA, SALAD, SALAD-CQI | stationary + pedestrian_3mps | URLLC + eMBB | 1 |
 | **A multi-UE** (offline-only) | 136 | `urban_canyon_multiue` (Sionna RT, 4 vehicle UEs, rooftop BS) | null + over_report + ri_inflate + harq_tamper | OLLA, SALAD × {PF, RR} | stationary | URLLC | 2 |
 | **B** (SRK-online-eligible) | 1,305 | 3 channels (AWGN, TDL-C, TDL-D); SISO, 1 UE | 5 CSI-only + harq_tamper | OLLA, SALAD, SALAD-CQI | stationary | URLLC | 5 |
-| **Total** | **3,313** | | 9 | 5 | | | |
+| **Total** | **3,381** | | 9 | 5 | | | |
 
 200 slots per scenario. Approximately 25 GB working set with `hdf5_compression: gzip`. Wall clock on the reference workstation (i9-14900K + RTX 4090): ≈ 7–11 hours. RTX 6000 Ada: ≈ 9–13 hours.
 
@@ -163,9 +163,9 @@ No further harness work is required to land Phase 3. v1 is frozen.
 >
 > **WHEATLEY:** Right, right, no, I knew that. I — yeah. Backronym. Of course. But the spirit of it — the *spirit* — is me. I'm the dataset. That's brilliant. That's actually brilliant. So when they say "Phase 5 trains on Wheatley-CSI" they mean Phase 5 trains *on me.* They're learning from me. I'm — I am the curriculum.
 >
-> **GLaDOS:** You are 3,313 HDF5 shards.
+> **GLaDOS:** You are 3,381 HDF5 shards.
 >
-> **WHEATLEY:** Three thousand three hundred and thirteen *of me.* That's incredible. Each one a little Wheatley, all huddled together in the manifest. Lovely. And what do they each contain, if I may ask?
+> **WHEATLEY:** Three thousand three hundred and eighty-one *of me.* That's incredible. Each one a little Wheatley, all huddled together in the manifest. Lovely. And what do they each contain, if I may ask?
 >
 > **GLaDOS:** Channel-grounded SINR. Reported CSI. SRS- and DMRS-derived gNB evidence. HARQ ACK/NACK traces. BLER outcomes. OLLA and SALAD state. Scheduler actions. Attack labels. Deadline outcomes. Per-window scheduled, goodput-weighted, and wasted RUE.
 >
