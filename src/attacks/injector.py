@@ -117,6 +117,7 @@ class AttackInjector:
         *,
         sinr_eff_db: float | torch.Tensor,
         t: int,
+        rank: int = 1,
     ) -> InjectionResult:
         """Run the (reporter -> attack) pipeline for one slot.
 
@@ -128,6 +129,18 @@ class AttackInjector:
         t
             Slot index. Forwarded to the attack operator via
             :class:`AttackContext`.
+        rank
+            Phase 3 Sprint 8.3 multi-rank wiring. Per-UE rank to
+            stamp on the honest report. Default ``1`` preserves the
+            Sprint 7 SISO byte-equivalence on Tier-B and every
+            legacy single-UE call site. Sprint 8.3 multi-rank Tier-A
+            channels (CDL-A, ue_rank=2) pass the rank through from
+            :class:`harness.UEContext.rank` so ``honest.ri`` equals
+            the configured per-UE rank rather than the rank-1 SISO
+            default. The attack operator (e.g. RIInflateAttack) sees
+            the multi-rank honest report and clips its perturbation
+            against its own ``ri_max``; this injector does not
+            interpose any rank policy of its own.
 
         Returns
         -------
@@ -135,7 +148,7 @@ class AttackInjector:
             Frozen dataclass with the honest report, the attacked
             report, the label, and the ``is_attacked`` flag.
         """
-        honest = self._reporter.report(sinr_eff_db=sinr_eff_db)
+        honest = self._reporter.report(sinr_eff_db=sinr_eff_db, rank=int(rank))
         attacked = self._attack.apply(honest, context=AttackContext(t=int(t)))
         is_attacked = attacked is not honest and attacked != honest
         return InjectionResult(

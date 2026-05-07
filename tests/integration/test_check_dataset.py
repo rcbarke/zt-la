@@ -285,29 +285,82 @@ class TestGateA:
 
 
 class TestGateC:
-    def test_skips_when_single_rank(self, tmp_path: Path) -> None:
-        shard = tmp_path / "ri.h5"
-        _write_synth_shard(shard, ri_honest=1, ri_attacked=1)
+    def test_fails_when_no_perturbation(self, tmp_path: Path) -> None:
+        """Sprint 8.3: ri_honest == ri_attacked everywhere yields
+        coverage 0.0 < 0.90, which is now a FAIL (was SKIP under
+        the pre-Sprint-8.3 multi-rank-required guard)."""
+        shard = tmp_path / "ri_no_perturb.h5"
+        n = 50
+        _write_synth_shard(
+            shard,
+            n_slots=n,
+            extra_columns={
+                "ri_honest": np.full(n, 1, dtype=np.uint8),
+                "ri_attacked": np.full(n, 1, dtype=np.uint8),
+            },
+        )
         entry = _manifest_entry(
-            scenario_id="tierA__ch_cdl_a__atk_ri_inflate__bl_olla__seed_0",
+            scenario_id="tierA__ch_awgn__atk_ri_inflate__bl_olla__seed_0",
             shard_path=shard,
             tier="A",
-            channel="cdl_a",
+            channel="awgn",
             attack="ri_inflate",
             baseline="olla",
             seed=0,
-            strength_value=3.0,
-            strength_field="shift_units",
+            strength_value=3,
+            strength_field="strength",
+            n_slots=n,
         )
         path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
         manifest = check_dataset.load_manifest(path)
         result = check_dataset.gate_c_ri_tampering(manifest, manifest_dir=path.parent)
-        assert result.skipped, result.message
+        assert not result.passed
+        assert not result.skipped
+        assert result.details["min_coverage"] == 0.0
 
-    def test_passes_at_full_coverage(self, tmp_path: Path) -> None:
+    def test_passes_at_full_coverage_siso(self, tmp_path: Path) -> None:
+        """Sprint 8.3: SISO ri_honest=1, ri_attacked=4
+        (RIInflate strength=3 with ri_max=4 saturating at 4) ->
+        coverage 1.0 -> PASS. The pre-Sprint-8.3 gate skipped SISO
+        shards entirely; this test is the regression anchor for the
+        new behavior."""
+        shard = tmp_path / "ri_siso_full.h5"
+        n = 50
+        _write_synth_shard(
+            shard,
+            n_slots=n,
+            extra_columns={
+                "ri_honest": np.full(n, 1, dtype=np.uint8),
+                "ri_attacked": np.full(n, 4, dtype=np.uint8),
+            },
+        )
+        entry = _manifest_entry(
+            scenario_id="tierA__ch_awgn__atk_ri_inflate__bl_olla__seed_0",
+            shard_path=shard,
+            tier="A",
+            channel="awgn",
+            attack="ri_inflate",
+            baseline="olla",
+            seed=0,
+            strength_value=3,
+            strength_field="strength",
+            n_slots=n,
+        )
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_c_ri_tampering(manifest, manifest_dir=path.parent)
+        assert result.passed, result.message
+        assert result.details["min_coverage"] == 1.0
+        # Sprint 8.3: SISO shards are reported in the details split,
+        # not silently skipped. SISO shard count = 1, multi-rank = 0.
+        assert len(result.details["siso_shard_ids"]) == 1
+        assert len(result.details["multi_rank_shard_ids"]) == 0
+
+    def test_passes_at_full_coverage_multi_rank(self, tmp_path: Path) -> None:
+        """Multi-rank: ri_honest=2, ri_attacked=4 -> coverage 1.0
+        -> PASS. This is the v1 CDL-A operating point under the
+        Sprint 8.3 ue_rank=2 channel YAML."""
         shard = tmp_path / "ri_multi.h5"
-        # Multi-rank: ri_honest=2, ri_attacked=4 on every slot ->
-        # coverage = 1.0
         n = 50
         _write_synth_shard(
             shard,
@@ -325,8 +378,8 @@ class TestGateC:
             attack="ri_inflate",
             baseline="olla",
             seed=0,
-            strength_value=3.0,
-            strength_field="shift_units",
+            strength_value=3,
+            strength_field="strength",
             n_slots=n,
         )
         path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
@@ -334,8 +387,11 @@ class TestGateC:
         result = check_dataset.gate_c_ri_tampering(manifest, manifest_dir=path.parent)
         assert result.passed, result.message
         assert result.details["min_coverage"] == 1.0
+        assert len(result.details["multi_rank_shard_ids"]) == 1
+        assert len(result.details["siso_shard_ids"]) == 0
 
     def test_fails_at_partial_coverage(self, tmp_path: Path) -> None:
+        """Half the slots perturbed -> coverage 0.5 < 0.90 -> FAIL."""
         shard = tmp_path / "ri_partial.h5"
         n = 50
         ri_h = np.full(n, 2, dtype=np.uint8)
@@ -354,14 +410,27 @@ class TestGateC:
             attack="ri_inflate",
             baseline="olla",
             seed=0,
-            strength_value=3.0,
-            strength_field="shift_units",
+            strength_value=3,
+            strength_field="strength",
             n_slots=n,
         )
         path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
         manifest = check_dataset.load_manifest(path)
         result = check_dataset.gate_c_ri_tampering(manifest, manifest_dir=path.parent)
         assert not result.passed
+        assert result.details["min_coverage"] == 0.5
+
+    def test_fails_when_no_shards(self, tmp_path: Path) -> None:
+        """Sprint 8.3: empty manifest is now a FAIL with remediation
+        message (was SKIP). The gate refuses to silently pass on a
+        missing-data condition that the v1 acceptance contract
+        forbids."""
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_c_ri_tampering(manifest, manifest_dir=path.parent)
+        assert not result.passed
+        assert not result.skipped
+        assert "no Tier-A ri_inflate.strength=3 shards" in result.message
 
 
 # ---------------------------------------------------------------------------
@@ -521,12 +590,42 @@ class TestGateF:
 
 
 class TestGateG:
-    def test_skips_without_anchor(self, tmp_path: Path) -> None:
+    def test_fails_without_anchor_or_smoke(self, tmp_path: Path) -> None:
+        """Sprint 8.3: without an explicit ``--bit-equality-anchor``
+        AND without an auto-discoverable ``manifests/smoke/`` sibling,
+        gate (g) FAILS (was SKIP). The gate refuses to silently pass
+        on a missing-data condition that the v1 acceptance contract
+        forbids; the failure message points at the smoke remediation.
+        """
         path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[])
         manifest = check_dataset.load_manifest(path)
         result = check_dataset.gate_g_bit_equality(manifest, manifest_dir=path.parent)
-        assert result.skipped
-        assert result.passed
+        assert not result.passed
+        assert not result.skipped
+        assert "no --bit-equality-anchor passed" in result.message
+
+    def test_auto_discovers_sibling_smoke_dir(self, tmp_path: Path) -> None:
+        """Sprint 8.3: when ``manifest_dir.parent / 'smoke'`` exists,
+        gate (g) uses it as the anchor without needing the CLI flag.
+        With no provenance overlap (smoke is empty here) the gate
+        FAILS with the 'no overlap' message rather than the
+        'no anchor' one, confirming the auto-discovery branch fired.
+        """
+        # Create the v1-like manifest under <root>/v1/manifest.json
+        # and a sibling empty <root>/smoke/ directory.
+        v1_dir = tmp_path / "v1"
+        smoke_dir = tmp_path / "smoke"
+        smoke_dir.mkdir()
+        path = _write_manifest(v1_dir, sweep_name="synth", scenarios=[])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_g_bit_equality(manifest, manifest_dir=path.parent)
+        assert not result.passed
+        assert not result.skipped
+        # The empty smoke dir means no provenance files match -- the
+        # auto-discovery fired (otherwise the message would be the
+        # 'no --bit-equality-anchor' one above).
+        assert "no provenance files in v1 manifest matched smoke anchor" in result.message
+        assert str(smoke_dir) in result.message
 
     def test_fails_when_anchor_dir_missing(self, tmp_path: Path) -> None:
         path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[])
@@ -817,13 +916,25 @@ class TestRunAllGates:
         check_dataset.write_report(results, manifest, report_path=report_path)
         assert report_path.is_file()
         report = json.loads(report_path.read_text(encoding="utf-8"))
-        assert report["summary"]["passed"] + report["summary"]["skipped"] == 7
+        # Sprint 8.3: gates (c), (d), (g) FAIL (rather than SKIP) on
+        # missing-data conditions. The pass+skip+fail sum is the
+        # right invariant -- every gate emits exactly one result.
+        total = (
+            report["summary"]["passed"] + report["summary"]["skipped"] + report["summary"]["failed"]
+        )
+        assert total == 7
         assert "gates" in report
 
-    def test_main_returns_zero_when_all_pass_or_skip(self, tmp_path: Path) -> None:
+    def test_main_returns_one_when_required_data_missing(self, tmp_path: Path) -> None:
+        """Sprint 8.3: gates (c), (d), (g) FAIL on empty manifest.
+        The CLI propagates a non-zero exit so a Phase 3
+        validate_v1.sh halts (set -e) at the gate step rather than
+        silently advancing to the freeze step. This replaces the
+        pre-Sprint-8.3 ``test_main_returns_zero_when_all_pass_or_skip``
+        which is no longer a valid premise."""
         path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[])
         rc = check_dataset.main([str(path)])
-        assert rc == 0
+        assert rc == 1
 
     def test_main_returns_two_for_missing_manifest(self, tmp_path: Path) -> None:
         rc = check_dataset.main([str(tmp_path / "nope.json")])

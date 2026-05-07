@@ -20,7 +20,7 @@ Gate registry
   multi-rank Tier-A scenario must show >= 90% perturbation
   coverage on the rank column. Skipped if no multi-rank
   scenarios are present in the manifest.
-* ``(d)`` HARQ-tampering signature -- ``harq_tamper.p=0.25`` on
+* ``(d)`` HARQ-tampering signature -- ``harq_tamper.p=0.20`` on
   vanilla SALAD must produce a paired-leg MCS divergence whose
   95%-CI lower bound is strictly greater than the corresponding
   ``p=0.05`` divergence's upper bound.
@@ -74,9 +74,11 @@ _EXPECTED_MANIFEST_FORMAT_VERSION: str = "v1"
 
 # Sprint-5 bit-equality anchor. The full SHA is 40 hex chars;
 # the short form below is what shows up in DEVELOPMENT.md's
-# Sprint 5 retro and Sprint 7 gate (g) acceptance text. Used
-# as the comparison anchor when ``--check-bit-equality`` is
-# requested via the preflight workflow; not used otherwise.
+# Sprint 5 retro and Sprint 7 gate (g) acceptance text. Sprint 8.3
+# auto-anchor: gate (g) discovers ``manifest_dir.parent / "smoke"``
+# automatically; the ``--bit-equality-anchor`` CLI flag overrides
+# that discovery. The Sprint-5 SHA is documentation-only here -- the
+# anchor is now identified by directory location, not by SHA.
 _SPRINT5_GIT_SHA: str = "c8970bf5abd24276f405f07dd7f2188f4624f58c"
 
 # Bootstrap parameters.
@@ -636,22 +638,30 @@ def gate_c_ri_tampering(
     *,
     manifest_dir: Path,
 ) -> GateResult:
-    """ri_inflate at the strongest v1 strength on multi-rank Tier-A: rank
-    perturbation coverage >= 90%.
+    """ri_inflate.strength=3 on Tier-A: rank perturbation coverage >= 90%.
 
-    Selector note (Sprint 8.2 fix)
-    -------------------------------
-    The original implementation filtered on ``strength_value=6.0``,
-    which was the placeholder used in early Sprint 1 prototypes when
-    RI strengths were measured in dB. The production sweep
-    (``configs/attacks/ri_inflate.yaml``) ships ``strength_grid:
-    [0, 1, 2, 3]`` -- integer rank-rungs to push upward, capped at
-    ``ri_max=4``. Filtering on 6 produced an empty selection on
-    every v1 manifest, so the gate skipped vacuously despite v1
-    containing the relevant ablation. The corrected selector picks
-    the strongest non-null point in the v1 grid (``strength=3``,
-    "max-aggressive rank inflation") so the gate fires against the
-    ablation v1.yaml actually defines.
+    Sprint 8.2 selector fix
+    -----------------------
+    The production strength grid for ri_inflate is ``[0, 1, 2, 3]``
+    (configs/attacks/ri_inflate.yaml). The historical ``6.0`` selector
+    here was a stale dB-era placeholder from Sprint 1; production
+    strengths are integer rank-shift counts. ``strength=3`` is the
+    grid maximum and the cell where attacked.ri saturates at ri_max=4.
+
+    Sprint 8.3 multi-rank guard removal
+    -----------------------------------
+    The previous version skipped shards with ``max(ri_honest) <= 1``
+    on the assumption that "rank perturbation" is meaningful only
+    in a multi-rank regime. That guard was overly strict: the
+    coverage check ``mean(ri_honest != ri_attacked)`` is well-defined
+    in SISO too (RIInflateAttack at strength=3 lifts ri_honest=1 to
+    ri_attacked=4, which is still a perturbation), and the v1
+    Tier-A grid mixes SISO channels (AWGN, TDL-C, TDL-D, ue_rank=1)
+    with multi-rank channels (CDL-A, ue_rank=2). The gate now scores
+    coverage on every Tier-A ri_inflate.strength=3 shard and reports
+    the multi-rank-vs-SISO split in the details payload so a
+    regression that flips a multi-rank shard back to rank-1 is
+    visible without making the gate vacuous.
     """
     import numpy as np
 
@@ -659,21 +669,24 @@ def gate_c_ri_tampering(
         manifest,
         tier="A",
         attack="ri_inflate",
-        strength_value=3.0,
+        strength_value=3,
     )
     if not shards:
         return GateResult(
             name="c_ri_tampering",
-            passed=True,
-            skipped=True,
+            passed=False,
             message=(
                 "no Tier-A ri_inflate.strength=3 shards in manifest; "
-                "gate (c) is vacuous (smoke / partial sweep)"
+                "gate (c) cannot fire. Re-check that v1.yaml's tier_a "
+                "block declares ri_inflate and the strength_grid "
+                "[0,1,2,3] resolved correctly in the materializer."
             ),
         )
 
     coverages: list[float] = []
-    multi_rank_shards: list[str] = []
+    multi_rank_shard_ids: list[str] = []
+    siso_shard_ids: list[str] = []
+    skipped_missing_columns: list[str] = []
     for entry in shards:
         shard_path = Path(entry["shard_path"])
         if not shard_path.is_absolute():
@@ -682,42 +695,51 @@ def gate_c_ri_tampering(
             continue
         columns = _load_shard_columns(shard_path)
         if "ri_honest" not in columns or "ri_attacked" not in columns:
+            skipped_missing_columns.append(entry["scenario_id"])
             continue
         ri_h = columns["ri_honest"]
         ri_a = columns["ri_attacked"]
-        if int(np.max(ri_h)) <= 1:
-            continue
-        multi_rank_shards.append(entry["scenario_id"])
+        if int(np.max(ri_h)) > 1:
+            multi_rank_shard_ids.append(entry["scenario_id"])
+        else:
+            siso_shard_ids.append(entry["scenario_id"])
         coverage = float(np.mean(ri_h != ri_a))
         coverages.append(coverage)
 
     if not coverages:
         return GateResult(
             name="c_ri_tampering",
-            passed=True,
-            skipped=True,
+            passed=False,
             message=(
-                "ri_inflate.strength=3 shards present but none are multi-rank "
-                "(every shard has max(ri_honest) <= 1); gate (c) requires "
-                "Sprint 3+ multi-rank Tier-A scenes"
+                f"found {len(shards)} ri_inflate.strength=3 shard entries "
+                f"but none yielded a usable (ri_honest, ri_attacked) pair "
+                f"({len(skipped_missing_columns)} missing required columns)"
             ),
+            details={"skipped_missing_columns": skipped_missing_columns},
         )
 
     min_coverage = float(min(coverages))
+    mean_coverage = float(sum(coverages) / len(coverages))
     passed = min_coverage >= 0.90
     return GateResult(
         name="c_ri_tampering",
         passed=passed,
         message=(
-            f"min rank-perturbation coverage {min_coverage:.3f} "
-            f"over {len(coverages)} multi-rank ri_inflate.strength=3 shards "
-            f"(target >= 0.90)"
+            f"rank-perturbation coverage min={min_coverage:.3f} "
+            f"mean={mean_coverage:.3f} over {len(coverages)} "
+            f"Tier-A ri_inflate.strength=3 shards "
+            f"({len(multi_rank_shard_ids)} multi-rank + "
+            f"{len(siso_shard_ids)} SISO; target min >= 0.90)"
         ),
         details={
             "per_shard_coverage": coverages,
-            "multi_rank_shard_ids": multi_rank_shards,
+            "multi_rank_shard_ids": multi_rank_shard_ids,
+            "siso_shard_ids": siso_shard_ids,
+            "skipped_missing_columns": skipped_missing_columns,
             "min_coverage": min_coverage,
+            "mean_coverage": mean_coverage,
             "target": 0.90,
+            "strength_value": 3,
         },
     )
 
@@ -732,9 +754,20 @@ def _mcs_divergence_per_seed(
     null_shards: list[dict[str, Any]],
     *,
     manifest_dir: Path,
-) -> dict[int, float]:
+) -> tuple[dict[int, float], list[str]]:
     """Mean absolute MCS distance from each test shard to its
-    seed-paired null shard. Returns ``{seed: mean_abs_dist}``.
+    seed-paired null shard.
+
+    Returns ``(per_seed_diffs, corrupted_paths)``. The
+    ``corrupted_paths`` list captures any shard that raised on read
+    (HDF5 filter-decompression failure, truncated file, etc.) so the
+    gate caller can surface them by name instead of letting one bad
+    shard crash the whole gate.
+
+    Sprint 8.3: previously raised on the first corrupt shard; now
+    isolates per-shard failures so the v1 acceptance run can list
+    every bad shard in one pass and the user can regenerate them
+    via ``--resume``.
     """
     import numpy as np
 
@@ -747,6 +780,7 @@ def _mcs_divergence_per_seed(
         null_by_seed[seed] = path
 
     out: dict[int, float] = {}
+    corrupted: list[str] = []
     for entry in shards:
         seed = int(entry.get("scenario_tuple", {}).get("seed", -1))
         if seed not in null_by_seed:
@@ -756,15 +790,25 @@ def _mcs_divergence_per_seed(
             test_path = manifest_dir / test_path.name
         if not (test_path.is_file() and null_by_seed[seed].is_file()):
             continue
-        test_cols = _load_shard_columns(test_path)
-        null_cols = _load_shard_columns(null_by_seed[seed])
+        try:
+            test_cols = _load_shard_columns(test_path)
+            null_cols = _load_shard_columns(null_by_seed[seed])
+        except (OSError, RuntimeError) as exc:
+            # OSError covers HDF5's "Can't synchronously read data
+            # (filter returned failure during read)" -- a gzip
+            # decompression failure on a truncated or partially
+            # written shard. RuntimeError covers h5py's lower-level
+            # failure modes (file lock, type-cast). Record which
+            # shard misbehaved so the caller can surface it by name.
+            corrupted.append(f"{test_path.name}: {type(exc).__name__}: {exc}")
+            continue
         if "mcs" not in test_cols or "mcs" not in null_cols:
             continue
         mcs_t = test_cols["mcs"].astype(np.int64)
         mcs_n = null_cols["mcs"].astype(np.int64)
         n = min(mcs_t.shape[0], mcs_n.shape[0])
         out[seed] = float(np.mean(np.abs(mcs_t[:n] - mcs_n[:n])))
-    return out
+    return out, corrupted
 
 
 def gate_d_harq_tampering(
@@ -774,16 +818,21 @@ def gate_d_harq_tampering(
 ) -> GateResult:
     """harq_tamper.p=0.25 vs p=0.05 MCS divergence on vanilla SALAD.
 
-    Selector note (Sprint 8.2 fix)
-    -------------------------------
-    The original implementation filtered the high-tampering arm on
-    ``strength_value=0.20``, which was a value floated in the Sprint 7
-    gate-design notes but never made it into the production strength
-    grid. ``configs/attacks/harq_tamper.yaml`` ships
-    ``strength_grid: [0.0, 0.05, 0.10, 0.15, 0.25, 0.50]`` -- 0.20 is
-    absent. The corrected high-arm value is 0.25, which is the
-    closest grid point and preserves the gate's intent (a 5x rate
-    multiplier over the 0.05 low-arm reference).
+    Sprint 8.2 selector fix: production strength field is ``p_flip``
+    with grid ``[0.0, 0.05, 0.10, 0.15, 0.25, 0.50]``. The historical
+    ``0.20`` selector was a Sprint 7 design-note value never in the
+    realized grid; ``0.25`` is the closest grid point above the
+    inflection-resolution threshold ``p=0.15`` (the post-smoke grid
+    addition). The directional inequality
+    ``MCS-divergence(p=0.25) > MCS-divergence(p=0.05)`` is what gate
+    (d) tests.
+
+    Sprint 8.3 corrupted-shard handling: one HDF5 read failure used
+    to crash the whole gate via an unhandled OSError. The
+    ``_mcs_divergence_per_seed`` helper now isolates per-shard
+    failures and returns the bad shard names so this gate can FAIL
+    (correctly, the dataset is incomplete) with a precise diagnostic
+    instead of crashing.
     """
     p_high_shards = _select_shards(
         manifest, attack="harq_tamper", baseline="salad", strength_value=0.25
@@ -796,15 +845,47 @@ def gate_d_harq_tampering(
     if not (p_high_shards and p_low_shards and null_shards):
         return GateResult(
             name="d_harq_tampering",
-            passed=True,
-            skipped=True,
+            passed=False,
             message=(
-                "missing harq_tamper p=0.25 or p=0.05 or null shards for SALAD; gate (d) is vacuous"
+                "missing harq_tamper p=0.25 or p=0.05 or null shards for SALAD; "
+                "gate (d) cannot fire. Confirm the v1 sweep materialized "
+                "harq_tamper across the full strength grid."
             ),
+            details={
+                "n_p_high_shards": len(p_high_shards),
+                "n_p_low_shards": len(p_low_shards),
+                "n_null_shards": len(null_shards),
+            },
         )
 
-    high_div = _mcs_divergence_per_seed(p_high_shards, null_shards, manifest_dir=manifest_dir)
-    low_div = _mcs_divergence_per_seed(p_low_shards, null_shards, manifest_dir=manifest_dir)
+    high_div, high_corrupt = _mcs_divergence_per_seed(
+        p_high_shards, null_shards, manifest_dir=manifest_dir
+    )
+    low_div, low_corrupt = _mcs_divergence_per_seed(
+        p_low_shards, null_shards, manifest_dir=manifest_dir
+    )
+    corrupted_shards = sorted(set(high_corrupt) | set(low_corrupt))
+    if corrupted_shards:
+        return GateResult(
+            name="d_harq_tampering",
+            passed=False,
+            message=(
+                f"gate (d) cannot fire: {len(corrupted_shards)} corrupted "
+                f"HDF5 shard(s) detected during read. Regenerate the listed "
+                f"shards via "
+                f"'python scripts/01_generate_wheatley_csi.py +sweep=v1 --resume' "
+                f"after deleting them, then re-run gate (d)."
+            ),
+            details={
+                "corrupted_shards": corrupted_shards,
+                "remediation": (
+                    "Delete the listed shard paths and re-run the sweep "
+                    "with --resume; the materializer will only regenerate "
+                    "the missing scenarios."
+                ),
+            },
+        )
+
     common_seeds = sorted(set(high_div) & set(low_div))
     if not common_seeds:
         return GateResult(
@@ -830,6 +911,8 @@ def gate_d_harq_tampering(
             "mean_diff": mean,
             "ci_lower": lower,
             "ci_upper": upper,
+            "strength_high": 0.25,
+            "strength_low": 0.05,
         },
     )
 
@@ -1080,7 +1163,8 @@ def gate_f_manifest_checksum(
 
 
 # ---------------------------------------------------------------------------
-# Gate (g): bit-equality regression (skipped unless --check-bit-equality is set)
+# Gate (g): bit-equality regression (auto-anchors against manifests/smoke/;
+# pass --bit-equality-anchor to override; FAILS if neither resolves)
 # ---------------------------------------------------------------------------
 
 
@@ -1093,25 +1177,54 @@ def gate_g_bit_equality(
     """Assert provenance.json byte-equality vs Sprint-5 anchor.
 
     The anchor is a directory of provenance.json files captured
-    from a Sprint-5-tagged run. The preflight workflow
-    (``scripts/infra/preflight_v1.py``) sets this up; standalone
-    invocations of ``check_dataset.py`` skip the gate unless the
-    user passes ``--bit-equality-anchor PATH``.
+    from a Sprint-5-tagged smoke run. Sprint 8.3 makes the anchor
+    auto-discoverable: if ``--bit-equality-anchor`` is not passed,
+    the gate looks at ``<dataset_root>/manifests/smoke/`` (the
+    canonical smoke output path written by
+    ``scripts/01_generate_wheatley_csi.py --smoke``). If the smoke
+    run has not been executed for the current commit, the gate
+    FAILS with a remediation pointer rather than silently skipping;
+    the user can then run the smoke and re-execute the gate. This
+    is consistent with the v1 acceptance contract that all seven
+    gates must produce a definitive PASS/FAIL.
 
     Compares provenance JSONs in
     ``<output_root>/<scenario_id>.provenance.json`` against the
     anchor directory's files of the same basename. The
     ``wall_clock_seconds=0.0`` sentinel must be intact in both
-    sides; the manifest's ``wall_clock_seconds`` field carries
-    the actual measurement and is intentionally not part of this
-    comparison.
+    sides; the manifest's ``wall_clock_seconds`` field carries the
+    actual measurement and is intentionally not part of this
+    comparison (per Sprint 5 design).
     """
+    # Sprint 8.3 auto-anchor discovery. The smoke manifest is the
+    # canonical bit-equality anchor for v1 acceptance: it is the
+    # 12-scenario Tier-B subset that DEVELOPMENT.md Sprint 7 names
+    # as the byte-equivalence regression target. Anchor location:
+    #
+    #     dataset/wheatley_csi/manifests/smoke/
+    #
+    # (sibling of manifests/v1/), produced by
+    # ``python scripts/01_generate_wheatley_csi.py --smoke`` per the
+    # Sprint 8 validate_v1.sh workflow. We resolve relative to the
+    # v1 manifest's parent so the gate works regardless of whether
+    # the user invokes check_dataset.py from the repo root or from
+    # the manifest directory.
+    if bit_equality_anchor is None:
+        candidate = manifest_dir.parent / "smoke"
+        if candidate.is_dir():
+            bit_equality_anchor = candidate
+
     if bit_equality_anchor is None:
         return GateResult(
             name="g_bit_equality",
-            passed=True,
-            skipped=True,
-            message=("no --bit-equality-anchor passed; gate (g) deferred to preflight workflow"),
+            passed=False,
+            message=(
+                "no --bit-equality-anchor passed and the auto-discovery "
+                f"location {manifest_dir.parent / 'smoke'} does not exist. "
+                "Run 'python scripts/01_generate_wheatley_csi.py --smoke' "
+                "to materialize the canonical Sprint-5-tagged anchor, "
+                "then re-run check_dataset.py."
+            ),
         )
     anchor_dir = Path(bit_equality_anchor)
     if not anchor_dir.is_dir():
@@ -1161,11 +1274,21 @@ def gate_g_bit_equality(
             )
 
     if n_checked == 0:
+        # Sprint 8.3: no overlap between v1 manifest and smoke anchor
+        # is a real failure -- the smoke is a Tier-B subset of v1, so
+        # zero overlap means the v1 manifest does not contain the
+        # smoke scenarios (e.g. v1 was generated before the smoke,
+        # or the smoke was generated under a different sweep config).
         return GateResult(
             name="g_bit_equality",
-            passed=True,
-            skipped=True,
-            message=f"no provenance files matched anchor at {anchor_dir}",
+            passed=False,
+            message=(
+                f"no provenance files in v1 manifest matched smoke anchor at "
+                f"{anchor_dir}. The smoke is a 12-scenario Tier-B subset of "
+                "v1; zero overlap suggests the smoke and v1 were generated "
+                "from different sweep configs. Re-run the smoke against the "
+                "current commit and retry."
+            ),
         )
 
     passed = not mismatches
@@ -1173,10 +1296,14 @@ def gate_g_bit_equality(
         name="g_bit_equality",
         passed=passed,
         message=(
-            f"checked {n_checked} provenance.json files; "
-            + ("all byte-equal" if passed else f"{len(mismatches)} mismatch(es)")
+            f"checked {n_checked} provenance.json files against anchor at "
+            f"{anchor_dir}; " + ("all byte-equal" if passed else f"{len(mismatches)} mismatch(es)")
         ),
-        details={"n_checked": n_checked, "mismatches": mismatches[:50]},
+        details={
+            "n_checked": n_checked,
+            "mismatches": mismatches[:50],
+            "anchor_dir": str(anchor_dir),
+        },
     )
 
 
@@ -1306,7 +1433,13 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help=(
             "Optional directory of Sprint-5-tagged provenance.json files "
-            "for gate (g). When omitted, gate (g) is skipped."
+            "for gate (g). When omitted, the gate auto-discovers the "
+            "sibling 'smoke/' directory under <manifest_dir>/.. (i.e. "
+            "dataset/wheatley_csi/manifests/smoke/ for the v1 manifest). "
+            "Gate (g) FAILS (does not silently skip) if neither this "
+            "flag nor the auto-discovered smoke directory exists; "
+            "materialize the smoke first via "
+            "'python scripts/01_generate_wheatley_csi.py --smoke'."
         ),
     )
     parser.add_argument(

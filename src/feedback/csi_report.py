@@ -409,7 +409,12 @@ class HonestCSIReport:
     # Reporting
     # ------------------------------------------------------------------
 
-    def report(self, *, sinr_eff_db: float | torch.Tensor) -> CSIReport:
+    def report(
+        self,
+        *,
+        sinr_eff_db: float | torch.Tensor,
+        rank: int = 1,
+    ) -> CSIReport:
         """Run the four-step honest CSI pipeline for one UE.
 
         Parameters
@@ -418,6 +423,24 @@ class HonestCSIReport:
             True effective SINR in dB. Scalar (Python ``float``) or
             single-element tensor. Sprint 3 is single-UE; Sprint 5+
             wraps this in a per-UE loop or vectorizes it.
+        rank
+            Phase 3 Sprint 8.3 multi-rank wiring. Per-UE Rank
+            Indicator stamped on the returned :class:`CSIReport`'s
+            ``ri`` field. Default ``1`` matches the Phase 2 SISO
+            single-layer assumption, so legacy callers (Tier-B SISO
+            scenarios, every unit test that does not pass a rank)
+            continue to receive a rank-1 honest report and are
+            byte-equivalent to Sprint 7. Phase 3 Sprint 8.3
+            multi-rank channels (CDL-A) pass
+            ``rank=int(channel_cfg.ue_rank)`` through the harness so
+            ``honest.ri`` is the configured per-UE rank rather than
+            the rank-1 SISO default. The
+            :class:`attacks.ri_inflate.RIInflateAttack` and
+            :class:`attacks.ri_deflate.RIDeflateAttack` operators
+            clip against ``ri_max`` from their config; this method
+            does not enforce the upper bound because the antenna
+            geometry is the channel's responsibility, not the
+            reporter's.
 
         Returns
         -------
@@ -426,7 +449,9 @@ class HonestCSIReport:
             provenance fields. Always honest: under
             ``sigma_meas_db == 0`` and any quantization-friendly
             input, the report is a deterministic function of
-            ``sinr_eff_db`` and the seeded RNG.
+            ``sinr_eff_db`` and the seeded RNG. ``ri`` carries the
+            value of the ``rank`` argument; ``pmi`` defaults to
+            ``0`` (Sprint 1 PMI attack operators perturb it).
 
         Notes
         -----
@@ -435,8 +460,8 @@ class HonestCSIReport:
         RNG advances by exactly one sample per ``report()`` call
         regardless of the noise configuration. This keeps the
         paired-experiment invariant intact: changing the noise
-        magnitude between paired runs does not desynchronize their
-        downstream RNG consumers.
+        magnitude (or the rank) between paired runs does not
+        desynchronize their downstream RNG consumers.
         """
         sinr_true_db = self._scalarize_sinr_db(sinr_eff_db)
 
@@ -463,6 +488,12 @@ class HonestCSIReport:
             spectral_efficiency=float(spectral_efficiency),
             cqi_table=self.config.cqi_table,
             table_index=int(self.config.table_index),
+            # Phase 3 Sprint 8.3: multi-rank wiring. Default rank=1
+            # keeps Tier-B SISO and every legacy test path
+            # byte-equivalent to Sprint 7. Tier-A multi-rank channels
+            # (CDL-A) pass rank > 1 via the harness's UEContext.rank
+            # -> injector(rank=...) -> reporter.report(rank=...) chain.
+            ri=int(rank),
         )
 
     # ------------------------------------------------------------------

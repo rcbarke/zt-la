@@ -2,27 +2,58 @@
 # Phase 3 Sprint 6 -- CDL-A (Sionna RT scene-driven variant)
 # =============================================================================
 # RT-flavor sibling of ``configs/channels/cdl_a.yaml``. Same nominal
-# channel name in the registry (so downstream attack/baseline contrasts
-# can hold the channel "shape" fixed and vary only the SINR-source
-# family), but driven by Sionna RT's ``urban_street_canyon_preset``
-# rather than the 3GPP TR 38.901 statistical CDL profile.
+# channel name in the registry, but driven by Sionna RT's
+# ``urban_street_canyon_preset`` rather than the 3GPP TR 38.901
+# statistical CDL profile.
+#
+# Phase 3 Sprint 8.3 shape divergence (intentional, documented)
+# -------------------------------------------------------------
+# Before Sprint 8.3, both variants were 1x1 SISO and the registry
+# entry held the channel "shape" fixed across SINR-source families.
+# Sprint 8.3 upgraded the PHY variant (``cdl_a.yaml``) to 2x4 MIMO
+# with ``ue_rank: 2`` so the v1 acceptance gate (c) "RI tampering
+# coverage" could fire against a multi-rank honest report. The RT
+# variant (this file) stays 1x4 with per-UE rank=1 because
+# ``urban_street_canyon_preset`` hardcodes ``num_ut_ant=1`` (see
+# ``src/channel/sionna_rt_scenes.py``); a YAML-only ``ue_rank: 2``
+# bump would stamp a fictional rank-2 honest report on a
+# structurally rank-1 channel, which is worse than leaving the
+# shape mismatched.
+#
+# Implications:
+#
+#   * cdl_a_rt is NOT in ``configs/sweep/v1.yaml`` (only in
+#     ``dryrun_tier_a.yaml`` for the Sprint 5.5 calibration
+#     manifest), so the divergence does not affect v1 acceptance.
+#     Gate (c) operates on ``cdl_a`` shards which are now 2x4
+#     multi-rank; gate (c) never sees ``cdl_a_rt`` shards in v1.
+#   * If a future v1.yaml opts CDL-A onto the RT family, the
+#     correct fix is a Phase 4+ followup: parameterize
+#     ``urban_street_canyon_preset(num_ut_ant=...)`` in
+#     ``src/channel/sionna_rt_scenes.py`` so the RT path produces
+#     a real 2x4 channel matrix, then add ``ue_rank: 2`` here. Do
+#     not do the YAML-only bump.
+#   * The RT path-solver cache hit-rate gate
+#     (``test_rt_path_solver_cache_hit_rate``) is shape-agnostic
+#     (it tests cache amortization, not multi-rank reporting), so
+#     this divergence does not regress any existing test.
 #
 # Why a separate YAML rather than flipping ``cdl_a.yaml`` to ``rt``
 # ----------------------------------------------------------------
-# * Reproducibility lineage: the v1 grid (configs/sweep/v1.yaml) was
-#   sized against a CDL-A=PHY-driven cardinality. Flipping the
-#   existing ``cdl_a.yaml`` to RT would silently change every
-#   Sprint 4-7 acceptance gate's CDL-A signature. Adding ``cdl_a_rt``
-#   as a new entry preserves the v1 grid's CDL-A semantics and lets
+# * Reproducibility lineage: the v1 grid was sized against a
+#   CDL-A=PHY-driven cardinality. Flipping the existing
+#   ``cdl_a.yaml`` to RT would silently change every Sprint 4-7
+#   acceptance gate's CDL-A signature. Adding ``cdl_a_rt`` as a
+#   new entry preserves the v1 grid's CDL-A semantics and lets
 #   future sprints opt in by replacing or augmenting the channel
 #   list.
-# * Calibration gate: ``configs/sweep/dryrun_tier_a.yaml`` adds this
-#   channel so ``tests/integration/test_tier_a_dryrun.py::
-#   test_rt_path_solver_cache_hit_rate`` fires non-vacuously on
-#   Sprint 6+. The dryrun is the right place for the gate because
-#   the RT path-solver cache amortization story (Sprint 5) was
-#   designed around the dryrun's (channel, mobility, seed) partition
-#   shape.
+# * Calibration gate: ``configs/sweep/dryrun_tier_a.yaml`` adds
+#   this channel so
+#   ``tests/integration/test_tier_a_dryrun.py::test_rt_path_solver_cache_hit_rate``
+#   fires non-vacuously on Sprint 6+. The dryrun is the right
+#   place for the gate because the RT path-solver cache
+#   amortization story (Sprint 5) was designed around the
+#   dryrun's (channel, mobility, seed) partition shape.
 # * Wall-clock budget: RT path-solving is expensive (~8-12 s per
 #   urban-canyon partition). Adding a dedicated RT channel lets
 #   ``scripts/infra/extrapolate_tier_a.py`` cleanly split RT from
@@ -39,7 +70,8 @@
 #   scene_preset:  urban_street_canyon  -> urban_street_canyon_preset()
 #
 # The preset factory's ``num_vehicle_ues`` is forced to 1 by the
-# runner (SISO single-UE matches the rest of the v1 grid).
+# runner (per-UE SISO matches the rest of the v1 grid; cell-aggregate
+# multi-stream lives in ``urban_canyon_multiue.yaml`` instead).
 #
 # Tier flag
 # ---------
@@ -52,9 +84,12 @@
 # References
 # ----------
 # * src/channel/sionna_rt_scenes.py :: urban_street_canyon_preset
+#   (line ~822: num_ut_ant=1 hardcode -- the Phase 4 followup
+#   parameterizes this)
 # * src/channel/sionna_rt_scenes.py :: SionnaRTSinrSource
 # * scripts/01_generate_wheatley_csi.py :: _build_rt_driven_sinr_source
 # * tests/integration/test_tier_a_dryrun.py :: test_rt_path_solver_cache_hit_rate
+# * configs/channels/cdl_a.yaml (Sprint 8.3 PHY variant, 2x4 MIMO)
 # =============================================================================
 
 # Registry-stable name. Maps onto the new CHANNEL_REGISTRY[4] slot
@@ -69,6 +104,15 @@ scene_preset: urban_street_canyon
 
 tier: A
 online_eligible: false
+
+# Sprint 8.3 note: ``ue_rank`` is intentionally absent here.
+# Adding ``ue_rank: 2`` without a corresponding code change to
+# ``urban_street_canyon_preset`` would create physically inconsistent
+# traces (rank-2 honest report on a rank-1 channel). The default
+# value (1, supplied by ``HonestCSIReport.report``'s ``rank=1``
+# default and the runner's ``spec.channel_cfg.get("ue_rank", 1)``
+# fallback) matches the actual 1x4 channel matrix shape this YAML
+# resolves to.
 
 # RT-driven channels do not carry a Hydra ``channel_config`` block
 # (the scene geometry comes from the preset factory, not from a

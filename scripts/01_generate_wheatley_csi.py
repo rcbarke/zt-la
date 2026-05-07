@@ -772,9 +772,19 @@ def _execute_scenario(spec: ScenarioSpec) -> list[Any]:
         channel_id=channel_id,
         baseline_id=baseline_id,
         attack_label_id=attack_label_id,
+        # Phase 3 Sprint 8.3: per-UE rank from the channel YAML.
+        # SISO channels (awgn, tdl_c, tdl_d) omit the field and
+        # default to 1; CDL-A declares ``ue_rank: 2`` so the
+        # multi-rank reporter stamps ``honest.ri = 2`` and gate
+        # (c) fires non-vacuously.
+        rank=int(spec.channel_cfg.get("ue_rank", 1)),
         extra_metadata={
             "tier": spec.tier,
             "online_eligible": spec.online_eligible,
+            # Surface the rank in run-level metadata so a stale
+            # SISO-CDL-A shard is identifiable from provenance
+            # alone without re-reading the HDF5 trace.
+            "ue_rank": int(spec.channel_cfg.get("ue_rank", 1)),
         },
     )
     _ = (np, fire_in_window, never_fires)
@@ -895,7 +905,16 @@ def _execute_multiue_scenario(
                 reporter=ue_reporter,
                 attack=ue_attack,
                 controller=ue_controller,
-                rank=1,
+                # Phase 3 Sprint 8.3: per-UE rank from the channel
+                # YAML. urban_canyon_multiue.yaml does not declare
+                # ``ue_rank`` so the multi-UE block keeps per-UE
+                # rank=1 (the cell-aggregate rank up to 4 comes
+                # from num_vehicle_ues=4, not from per-UE
+                # multi-stream). If a future Phase 4 multi-UE
+                # expansion adds per-UE multi-stream, declaring
+                # ``ue_rank: 2`` in the channel YAML is sufficient
+                # without further code changes.
+                rank=int(spec.channel_cfg.get("ue_rank", 1)),
                 ue_id=int(ue_idx),
             )
         )
@@ -931,6 +950,8 @@ def _execute_multiue_scenario(
             "online_eligible": spec.online_eligible,
             "num_ues": int(spec.num_ues),
             "allocator": spec.allocator,
+            # Phase 3 Sprint 8.3: surface per-UE rank in metadata.
+            "ue_rank": int(spec.channel_cfg.get("ue_rank", 1)),
         },
     )
     _ = np  # silence unused-import warning

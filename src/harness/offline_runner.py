@@ -899,7 +899,10 @@ def step(
     # ---- Stages 2-3: honest report + (possibly attacked) report -----
     # InjectionResult holds both legs of the report so the trace
     # recorder can pin the residual the verifier learns to detect.
-    injection = injector(sinr_eff_db=sinr_true_db, t=int(t))
+    # Phase 3 Sprint 8.3: forward the per-UE rank so the honest
+    # leg's CSIReport.ri matches the channel YAML's ue_rank rather
+    # than defaulting to the rank-1 SISO sentinel.
+    injection = injector(sinr_eff_db=sinr_true_db, t=int(t), rank=int(rank))
     honest = injection.honest
     attacked = injection.attacked
 
@@ -1084,6 +1087,7 @@ def run_offline(
     channel_id: int,
     baseline_id: int,
     attack_label_id: int,
+    rank: int = 1,
     extra_metadata: dict[str, Any] | None = None,
 ) -> OfflineRunResult:
     """Run the offline harness for ``n_slots`` and return a trace.
@@ -1121,6 +1125,15 @@ def run_offline(
     channel_id, baseline_id, attack_label_id
         Integer IDs from :data:`harness.schema.CHANNEL_REGISTRY` /
         :data:`BASELINE_REGISTRY` / :data:`ATTACK_LABEL_REGISTRY`.
+    rank
+        Phase 3 Sprint 8.3: per-UE Rank Indicator stamped onto the
+        constructed :class:`UEContext`. Threads through ``step()``
+        to ``injector(rank=...)`` -> ``reporter.report(rank=...)``
+        -> ``CSIReport.ri``, and is also recorded on every
+        :class:`WheatleyCSIRecord` as ``rank`` and (when scheduled
+        on a DL slot) ``is_dl_layer_count``. Default ``1`` preserves
+        Sprint 7 byte-equivalence on every Tier-B SISO scenario and
+        every test fixture that does not pass a rank.
     extra_metadata
         Free-form dict added to ``OfflineRunResult.metadata``.
 
@@ -1134,7 +1147,7 @@ def run_offline(
         reporter=reporter,
         attack=attack,
         controller=controller,
-        rank=1,
+        rank=int(rank),  # Sprint 8.3: was hardcoded 1
         ue_id=0,
     )
     # The single-UE legacy path uses the cell-wide PRB allocation

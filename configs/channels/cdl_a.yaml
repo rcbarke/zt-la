@@ -7,23 +7,52 @@
 # UE setups for MU-MIMO ablations and the SRK CUDA emulator currently
 # reproduces only SISO faithfully (see ``docs/srk_notes.md`` Sec. 4.1).
 #
+# Phase 3 Sprint 8.3 (post-Sprint 7 v1 acceptance):
+# -------------------------------------------------
+# CDL-A is upgraded from 1x1 SISO to 2x4 MIMO (2-port UE, 4-port BS)
+# so the Tier-A acceptance gate (c) "RI-tampering coverage" can fire
+# against a multi-rank honest report rather than a degenerate
+# rank-1 SISO signal. With ue_rank=2, the RIInflateAttack at
+# strength=3 maps honest.ri=2 -> attacked.ri=min(ri_max=4, 2+3)=4,
+# producing a clean two-step rank perturbation that the Phase 5
+# verifier can train against. AWGN, TDL-C, TDL-D Tier-A entries
+# remain SISO (AWGN is scalar; TDL is a tap-delay model whose
+# canonical form is single-stream); CDL-A is the dedicated spatial
+# channel where multi-rank closes the DEVELOPMENT.md Sprint 3 spec.
+#
 # References
 # ----------
 # * src/channel/sionna_models.py :: CDLConfig
 # * src/harness/schema.py :: CHANNEL_REGISTRY[3] = "cdl_a"
+# * src/feedback/csi_report.py :: HonestCSIReport.report(rank=...)
 # * 3GPP TR 38.901 Sec. 7.7.1 -- CDL profile definitions.
+# * 3GPP TS 38.214 Sec. 5.2.2 -- Type-I single-panel codebook (4-port).
 # =============================================================================
 
 name: cdl_a
 channel_id: 3
 source_family: phy
 
-# Tier-A: CDL-A is reserved for offline MU-MIMO ablations. Even with
-# num_ut=1 here, we keep online_eligible=false so the same channel
-# slot in the sweep grid lines up with the Tier-A multi-antenna
-# variants we plan to add in later sprints.
+# Tier-A: CDL-A is the offline MU-MIMO ablation channel. Sprint 8.3
+# wires the multi-rank reporter ``HonestCSIReport.report(rank=...)``
+# and bumps this YAML's antenna geometry; the runner now stamps
+# ``ue_rank`` (below) onto the per-UE :class:`UEContext.rank`, which
+# threads through ``step()`` -> ``injector(..., rank=...)`` ->
+# ``reporter.report(..., rank=...)`` -> ``CSIReport.ri``. The PMI
+# attack's codebook must therefore be ``type1_4port`` (which
+# defines a non-trivial PMI alphabet at rank=2); the v1 sweep
+# already includes that codebook entry, so the RI-aware PMI
+# scenarios are non-degenerate.
 tier: A
 online_eligible: false
+
+# Sprint 8.3 multi-rank declaration. Read by
+# ``scripts/01_generate_wheatley_csi.py::_execute_scenario`` and
+# stamped onto ``UEContext.rank``. Defaults to 1 in code if absent
+# so SISO channel YAMLs (awgn, tdl_c, tdl_d) require no edit.
+# 2x4 MIMO supports rank up to 2; ri_max=4 in the attack config is
+# clamped by the runner so honest.ri <= min(num_ut_ant, num_bs_ant).
+ue_rank: 2
 
 channel_config:
   _target_: channel.sionna_models.CDLConfig
@@ -33,9 +62,13 @@ channel_config:
   # constructor. See configs/channels/awgn.yaml header comment.
   carrier_frequency: 3.5e+9
   num_ut: 1
-  num_ut_ant: 1
+  # Sprint 8.3: 2-port UE (was 1). Standard 5G UE configuration.
+  num_ut_ant: 2
   num_bs: 1
-  num_bs_ant: 1
+  # Sprint 8.3: 4-port BS array (was 1). Matches the type1_4port PMI
+  # codebook in configs/attacks/pmi_randomize.yaml so PMI attacks
+  # have a non-trivial codebook to randomize over at rank=2.
+  num_bs_ant: 4
   model: A
   # delay_spread = 100 ns. Written as 1.0e-7 (math-equivalent) to
   # dodge the same PyYAML scientific-notation issue described on
