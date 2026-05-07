@@ -3,11 +3,24 @@
 # Closing the Loop — Phase 1 environment bootstrap
 # =============================================================================
 #
-# Creates a Python 3.11+ virtual environment named `wheatley-csi`, installs
-# the latest Sionna 2.0.1 stack (Sionna PHY + Sionna SYS + Sionna RT 2.0.1,
-# Mitsuba 3.8, Dr.Jit 1.3) plus the rest of the Closing the Loop dependency
-# tree from requirements.txt, and installs this repository as an editable
-# package so that `import ctl, channel, attacks, ...` works everywhere.
+# Creates a Python 3.11.4+ (final) virtual environment named `wheatley-csi`,
+# installs the latest Sionna 2.0.1 stack (Sionna PHY + Sionna SYS + Sionna RT
+# 2.0.1, Mitsuba 3.8, Dr.Jit 1.3) plus the rest of the Closing the Loop
+# dependency tree from requirements.txt, and installs this repository as an
+# editable package so that `import ctl, channel, attacks, ...` works
+# everywhere.
+#
+# Why "3.11.4+ (final)" and not just "3.11+"
+# ------------------------------------------
+# Ubuntu 22.04 (jammy) shipped python3.11 into universe at 3.11.0~rc1 in
+# mid-2022 and never bumped it; ESM continues to backport security patches
+# onto that frozen rc1 build, producing version strings like
+# 3.11.0~rc1-1~22.04.1~esm9. Code built against this interpreter exhibits
+# intermittent crashes ('code' object is not callable in ast.fix_missing_
+# locations; SystemError: Negative size passed to PyBytes_FromStringAndSize
+# during dataclasses.__init__ generation) that do NOT reproduce on stable
+# releases. Step 1 below rejects any non-final interpreter and any 3.11.x
+# below the patch floor, regardless of how it ended up on PATH.
 #
 # Usage:
 #     bash scripts/00_build_environment.sh                        # default
@@ -30,7 +43,7 @@
 # Exit codes:
 #     0  success
 #     1  generic failure (printed message)
-#     2  insufficient Python version
+#     2  insufficient Python version (rc/beta/alpha or below patch floor)
 #     3  pip install failure
 #     4  sanity check failure
 #     5  missing apt prerequisites (Debian/Ubuntu only)
@@ -44,9 +57,20 @@ set -Eeuo pipefail
 readonly VENV_NAME="wheatley-csi"
 readonly MIN_PY_MAJOR=3
 readonly MIN_PY_MINOR=11
+# Skip the early-3.11 bug window. 3.11.4 is the floor that clears both the
+# AST/locations and dataclasses(slots=True, frozen=True) issues observed in
+# the rc1/early-patch builds. Bump higher (3.11.7, 3.11.10) if a later 3.11.x
+# bug surfaces against this stack.
+readonly MIN_PY_PATCH=4
 readonly REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly VENV_DIR="${REPO_ROOT}/${VENV_NAME}"
 readonly REQ_FILE="${REPO_ROOT}/requirements.txt"
+
+# Candidate interpreters, in priority order. Sionna 2.0.x wheels are pinned
+# to cp311; do NOT add 3.12/3.13 here unless you have first confirmed that
+# every dep in requirements.txt (sionna, sionna-rt, mitsuba, drjit, torch,
+# stable-baselines3, ...) ships matching wheels for the new minor.
+readonly PY_CANDIDATES=(python3.11)
 
 # -----------------------------------------------------------------------------
 # CLI argument parsing
@@ -73,6 +97,8 @@ Options:
   --bypass-submodules    Skip git submodule init (third_party/ stays empty)
   --no-dev               Skip the [dev] extra (CI / production install)
   -h, --help             Show this help and exit
+
+Required Python: ${MIN_PY_MAJOR}.${MIN_PY_MINOR}.${MIN_PY_PATCH}+ (final release; no rc/beta/alpha).
 EOF
 }
 
@@ -119,10 +145,15 @@ trap 'log_err "Build failed at line ${LINENO}: ${BASH_COMMAND}"; exit 1' ERR
 # -----------------------------------------------------------------------------
 # Required apt packages for Sionna 2.0.1 on Ubuntu 22.04/24.04. Skipped on
 # non-Debian hosts (use the conda path instead — see environment.yml).
+#
+# Note: on jammy the system python3.11 is the frozen rc1 build (see header).
+# We list it here for completeness because some users still want it for
+# unrelated tooling, but the venv interpreter selection in Step 1 will
+# explicitly REJECT it. Use pyenv or uv to provide a stable 3.11 instead.
 readonly SYS_DEPS=(
-    python3.11
-    python3.11-venv
-    python3.11-dev
+    #python3.11 # fix(env): reject non-final Python builds in 00_build_environment.sh — Ubuntu 22.04 ships python3.11 as the ESM-frozen 3.11.0rc1, which triggers AST and dataclasses crashes; sourcing 3.11 via pyenv instead.
+    #python3.11-venv
+    #python3.11-dev
     build-essential
     pkg-config
 )
@@ -168,27 +199,83 @@ check_system_dependencies
 # -----------------------------------------------------------------------------
 # Step 1 — pick a suitable Python interpreter
 # -----------------------------------------------------------------------------
-log_step "Locating a Python ${MIN_PY_MAJOR}.${MIN_PY_MINOR}+ interpreter"
+# The version gate has three pieces:
+#
+#   1. releaselevel == 'final'  — rejects rc/beta/alpha builds. This is the
+#      load-bearing line; it's what blocks Ubuntu 22.04's ESM-frozen
+#      3.11.0rc1 even though sys.version_info[:2] == (3, 11) makes it look
+#      eligible.
+#
+#   2. (major, minor, micro) >= (3, 11, MIN_PY_PATCH)  — patch-level floor.
+#      Belt-and-braces against early-3.11 interpreter bugs that have since
+#      been fixed.
+#
+#   3. Heads-up warning if the most prominent python3.11 on PATH lives in
+#      /usr/bin/, which is almost certainly the system package and (on
+#      jammy) almost certainly rc1. We don't HARD-fail on this — the user
+#      may have additional pyenv/uv interpreters that the loop below will
+#      pick up — but we tell them what they're looking at.
+log_step "Locating a Python ${MIN_PY_MAJOR}.${MIN_PY_MINOR}.${MIN_PY_PATCH}+ (final) interpreter"
 
-PY_BIN=""
-for candidate in python3.13 python3.12 python3.11 python3 python; do
-    if command -v "${candidate}" >/dev/null 2>&1; then
-        ver=$("${candidate}" -c 'import sys; print("%d.%d"%sys.version_info[:2])' 2>/dev/null || echo "0.0")
-        major=${ver%%.*}; minor=${ver##*.}
-        if [[ "${major}" -gt "${MIN_PY_MAJOR}" ]] || \
-           { [[ "${major}" -eq "${MIN_PY_MAJOR}" ]] && [[ "${minor}" -ge "${MIN_PY_MINOR}" ]]; }; then
-            PY_BIN="${candidate}"
-            log_info "Using ${candidate} (${ver})"
-            break
-        fi
+# (3) System-Python heads-up.
+sys_py311_path="$(command -v python3.11 2>/dev/null || true)"
+if [[ -n "${sys_py311_path}" && "${sys_py311_path}" == /usr/bin/* ]]; then
+    sys_py311_ver="$("${sys_py311_path}" -c 'import sys; print(sys.version)' 2>/dev/null | head -1 || echo unknown)"
+    if [[ "${sys_py311_ver}" == *"rc"* || \
+          "${sys_py311_ver}" =~ \ a[0-9] || \
+          "${sys_py311_ver}" =~ \ b[0-9] ]]; then
+        log_warn "System python3.11 at ${sys_py311_path} is a non-final build:"
+        log_warn "    ${sys_py311_ver}"
+        log_warn "On Ubuntu 22.04 (jammy) this is the ESM-frozen 3.11.0rc1, which"
+        log_warn "has known AST and dataclasses bugs. Use pyenv or uv to provide"
+        log_warn "a stable 3.11 in this project's PATH:"
+        log_warn "    curl https://pyenv.run | bash"
+        log_warn "    pyenv install 3.11.10 && (cd ${REPO_ROOT} && pyenv local 3.11.10)"
     fi
+fi
+
+# (1)+(2) Candidate selection.
+PY_BIN=""
+for candidate in "${PY_CANDIDATES[@]}"; do
+    command -v "${candidate}" >/dev/null 2>&1 || continue
+
+    # Query major / minor / micro / releaselevel in one subprocess.
+    if ! read -r major minor micro releaselevel < <("${candidate}" -c \
+        'import sys; v = sys.version_info; print(v.major, v.minor, v.micro, v.releaselevel)' \
+        2>/dev/null); then
+        log_warn "  ${candidate}: failed to query version (skipping)"
+        continue
+    fi
+
+    ver_str="${major}.${minor}.${micro}-${releaselevel}"
+
+    if [[ "${releaselevel}" != "final" ]]; then
+        log_warn "  skipping ${candidate} (${ver_str}): non-final release"
+        continue
+    fi
+
+    if (( major < MIN_PY_MAJOR )) || \
+       (( major == MIN_PY_MAJOR && minor < MIN_PY_MINOR )) || \
+       (( major == MIN_PY_MAJOR && minor == MIN_PY_MINOR && micro < MIN_PY_PATCH )); then
+        log_warn "  skipping ${candidate} (${ver_str}): below ${MIN_PY_MAJOR}.${MIN_PY_MINOR}.${MIN_PY_PATCH}"
+        continue
+    fi
+
+    PY_BIN="${candidate}"
+    log_info "Using ${candidate} (${ver_str}) at $(command -v "${candidate}")"
+    break
 done
 
 if [[ -z "${PY_BIN}" ]]; then
-    log_err "No Python ${MIN_PY_MAJOR}.${MIN_PY_MINOR}+ interpreter found on PATH."
-    log_err "Sionna 2.0.1 requires Python ${MIN_PY_MAJOR}.${MIN_PY_MINOR}+. Install via:"
-    log_err "    Ubuntu 22.04/24.04: sudo apt install python3.11 python3.11-venv"
-    log_err "    Conda:              conda env create -f environment.yml"
+    log_err "No Python ${MIN_PY_MAJOR}.${MIN_PY_MINOR}.${MIN_PY_PATCH}+ (final) interpreter found."
+    log_err "Sionna 2.0.1 requires a stable CPython ${MIN_PY_MAJOR}.${MIN_PY_MINOR}.x. Install via:"
+    log_err "    pyenv:               pyenv install 3.11.10 && pyenv local 3.11.10   (recommended)"
+    log_err "    uv:                  uv python install 3.11"
+    log_err "    Ubuntu (deadsnakes): sudo add-apt-repository ppa:deadsnakes/ppa"
+    log_err "                         sudo apt install python3.11 python3.11-venv python3.11-dev"
+    log_err ""
+    log_err "Avoid the system python3.11 on Ubuntu 22.04 (jammy/ESM) — it's"
+    log_err "frozen at 3.11.0rc1 and triggers AST/dataclasses crashes."
     exit 2
 fi
 
@@ -234,7 +321,28 @@ fi
 
 if [[ -d "${VENV_DIR}" ]]; then
     log_step "Reusing existing venv at ${VENV_DIR}"
-else
+    # Defensive sanity check: an existing venv may have been built against
+    # a now-rejected interpreter (e.g., yesterday's rc1 venv carried over
+    # across a host upgrade). Confirm the venv's python still satisfies the
+    # gate before reusing it.
+    if [[ -x "${VENV_DIR}/bin/python" ]]; then
+        if ! read -r v_major v_minor v_micro v_rel < <("${VENV_DIR}/bin/python" -c \
+            'import sys; v=sys.version_info; print(v.major, v.minor, v.micro, v.releaselevel)' \
+            2>/dev/null); then
+            log_warn "Existing venv python failed to report its version; rebuilding."
+            rm -rf "${VENV_DIR}"
+        elif [[ "${v_rel}" != "final" ]] || \
+             (( v_major < MIN_PY_MAJOR )) || \
+             (( v_major == MIN_PY_MAJOR && v_minor < MIN_PY_MINOR )) || \
+             (( v_major == MIN_PY_MAJOR && v_minor == MIN_PY_MINOR && v_micro < MIN_PY_PATCH )); then
+            log_warn "Existing venv interpreter ${v_major}.${v_minor}.${v_micro}-${v_rel}"
+            log_warn "is below the gate; rebuilding from ${PY_BIN}."
+            rm -rf "${VENV_DIR}"
+        fi
+    fi
+fi
+
+if [[ ! -d "${VENV_DIR}" ]]; then
     log_step "Creating venv at ${VENV_DIR}"
     "${PY_BIN}" -m venv "${VENV_DIR}"
     log_ok "venv created"
@@ -323,9 +431,10 @@ fi
 log_step "Environment summary"
 python - <<'PY' >&2
 import importlib, sys
+v = sys.version_info
+print(f"  python      : {v.major}.{v.minor}.{v.micro}-{v.releaselevel}  ({sys.executable})")
 mods = ["torch", "sionna", "sionna.rt", "mitsuba", "drjit",
         "numpy", "scipy", "gymnasium", "stable_baselines3", "hydra"]
-print(f"  python      : {sys.version.split()[0]}  ({sys.executable})")
 for m in mods:
     try:
         mod = importlib.import_module(m)
