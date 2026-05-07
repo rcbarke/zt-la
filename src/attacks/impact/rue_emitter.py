@@ -1,0 +1,1312 @@
+"""Phase 4 Sprint 3 -- RUE telemetry derivation from frozen v1.
+
+Walks the frozen Wheatley-CSI v1 release archive and emits the full
+windowed RUE family (paper Sec. VI Eqs. 5-7) for every
+``(channel x attack x strength x baseline)`` cell of the cube,
+including the null control leg. The emitted JSON
+(``<output_dir>/rq1/rue_table.json``) is consumed by the Sprint-6
+paper-figure pipeline (Fig. 3(d)) and by the Sprint-7 Phase-4
+acceptance gate runner.
+
+Sprint-3 promotion vs Sprint-2
+------------------------------
+Sprint 2 (:mod:`attacks.impact.per_attack_metrics`) emits BLER /
+outage / MCS-stability / deadline-miss / recovery cells. Sprint 3
+adds the RUE family on top of the *same* paired-leg iterator but
+with three extensions Sprint 2 does not have:
+
+1. **Null cells are first-class.** Sprint 2 implicitly reads the
+   null control leg via :func:`iter_paired_legs`'s pairing; the
+   null leg is never emitted as its own cell because Sprint-2
+   metrics are about attack-induced harm. Sprint 3's RUE table
+   lists the null cell as a row of its own (with the four scalar
+   values plus their per-seed bootstrap CIs) because the directional
+   contrast and the gate-(a) anchor both consume the absolute
+   ``rue_sched`` of the null leg.
+2. **Paired ``delta_rue_good``.** For attacked cells, the paired-leg
+   iterator gives us both legs at once, so the per-seed
+   ``delta_rue_good = rue_good_null - rue_good_attacked`` is
+   computed in the same pass as the test-leg metrics. The Sprint-3
+   bootstrap CI on this delta is the per-cell paper-figure input
+   for Fig. 3(d)'s "RUE waste under attack" panel.
+3. **Directional double-difference.** The headline contrast paper
+   Sec. VI gate (b) calls out is
+   ``[delta_attack(olla) - delta_attack(salad)]``, where
+   ``delta_attack(c) = rue_waste_c(attack) - rue_waste_c(null)``.
+   Sprint 3 emits this contrast as a separate ``directional`` block
+   in the rue_table, paired across baselines on shared seeds.
+
+Gate (a) anchor reproduction
+----------------------------
+The Phase-3 ``check_dataset.gate_a_boccuzzi_rue`` value
+(``rue_sched=0.4091, CI95=[0.4056, 0.4130]``) is a paired bootstrap
+over the 5 Tier-B AWGN+OLLA+null shards with
+``n_resamples=4096, ci_level=0.95, rng_seed=0`` and Boccuzzi-anchored
+:class:`metrics.RUEParams`. The Sprint-3 acceptance gate
+(:func:`tests.integration.test_rue_emitter.test_gate_a_value_reproduced_from_frozen_release`)
+calls :func:`emit_rue_table` with those bootstrap parameters and
+asserts that the null cell of the emitted table reproduces the
+anchor to four decimal places. The default
+:data:`DEFAULT_RUE_RNG_SEED` is 5 (distinct from Sprint-2's 4 and
+the Phase-3 gates' 0/1/2/3) so the production rue_table uses an
+independent bootstrap stream by default; the test overrides to 0
+for the gate-(a) anchor reproduction.
+
+References
+----------
+* ``DEVELOPMENT.md`` Phase 4 Sprint 3 -- the deliverable spec.
+* ``docs/metrics.md`` Sec. 4.2 -- the windowed RUE convention.
+* ``configs/attacks/README.md`` -- the operator-to-family mapping
+  Sprint 2 reproduces in :data:`ATTACK_FAMILIES`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from attacks.impact.replay import (
+    FrozenRelease,
+)
+from metrics import (
+    RUEParams,
+    SchedulingWindow,
+    paired_bootstrap_ci,
+    rue_good,
+    rue_sched,
+    rue_waste,
+)
+from metrics.paired_bootstrap import (
+    DEFAULT_BOOTSTRAP_N,
+    DEFAULT_CI_LEVEL,
+    BootstrapCI,
+)
+
+if TYPE_CHECKING:  # pragma: no cover - type-check-only imports
+    pass
+
+
+__all__ = [
+    "DEFAULT_RUE_DIRECTIONAL_RNG_SEED",
+    "DEFAULT_RUE_RNG_SEED",
+    "DirectionalContrast",
+    "PerCellRUE",
+    "RUETableSummary",
+    "compute_directional_contrast",
+    "compute_per_cell_rue",
+    "emit_rue_table",
+]
+
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+
+DEFAULT_RUE_RNG_SEED: int = 5
+"""Bootstrap RNG seed for the per-cell RUE table.
+
+Distinct from Phase-3 gate seeds (0/1/2/3) and the Sprint-2
+:data:`attacks.impact.per_attack_metrics.DEFAULT_PER_ATTACK_RNG_SEED`
+(4) so the bootstrap streams are independent. The gate-(a)
+reproduction test overrides to ``0`` for byte-equality with
+``check_dataset.gate_a_boccuzzi_rue``.
+"""
+
+
+DEFAULT_RUE_DIRECTIONAL_RNG_SEED: int = 6
+"""Bootstrap RNG seed for the directional double-difference CI.
+
+The directional contrast is a separate bootstrap stream from the
+per-cell tables; we seed it independently so a downstream consumer
+that reuses one of the two streams (e.g. for a verification
+re-bootstrap) does not collide with the other.
+"""
+
+
+_TABLE_SCHEMA_VERSION: str = "p4s3.v1"
+"""Sprint-3 schema version stamped into every emitted JSON. Bumped
+on incompatible changes to :class:`RUETableSummary`'s on-disk
+shape.
+"""
+
+
+_NULL_ATTACK: str = "null"
+"""The control-leg attack name in the manifest. Mirrors the
+Sprint-1/2 convention.
+"""
+
+
+# ---------------------------------------------------------------------------
+# Dataclasses
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PerCellRUE:
+    """RUE family for one cube cell.
+
+    A cell is a single ``(channel, attack, strength, baseline)``
+    coordinate. For non-null attacks, every metric is computed on
+    paired legs so that the per-seed ``delta_rue_good`` is well
+    defined. For the null control leg (``attack == "null"``), the
+    paired-leg iterator does not apply: we compute the four metrics
+    directly on the null shard's columns and leave the
+    ``delta_rue_good_*`` fields at ``nan`` (with an empty per-seed
+    list) because the null leg is the reference and the delta
+    against itself is identically zero by construction.
+
+    Each scalar metric reports::
+
+        <metric>_mean      -- the empirical mean over seeds
+        <metric>_ci_lower  -- 95% percentile-bootstrap lower bound
+        <metric>_ci_upper  -- 95% percentile-bootstrap upper bound
+        <metric>_per_seed  -- the deterministic per-seed list
+
+    Attributes
+    ----------
+    channel
+        Channel model identifier (``"awgn"``, ``"tdl_c"`` etc.).
+    attack
+        Attack operator name on the test leg. ``"null"`` for the
+        control cell.
+    baseline
+        Link-adaptation controller (``"olla"``, ``"salad"``,
+        ``"salad_cqi"``).
+    strength_field, strength_value
+        Cube-cell strength coordinate, read from the manifest's
+        ``scenario_tuple``.
+    n_seeds
+        Number of seeds aggregated into this cell. For null cells,
+        this is the number of matched control shards. For attacked
+        cells, this is the number of paired seeds for which both
+        legs were present on disk.
+    seeds
+        The seed integers, in ascending order. Determinism contract:
+        the bootstrap is reproducible iff this list is reproducible.
+    rue_sched_*, rue_good_*, rue_waste_*
+        The three test-leg-only metrics. Always populated.
+    delta_rue_good_*
+        The paired-difference metric. Empty on null cells.
+    bootstrap_*
+        Bootstrap parameters, carried for reproducibility.
+    """
+
+    channel: str
+    attack: str
+    baseline: str
+    strength_field: str
+    strength_value: float
+    n_seeds: int
+    seeds: list[int] = field(default_factory=list)
+
+    # -- rue_sched (Eq. 5) -------------------------------------------
+    rue_sched_mean: float = float("nan")
+    rue_sched_ci_lower: float = float("nan")
+    rue_sched_ci_upper: float = float("nan")
+    rue_sched_per_seed: list[float] = field(default_factory=list)
+
+    # -- rue_good (Eq. 6) --------------------------------------------
+    rue_good_mean: float = float("nan")
+    rue_good_ci_lower: float = float("nan")
+    rue_good_ci_upper: float = float("nan")
+    rue_good_per_seed: list[float] = field(default_factory=list)
+
+    # -- rue_waste (Eq. 7 first clause) ------------------------------
+    rue_waste_mean: float = float("nan")
+    rue_waste_ci_lower: float = float("nan")
+    rue_waste_ci_upper: float = float("nan")
+    rue_waste_per_seed: list[float] = field(default_factory=list)
+
+    # -- delta_rue_good (Eq. 7 second clause; null cells leave empty)
+    delta_rue_good_mean: float = float("nan")
+    delta_rue_good_ci_lower: float = float("nan")
+    delta_rue_good_ci_upper: float = float("nan")
+    delta_rue_good_per_seed: list[float] = field(default_factory=list)
+
+    # -- Reproducibility ---------------------------------------------
+    bootstrap_n_resamples: int = DEFAULT_BOOTSTRAP_N
+    bootstrap_ci_level: float = DEFAULT_CI_LEVEL
+    bootstrap_rng_seed: int = DEFAULT_RUE_RNG_SEED
+
+
+@dataclass(frozen=True)
+class DirectionalContrast:
+    """Headline directional double-difference on ``rue_waste``.
+
+    For one ``(channel, attack, strength)`` cell, this is the
+    paired-bootstrap CI over the per-seed quantity::
+
+        dd_seed = ( waste_attacked_olla(seed) - waste_null_olla(seed) )
+                - ( waste_attacked_salad(seed) - waste_null_salad(seed) )
+
+    Per paper Sec. VI gate (b), this is the headline contrast
+    isolating the directional CSI-tampering signature from
+    baseline-class and seed effects. A positive lower CI bound
+    indicates that OLLA's CSI-tampering harm exceeds SALAD's at the
+    cell's attack strength.
+
+    The pairing across baselines requires both baselines to share
+    seeds. We intersect the seed sets across the four cells (OLLA
+    null, OLLA attacked, SALAD null, SALAD attacked) and take only
+    the seeds present in all four. Cells that fail this intersection
+    yield ``n_seeds == 0`` and ``nan`` CI fields.
+
+    Attributes
+    ----------
+    channel, attack, strength_field, strength_value
+        Cell coordinates. ``baseline`` is implicit (the contrast is
+        OLLA vs SALAD by definition).
+    olla_baseline, salad_baseline
+        Identifier of the OLLA-side and SALAD-side baselines used.
+        Defaults are ``"olla"`` and ``"salad"``; surfaced so a
+        future contrast against ``salad_cqi`` (paper Sec. III's
+        adaptive-robustness reference) can be requested without
+        adding a new dataclass.
+    n_seeds
+        Number of seeds in the intersection of all four cells.
+    seeds
+        The seed integers in ascending order.
+    delta_attack_olla_per_seed, delta_attack_salad_per_seed
+        The two single-baseline ``rue_waste`` deltas, before
+        differencing. Surfaced so a downstream consumer can verify
+        the double-difference math without re-running the bootstrap.
+    double_difference_per_seed
+        The per-seed double-difference vector that the bootstrap
+        runs over.
+    *_mean, *_ci_lower, *_ci_upper
+        Mean and percentile-CI bounds for each of the three
+        per-seed lists.
+    bootstrap_*
+        Bootstrap parameters, carried for reproducibility.
+    """
+
+    channel: str
+    attack: str
+    strength_field: str
+    strength_value: float
+    olla_baseline: str
+    salad_baseline: str
+    n_seeds: int
+    seeds: list[int] = field(default_factory=list)
+
+    delta_attack_olla_per_seed: list[float] = field(default_factory=list)
+    delta_attack_olla_mean: float = float("nan")
+    delta_attack_olla_ci_lower: float = float("nan")
+    delta_attack_olla_ci_upper: float = float("nan")
+
+    delta_attack_salad_per_seed: list[float] = field(default_factory=list)
+    delta_attack_salad_mean: float = float("nan")
+    delta_attack_salad_ci_lower: float = float("nan")
+    delta_attack_salad_ci_upper: float = float("nan")
+
+    double_difference_per_seed: list[float] = field(default_factory=list)
+    double_difference_mean: float = float("nan")
+    double_difference_ci_lower: float = float("nan")
+    double_difference_ci_upper: float = float("nan")
+
+    bootstrap_n_resamples: int = DEFAULT_BOOTSTRAP_N
+    bootstrap_ci_level: float = DEFAULT_CI_LEVEL
+    bootstrap_rng_seed: int = DEFAULT_RUE_DIRECTIONAL_RNG_SEED
+
+
+@dataclass(frozen=True)
+class RUETableSummary:
+    """Top-level container for a single emitted ``rue_table.json``.
+
+    Carries the release identity (so a downstream consumer can pin
+    the table to a specific frozen v1 snapshot), the bootstrap
+    parameters, the SchedulingWindow constants used, the optional
+    tier scope, and the per-cell + directional payloads.
+    """
+
+    schema_version: str
+    release_manifest_sha256: str
+    release_short_sha: str
+    release_sweep_name: str
+    release_schema_version: str
+    release_n_scenarios: int
+    release_frozen_at: str
+    bootstrap_n_resamples: int
+    bootstrap_ci_level: float
+    bootstrap_rng_seed_per_cell: int
+    bootstrap_rng_seed_directional: int
+    scheduling_window: dict[str, Any]
+    per_cell: list[PerCellRUE]
+    directional: list[DirectionalContrast]
+    tier: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _select_scenarios_for_cell(
+    release: FrozenRelease,
+    *,
+    channel: str,
+    attack: str,
+    baseline: str,
+    tier: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return manifest entries for a single cube cell.
+
+    Mirrors :func:`attacks.impact.replay._select_scenarios` but is
+    duplicated locally because that helper is module-private. We
+    consume the same fields (``channel``, ``attack``, ``baseline``)
+    and exclude errored shards (``error != None``).
+
+    The ``tier`` filter is added in Sprint 3 so the emitter can
+    scope its cube enumeration to Tier-B (matching Phase 3
+    ``check_dataset.gate_a_boccuzzi_rue``'s shard selection).
+    ``None`` (the default) reproduces the original tier-agnostic
+    behavior.
+    """
+    out: list[dict[str, Any]] = []
+    for entry in release.manifest.get("scenarios", []):
+        if entry.get("error") is not None:
+            continue
+        if tier is not None and entry.get("tier") != tier:
+            continue
+        tup = entry.get("scenario_tuple", {})
+        if tup.get("channel") != channel:
+            continue
+        if tup.get("attack") != attack:
+            continue
+        if tup.get("baseline") != baseline:
+            continue
+        out.append(entry)
+    return out
+
+
+def _strength_for_cell(
+    release: FrozenRelease,
+    *,
+    channel: str,
+    attack: str,
+    baseline: str,
+    tier: str | None = None,
+) -> tuple[str, float]:
+    """Find ``(strength_field, strength_value)`` for the cell on the
+    manifest.
+
+    Returns ``("", 0.0)`` when no matching scenario is present (e.g. a
+    null cell on a partial sweep). The Sprint-3 emitter still emits
+    such cells (with ``n_seeds == 0``) so the table shape stays
+    stable across sweeps.
+
+    The optional ``tier`` argument scopes the lookup; this matters
+    when (channel, attack, baseline) is shared across tiers but the
+    strength differs (e.g. Tier-A and Tier-B run distinct shift_db
+    values for the same operator). ``None`` (the default) preserves
+    the tier-agnostic behavior used by ad-hoc callers.
+    """
+    for entry in _select_scenarios_for_cell(
+        release,
+        channel=channel,
+        attack=attack,
+        baseline=baseline,
+        tier=tier,
+    ):
+        tup = entry.get("scenario_tuple", {})
+        return (
+            str(tup.get("strength_field", "")),
+            float(tup.get("strength_value", 0.0)),
+        )
+    return "", 0.0
+
+
+def _load_columns_for_entry(release: FrozenRelease, entry: dict[str, Any]) -> dict[str, Any] | None:
+    """Resolve and load the shard columns for a manifest entry.
+
+    Returns ``None`` if the shard is not on disk (partial LFS
+    checkout, deleted shard, etc.). Mirrors the
+    :func:`iter_paired_legs` skip-on-missing semantics so the
+    emitter never raises on partial sweeps.
+    """
+    from attacks.impact.replay import _load_shard_columns
+
+    path = release.resolve_shard_path(entry)
+    if not path.is_file():
+        return None
+    return _load_shard_columns(path)
+
+
+def _iter_paired_legs_with_tier(
+    release: FrozenRelease,
+    *,
+    channel: str,
+    attack: str,
+    baseline: str,
+    tier: str | None,
+    null_attack: str,
+) -> list[tuple[int, dict[str, Any], dict[str, Any]]]:
+    """Tier-aware re-implementation of
+    :func:`attacks.impact.replay.iter_paired_legs`.
+
+    Yields ``(seed, null_columns, attacked_columns)`` triples for
+    every seed where both legs of the pair exist on disk and (when
+    ``tier`` is non-None) both legs share the requested tier.
+    Pairing semantics, missing-shard skip, and ascending-seed order
+    match the public iterator byte-for-byte; only the tier filter
+    is added.
+
+    Returns a fully-materialized list rather than a generator
+    because the per-cell aggregator already buffers every seed's
+    metrics in memory; the materialization simplifies error paths.
+
+    Sprint-3 rationale
+    ------------------
+    The Phase-1 :func:`iter_paired_legs` is tier-agnostic by
+    design: Sprint-1 cells span tiers (smoke gates run against
+    Tier-B; Sprint-4 / Sprint-5 cells iterate Tier-A). Sprint-3's
+    gate-(a) anchor reproduction requires a Tier-B-only selection
+    to match ``check_dataset._select_shards(..., tier="B")``. We
+    add the tier filter here rather than reaching into replay's
+    module-private ``_select_scenarios``.
+    """
+    null_entries = _select_scenarios_for_cell(
+        release,
+        channel=channel,
+        attack=null_attack,
+        baseline=baseline,
+        tier=tier,
+    )
+    attacked_entries = _select_scenarios_for_cell(
+        release,
+        channel=channel,
+        attack=attack,
+        baseline=baseline,
+        tier=tier,
+    )
+
+    null_by_seed: dict[int, dict[str, Any]] = {}
+    for entry in null_entries:
+        seed = entry.get("scenario_tuple", {}).get("seed")
+        if seed is None:
+            continue
+        null_by_seed.setdefault(int(seed), entry)
+
+    attacked_by_seed: dict[int, dict[str, Any]] = {}
+    for entry in attacked_entries:
+        seed = entry.get("scenario_tuple", {}).get("seed")
+        if seed is None:
+            continue
+        attacked_by_seed.setdefault(int(seed), entry)
+
+    out: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+    for seed in sorted(set(null_by_seed) & set(attacked_by_seed)):
+        null_cols = _load_columns_for_entry(release, null_by_seed[seed])
+        attacked_cols = _load_columns_for_entry(release, attacked_by_seed[seed])
+        if null_cols is None or attacked_cols is None:
+            continue
+        out.append((seed, null_cols, attacked_cols))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Per-cell RUE
+# ---------------------------------------------------------------------------
+
+
+def _bootstrap_or_nan(
+    samples: list[float],
+    *,
+    n_resamples: int,
+    ci_level: float,
+    rng_seed: int,
+) -> BootstrapCI:
+    """Wrapper around :func:`paired_bootstrap_ci` that guards
+    against a degenerate empty-sample input.
+
+    The underlying helper already returns a nan-tuple on empty
+    input, so this is just an explicit guard for readability.
+    """
+    return paired_bootstrap_ci(
+        samples,
+        n_resamples=n_resamples,
+        ci_level=ci_level,
+        rng_seed=rng_seed,
+    )
+
+
+def compute_per_cell_rue(
+    release: FrozenRelease,
+    *,
+    channel: str,
+    attack: str,
+    baseline: str,
+    sched: SchedulingWindow | None = None,
+    null_attack: str = _NULL_ATTACK,
+    n_resamples: int = DEFAULT_BOOTSTRAP_N,
+    ci_level: float = DEFAULT_CI_LEVEL,
+    rng_seed: int = DEFAULT_RUE_RNG_SEED,
+    strength_field: str | None = None,
+    strength_value: float | None = None,
+    tier: str | None = None,
+) -> PerCellRUE:
+    """Compute the RUE family for one cube cell.
+
+    For ``attack == null_attack`` (the control leg), the function
+    iterates the manifest's null shards directly and computes the
+    three per-seed metrics ``rue_sched`` / ``rue_good`` /
+    ``rue_waste``. The ``delta_rue_good_*`` fields are left at the
+    dataclass default (``nan`` mean / CI, empty per-seed list)
+    because the null leg's delta against itself is identically zero
+    and the cell would otherwise produce a misleading
+    ``delta_rue_good == 0`` bootstrap.
+
+    For non-null attacks, the function walks
+    :func:`_iter_paired_legs_with_tier` to obtain the paired honest
+    reference leg, then computes both the test-leg metrics and the
+    per-seed ``delta_rue_good = rue_good_null - rue_good_test``.
+
+    Parameters
+    ----------
+    release
+        Loaded frozen v1 release.
+    channel, attack, baseline
+        Cube-cell coordinates.
+    sched
+        :class:`SchedulingWindow` carrying the per-slot Boccuzzi
+        constants. Defaults to :meth:`SchedulingWindow.boccuzzi_example`
+        so callers that only need the paper-anchor table do not have
+        to spell it out.
+    null_attack
+        Reference-leg attack identifier (defaults to ``"null"``).
+        Must equal ``attack`` to address the null cell.
+    n_resamples, ci_level, rng_seed
+        Bootstrap parameters. Defaults are the Sprint-3 defaults
+        (:data:`DEFAULT_BOOTSTRAP_N`, :data:`DEFAULT_CI_LEVEL`,
+        :data:`DEFAULT_RUE_RNG_SEED`); the gate-(a) reproduction
+        test overrides ``rng_seed=0`` and
+        ``n_resamples=DEFAULT_BOOTSTRAP_N`` (which is already 4096).
+    strength_field, strength_value
+        Optional overrides; otherwise read from the manifest. Useful
+        when the caller is iterating an explicit cube and already
+        knows the strength.
+    tier
+        Optional shard-tier filter (e.g. ``"B"``). When set, only
+        scenarios whose top-level ``tier`` field equals this value
+        are considered for both legs. ``None`` (the default)
+        reproduces the original tier-agnostic behavior. Required to
+        match ``check_dataset.gate_a_boccuzzi_rue``'s Tier-B
+        selection when reproducing the gate-(a) anchor.
+
+    Returns
+    -------
+    PerCellRUE
+        With ``n_seeds`` reflecting the number of seeds actually
+        loaded from disk. Empty cells (no matching shards on disk)
+        return a record with ``n_seeds == 0``, ``nan`` means / CIs,
+        and empty per-seed lists.
+    """
+    if sched is None:
+        sched = SchedulingWindow.boccuzzi_example()
+    params: RUEParams = sched.to_rue_params()
+
+    if strength_field is None or strength_value is None:
+        looked_up = _strength_for_cell(
+            release,
+            channel=channel,
+            attack=attack,
+            baseline=baseline,
+            tier=tier,
+        )
+        if strength_field is None:
+            strength_field = looked_up[0]
+        if strength_value is None:
+            strength_value = looked_up[1]
+
+    seeds: list[int] = []
+    sched_per_seed: list[float] = []
+    good_per_seed: list[float] = []
+    waste_per_seed: list[float] = []
+    delta_per_seed: list[float] = []
+
+    if attack == null_attack:
+        # Null cell: no pairing, walk the matching shards directly.
+        # Emission order matches ascending seed so the bootstrap is
+        # bit-stable across runs.
+        entries = _select_scenarios_for_cell(
+            release,
+            channel=channel,
+            attack=attack,
+            baseline=baseline,
+            tier=tier,
+        )
+        entries_by_seed: dict[int, dict[str, Any]] = {}
+        for entry in entries:
+            seed = entry.get("scenario_tuple", {}).get("seed")
+            if seed is None:
+                continue
+            # Defensive: if a seed appears twice for the same cell
+            # (which the gen script does not guarantee but does not
+            # forbid), prefer the manifest's stable-sorted-first
+            # entry. Manifests are written sorted by scenario_id so
+            # this is deterministic.
+            entries_by_seed.setdefault(int(seed), entry)
+
+        for seed in sorted(entries_by_seed):
+            entry = entries_by_seed[seed]
+            columns = _load_columns_for_entry(release, entry)
+            if columns is None:
+                continue
+            seeds.append(seed)
+            sched_v = float(rue_sched(columns, params))
+            good_v = float(rue_good(columns, params))
+            waste_v = sched_v - good_v
+            sched_per_seed.append(sched_v)
+            good_per_seed.append(good_v)
+            waste_per_seed.append(waste_v)
+        # delta_per_seed intentionally left empty: the null leg is
+        # its own reference, so the paired difference is degenerate.
+    else:
+        # Non-null cell: pair with the tier-aware iterator so each
+        # seed has both legs at once. delta_rue_good is then well
+        # defined.
+        for seed, null_cols, atk_cols in _iter_paired_legs_with_tier(
+            release,
+            channel=channel,
+            attack=attack,
+            baseline=baseline,
+            tier=tier,
+            null_attack=null_attack,
+        ):
+            seeds.append(seed)
+            sched_v = float(rue_sched(atk_cols, params))
+            good_v = float(rue_good(atk_cols, params))
+            waste_v = sched_v - good_v
+            null_good = float(rue_good(null_cols, params))
+            delta_v = null_good - good_v
+            sched_per_seed.append(sched_v)
+            good_per_seed.append(good_v)
+            waste_per_seed.append(waste_v)
+            delta_per_seed.append(delta_v)
+
+    sched_ci = _bootstrap_or_nan(
+        sched_per_seed,
+        n_resamples=n_resamples,
+        ci_level=ci_level,
+        rng_seed=rng_seed,
+    )
+    good_ci = _bootstrap_or_nan(
+        good_per_seed,
+        n_resamples=n_resamples,
+        ci_level=ci_level,
+        rng_seed=rng_seed,
+    )
+    waste_ci = _bootstrap_or_nan(
+        waste_per_seed,
+        n_resamples=n_resamples,
+        ci_level=ci_level,
+        rng_seed=rng_seed,
+    )
+    if attack == null_attack or not delta_per_seed:
+        delta_ci = BootstrapCI(
+            mean=float("nan"),
+            lower=float("nan"),
+            upper=float("nan"),
+            n_resamples=n_resamples,
+            ci_level=ci_level,
+        )
+    else:
+        delta_ci = _bootstrap_or_nan(
+            delta_per_seed,
+            n_resamples=n_resamples,
+            ci_level=ci_level,
+            rng_seed=rng_seed,
+        )
+
+    return PerCellRUE(
+        channel=channel,
+        attack=attack,
+        baseline=baseline,
+        strength_field=str(strength_field or ""),
+        strength_value=float(strength_value if strength_value is not None else 0.0),
+        n_seeds=len(seeds),
+        seeds=seeds,
+        rue_sched_mean=float(sched_ci.mean),
+        rue_sched_ci_lower=float(sched_ci.lower),
+        rue_sched_ci_upper=float(sched_ci.upper),
+        rue_sched_per_seed=sched_per_seed,
+        rue_good_mean=float(good_ci.mean),
+        rue_good_ci_lower=float(good_ci.lower),
+        rue_good_ci_upper=float(good_ci.upper),
+        rue_good_per_seed=good_per_seed,
+        rue_waste_mean=float(waste_ci.mean),
+        rue_waste_ci_lower=float(waste_ci.lower),
+        rue_waste_ci_upper=float(waste_ci.upper),
+        rue_waste_per_seed=waste_per_seed,
+        delta_rue_good_mean=float(delta_ci.mean),
+        delta_rue_good_ci_lower=float(delta_ci.lower),
+        delta_rue_good_ci_upper=float(delta_ci.upper),
+        delta_rue_good_per_seed=delta_per_seed,
+        bootstrap_n_resamples=int(n_resamples),
+        bootstrap_ci_level=float(ci_level),
+        bootstrap_rng_seed=int(rng_seed),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Directional double-difference
+# ---------------------------------------------------------------------------
+
+
+def _per_seed_rue_waste(
+    release: FrozenRelease,
+    *,
+    channel: str,
+    attack: str,
+    baseline: str,
+    params: RUEParams,
+    tier: str | None = None,
+) -> dict[int, float]:
+    """Return ``{seed: rue_waste}`` for the cell, keyed by seed.
+
+    Walks the manifest directly (no pairing). Used by the directional
+    contrast so the four cells (null+attacked across two baselines)
+    can be intersected on shared seeds before differencing. The
+    optional ``tier`` filter lets the directional emitter scope to
+    Tier-B (matching gate (b)'s tier convention).
+    """
+    out: dict[int, float] = {}
+    for entry in _select_scenarios_for_cell(
+        release,
+        channel=channel,
+        attack=attack,
+        baseline=baseline,
+        tier=tier,
+    ):
+        seed = entry.get("scenario_tuple", {}).get("seed")
+        if seed is None:
+            continue
+        columns = _load_columns_for_entry(release, entry)
+        if columns is None:
+            continue
+        out.setdefault(int(seed), float(rue_waste(columns, params)))
+    return out
+
+
+def compute_directional_contrast(
+    release: FrozenRelease,
+    *,
+    channel: str,
+    attack: str,
+    sched: SchedulingWindow | None = None,
+    olla_baseline: str = "olla",
+    salad_baseline: str = "salad",
+    null_attack: str = _NULL_ATTACK,
+    n_resamples: int = DEFAULT_BOOTSTRAP_N,
+    ci_level: float = DEFAULT_CI_LEVEL,
+    rng_seed: int = DEFAULT_RUE_DIRECTIONAL_RNG_SEED,
+    strength_field: str | None = None,
+    strength_value: float | None = None,
+    tier: str | None = None,
+) -> DirectionalContrast:
+    """Compute the directional double-difference CI for one cell.
+
+    Pairs four cells across two baselines on shared seeds::
+
+        olla_null      -- (channel, null_attack, olla_baseline)
+        olla_attacked  -- (channel, attack,      olla_baseline)
+        salad_null     -- (channel, null_attack, salad_baseline)
+        salad_attacked -- (channel, attack,      salad_baseline)
+
+    For each seed in the intersection of all four cells, computes::
+
+        delta_attack_olla(seed)  = waste_olla_attacked(seed)
+                                 - waste_olla_null(seed)
+        delta_attack_salad(seed) = waste_salad_attacked(seed)
+                                 - waste_salad_null(seed)
+        dd(seed)                 = delta_attack_olla(seed)
+                                 - delta_attack_salad(seed)
+
+    Then runs a percentile bootstrap on each of the three per-seed
+    vectors. The double-difference CI is the headline contrast paper
+    Sec. VI gate (b) calls out.
+
+    Parameters
+    ----------
+    release
+        Loaded frozen v1 release.
+    channel, attack
+        Cell coordinates. ``attack`` must be a non-null operator;
+        the null reference is consumed via ``null_attack``.
+    sched
+        :class:`SchedulingWindow` (defaults to Boccuzzi example).
+    olla_baseline, salad_baseline
+        Baseline identifiers for the two arms of the contrast.
+    null_attack
+        Control-leg attack name. Defaults to ``"null"``.
+    n_resamples, ci_level, rng_seed
+        Bootstrap parameters. Default ``rng_seed`` is
+        :data:`DEFAULT_RUE_DIRECTIONAL_RNG_SEED` so the directional
+        bootstrap stream is independent from the per-cell tables.
+    strength_field, strength_value
+        Optional overrides; otherwise read from the
+        ``(channel, attack, olla_baseline)`` manifest entry.
+    tier
+        Optional shard-tier filter (e.g. ``"B"``). Propagated to
+        every cell-selection call so the directional contrast
+        respects tier scoping.
+
+    Returns
+    -------
+    DirectionalContrast
+        With ``n_seeds`` reflecting the size of the intersection.
+        Empty intersections (no shared seeds across all four cells)
+        return a record with ``n_seeds == 0``, ``nan`` means / CIs,
+        and empty per-seed lists.
+    """
+    if sched is None:
+        sched = SchedulingWindow.boccuzzi_example()
+    params: RUEParams = sched.to_rue_params()
+
+    if attack == null_attack:
+        raise ValueError(
+            f"compute_directional_contrast requires a non-null attack name; "
+            f"got attack={attack!r}, null_attack={null_attack!r}"
+        )
+
+    if strength_field is None or strength_value is None:
+        looked_up = _strength_for_cell(
+            release,
+            channel=channel,
+            attack=attack,
+            baseline=olla_baseline,
+            tier=tier,
+        )
+        if strength_field is None:
+            strength_field = looked_up[0]
+        if strength_value is None:
+            strength_value = looked_up[1]
+
+    olla_null = _per_seed_rue_waste(
+        release,
+        channel=channel,
+        attack=null_attack,
+        baseline=olla_baseline,
+        params=params,
+        tier=tier,
+    )
+    olla_atk = _per_seed_rue_waste(
+        release,
+        channel=channel,
+        attack=attack,
+        baseline=olla_baseline,
+        params=params,
+        tier=tier,
+    )
+    salad_null = _per_seed_rue_waste(
+        release,
+        channel=channel,
+        attack=null_attack,
+        baseline=salad_baseline,
+        params=params,
+        tier=tier,
+    )
+    salad_atk = _per_seed_rue_waste(
+        release,
+        channel=channel,
+        attack=attack,
+        baseline=salad_baseline,
+        params=params,
+        tier=tier,
+    )
+
+    common_seeds = sorted(set(olla_null) & set(olla_atk) & set(salad_null) & set(salad_atk))
+    seeds: list[int] = list(common_seeds)
+    delta_olla: list[float] = [olla_atk[s] - olla_null[s] for s in seeds]
+    delta_salad: list[float] = [salad_atk[s] - salad_null[s] for s in seeds]
+    dd: list[float] = [delta_olla[i] - delta_salad[i] for i in range(len(seeds))]
+
+    olla_ci = _bootstrap_or_nan(
+        delta_olla,
+        n_resamples=n_resamples,
+        ci_level=ci_level,
+        rng_seed=rng_seed,
+    )
+    salad_ci = _bootstrap_or_nan(
+        delta_salad,
+        n_resamples=n_resamples,
+        ci_level=ci_level,
+        rng_seed=rng_seed,
+    )
+    dd_ci = _bootstrap_or_nan(
+        dd,
+        n_resamples=n_resamples,
+        ci_level=ci_level,
+        rng_seed=rng_seed,
+    )
+
+    return DirectionalContrast(
+        channel=channel,
+        attack=attack,
+        strength_field=str(strength_field or ""),
+        strength_value=float(strength_value if strength_value is not None else 0.0),
+        olla_baseline=olla_baseline,
+        salad_baseline=salad_baseline,
+        n_seeds=len(seeds),
+        seeds=seeds,
+        delta_attack_olla_per_seed=delta_olla,
+        delta_attack_olla_mean=float(olla_ci.mean),
+        delta_attack_olla_ci_lower=float(olla_ci.lower),
+        delta_attack_olla_ci_upper=float(olla_ci.upper),
+        delta_attack_salad_per_seed=delta_salad,
+        delta_attack_salad_mean=float(salad_ci.mean),
+        delta_attack_salad_ci_lower=float(salad_ci.lower),
+        delta_attack_salad_ci_upper=float(salad_ci.upper),
+        double_difference_per_seed=dd,
+        double_difference_mean=float(dd_ci.mean),
+        double_difference_ci_lower=float(dd_ci.lower),
+        double_difference_ci_upper=float(dd_ci.upper),
+        bootstrap_n_resamples=int(n_resamples),
+        bootstrap_ci_level=float(ci_level),
+        bootstrap_rng_seed=int(rng_seed),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Cube enumeration
+# ---------------------------------------------------------------------------
+
+
+def _enumerate_per_cell_axes(
+    release: FrozenRelease,
+    *,
+    tier: str | None = None,
+) -> list[tuple[str, str, str, str, float]]:
+    """Return one ``(channel, attack, baseline, strength_field,
+    strength_value)`` tuple per non-errored cube cell on the manifest.
+
+    Includes the null control leg as its own cell (so the rue_table
+    can carry the null absolute values that gate (a) anchors at).
+    Errored shards (``error != None``) are excluded; when ``tier``
+    is non-None, scenarios on a different tier are also excluded.
+
+    Sorted lexicographically so the emitted table's row order is
+    reproducible across runs.
+    """
+    seen: set[tuple[str, str, str, str, float]] = set()
+    for entry in release.manifest.get("scenarios", []):
+        if entry.get("error") is not None:
+            continue
+        if tier is not None and entry.get("tier") != tier:
+            continue
+        tup = entry.get("scenario_tuple", {})
+        key: tuple[str, str, str, str, float] = (
+            str(tup.get("channel", "")),
+            str(tup.get("attack", "")),
+            str(tup.get("baseline", "")),
+            str(tup.get("strength_field", "")),
+            float(tup.get("strength_value", 0.0)),
+        )
+        seen.add(key)
+    return sorted(seen)
+
+
+def _enumerate_directional_axes(
+    release: FrozenRelease,
+    *,
+    olla_baseline: str,
+    salad_baseline: str,
+    null_attack: str,
+    tier: str | None = None,
+) -> list[tuple[str, str, str, float]]:
+    """Return one ``(channel, attack, strength_field, strength_value)``
+    per directional contrast that the manifest can support.
+
+    A contrast is supportable iff the manifest contains at least one
+    scenario in each of the four cells (null x attacked across the
+    two baselines). We do not check the seed intersection here --
+    the directional emitter handles empty intersections gracefully
+    by returning ``n_seeds == 0`` -- but we do skip cells where one
+    of the four baseline + attack tuples is entirely absent, since
+    those are not even candidates. When ``tier`` is non-None, the
+    candidate-set check is restricted to that tier.
+    """
+    by_attack: dict[tuple[str, str], dict[tuple[str, float], set[str]]] = {}
+    for entry in release.manifest.get("scenarios", []):
+        if entry.get("error") is not None:
+            continue
+        if tier is not None and entry.get("tier") != tier:
+            continue
+        tup = entry.get("scenario_tuple", {})
+        attack = str(tup.get("attack", ""))
+        if attack == null_attack:
+            continue
+        channel = str(tup.get("channel", ""))
+        baseline = str(tup.get("baseline", ""))
+        if baseline not in (olla_baseline, salad_baseline):
+            continue
+        strength = (
+            str(tup.get("strength_field", "")),
+            float(tup.get("strength_value", 0.0)),
+        )
+        key = (channel, attack)
+        bucket = by_attack.setdefault(key, {})
+        bucket.setdefault(strength, set()).add(baseline)
+
+    # Cross-check: each (channel, attack, strength) must have BOTH
+    # baselines present on the attacked side AND a corresponding null
+    # cell for both baselines. We check the null side by re-walking.
+    null_present: dict[tuple[str, str], set[str]] = {}
+    for entry in release.manifest.get("scenarios", []):
+        if entry.get("error") is not None:
+            continue
+        if tier is not None and entry.get("tier") != tier:
+            continue
+        tup = entry.get("scenario_tuple", {})
+        if str(tup.get("attack", "")) != null_attack:
+            continue
+        channel = str(tup.get("channel", ""))
+        baseline = str(tup.get("baseline", ""))
+        if baseline not in (olla_baseline, salad_baseline):
+            continue
+        null_present.setdefault((channel, null_attack), set()).add(baseline)
+
+    out: list[tuple[str, str, str, float]] = []
+    for (channel, attack), strength_map in by_attack.items():
+        nulls = null_present.get((channel, null_attack), set())
+        if olla_baseline not in nulls or salad_baseline not in nulls:
+            continue
+        for strength, baselines in strength_map.items():
+            if olla_baseline not in baselines or salad_baseline not in baselines:
+                continue
+            out.append((channel, attack, strength[0], strength[1]))
+    return sorted(out)
+
+
+# ---------------------------------------------------------------------------
+# Emission
+# ---------------------------------------------------------------------------
+
+
+def _per_cell_to_jsonable(cell: PerCellRUE) -> dict[str, Any]:
+    """Convert a :class:`PerCellRUE` to a JSON-safe dict.
+
+    ``asdict`` already produces a serializable dict because every
+    field is a Python scalar or list of scalars. The emitter writes
+    with ``allow_nan=True`` (the json default) so the nan-placeholder
+    convention used for "no measurement" round-trips.
+    """
+    return asdict(cell)
+
+
+def _directional_to_jsonable(contrast: DirectionalContrast) -> dict[str, Any]:
+    return asdict(contrast)
+
+
+def _summary_to_jsonable(summary: RUETableSummary) -> dict[str, Any]:
+    return {
+        "schema_version": summary.schema_version,
+        "release": {
+            "manifest_sha256": summary.release_manifest_sha256,
+            "short_sha": summary.release_short_sha,
+            "sweep_name": summary.release_sweep_name,
+            "schema_version": summary.release_schema_version,
+            "n_scenarios": summary.release_n_scenarios,
+            "frozen_at": summary.release_frozen_at,
+        },
+        "bootstrap": {
+            "n_resamples": int(summary.bootstrap_n_resamples),
+            "ci_level": float(summary.bootstrap_ci_level),
+            "rng_seed_per_cell": int(summary.bootstrap_rng_seed_per_cell),
+            "rng_seed_directional": int(summary.bootstrap_rng_seed_directional),
+        },
+        "scheduling_window": dict(summary.scheduling_window),
+        "tier": summary.tier,
+        "per_cell": [_per_cell_to_jsonable(c) for c in summary.per_cell],
+        "directional": [_directional_to_jsonable(d) for d in summary.directional],
+    }
+
+
+def _sha256_of_file(path: Path) -> str:
+    """SHA-256 of the file at ``path``. Streamed in 64 KiB chunks so
+    the digest is constant-memory regardless of file size.
+    """
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def emit_rue_table(
+    release: FrozenRelease,
+    *,
+    output_dir: Path,
+    sched: SchedulingWindow | None = None,
+    olla_baseline: str = "olla",
+    salad_baseline: str = "salad",
+    null_attack: str = _NULL_ATTACK,
+    n_resamples: int = DEFAULT_BOOTSTRAP_N,
+    ci_level: float = DEFAULT_CI_LEVEL,
+    rng_seed_per_cell: int = DEFAULT_RUE_RNG_SEED,
+    rng_seed_directional: int = DEFAULT_RUE_DIRECTIONAL_RNG_SEED,
+    tier: str | None = None,
+) -> dict[str, Path]:
+    """Walk the release once and emit ``<output_dir>/rq1/rue_table.json``.
+
+    The emitted JSON carries every per-cell RUE record (including the
+    null control leg) and every directional double-difference for
+    which the manifest supplies all four cells. A sibling
+    ``index.json`` records the SHA-256 of the rue_table file plus the
+    release identity so a downstream consumer (Sprint 6 paper-figure
+    pipeline, Sprint 7 Phase-4 gate runner) can pin against a stable
+    digest without re-reading the table.
+
+    Parameters
+    ----------
+    release
+        Loaded frozen v1 release.
+    output_dir
+        Destination root. The function creates ``<output_dir>/rq1/``
+        and writes ``rue_table.json`` plus ``index.json`` there.
+    sched
+        :class:`SchedulingWindow` (defaults to Boccuzzi example).
+    olla_baseline, salad_baseline, null_attack
+        Identifier overrides for the directional contrast and the
+        null-leg pairing.
+    n_resamples, ci_level, rng_seed_per_cell, rng_seed_directional
+        Bootstrap parameters. The per-cell and directional streams
+        are seeded independently (see
+        :data:`DEFAULT_RUE_RNG_SEED` and
+        :data:`DEFAULT_RUE_DIRECTIONAL_RNG_SEED`).
+    tier
+        Optional shard-tier scope (e.g. ``"B"``). When set, both the
+        cube enumeration and every cell-level computation are
+        restricted to scenarios of this tier. Required to match the
+        Phase-3 ``check_dataset.gate_a_boccuzzi_rue`` Tier-B
+        selection when reproducing the gate-(a) anchor on the real
+        v1 release.
+
+    Returns
+    -------
+    dict[str, Path]
+        ``{"rue_table": <path>, "index": <path>}`` so the caller can
+        present the emitted files without re-walking the directory.
+    """
+    if sched is None:
+        sched = SchedulingWindow.boccuzzi_example()
+
+    out_root = Path(output_dir).resolve()
+    table_dir = out_root / "rq1"
+    table_dir.mkdir(parents=True, exist_ok=True)
+
+    per_cell_axes = _enumerate_per_cell_axes(release, tier=tier)
+    per_cell: list[PerCellRUE] = []
+    for channel, attack, baseline, strength_field, strength_value in per_cell_axes:
+        per_cell.append(
+            compute_per_cell_rue(
+                release,
+                channel=channel,
+                attack=attack,
+                baseline=baseline,
+                sched=sched,
+                null_attack=null_attack,
+                n_resamples=n_resamples,
+                ci_level=ci_level,
+                rng_seed=rng_seed_per_cell,
+                strength_field=strength_field,
+                strength_value=strength_value,
+                tier=tier,
+            )
+        )
+
+    directional_axes = _enumerate_directional_axes(
+        release,
+        olla_baseline=olla_baseline,
+        salad_baseline=salad_baseline,
+        null_attack=null_attack,
+        tier=tier,
+    )
+    directional: list[DirectionalContrast] = []
+    for channel, attack, strength_field, strength_value in directional_axes:
+        directional.append(
+            compute_directional_contrast(
+                release,
+                channel=channel,
+                attack=attack,
+                sched=sched,
+                olla_baseline=olla_baseline,
+                salad_baseline=salad_baseline,
+                null_attack=null_attack,
+                n_resamples=n_resamples,
+                ci_level=ci_level,
+                rng_seed=rng_seed_directional,
+                strength_field=strength_field,
+                strength_value=strength_value,
+                tier=tier,
+            )
+        )
+
+    summary = RUETableSummary(
+        schema_version=_TABLE_SCHEMA_VERSION,
+        release_manifest_sha256=release.manifest_sha256,
+        release_short_sha=release.short_sha,
+        release_sweep_name=release.sweep_name,
+        release_schema_version=release.schema_version,
+        release_n_scenarios=release.n_scenarios,
+        release_frozen_at=release.frozen_at,
+        bootstrap_n_resamples=int(n_resamples),
+        bootstrap_ci_level=float(ci_level),
+        bootstrap_rng_seed_per_cell=int(rng_seed_per_cell),
+        bootstrap_rng_seed_directional=int(rng_seed_directional),
+        scheduling_window={
+            "tdd_dl_slots": int(sched.tdd_dl_slots),
+            "tdd_total_slots": int(sched.tdd_total_slots),
+            "eta_BW": float(sched.eta_BW),
+            "eta_CP": float(sched.eta_CP),
+            "num_prb_max": int(sched.num_prb_max),
+            "num_sym": int(sched.num_sym),
+        },
+        per_cell=per_cell,
+        directional=directional,
+        tier=tier,
+    )
+
+    table_path = table_dir / "rue_table.json"
+    table_path.write_text(
+        json.dumps(_summary_to_jsonable(summary), sort_keys=True, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    index_payload = {
+        "schema_version": _TABLE_SCHEMA_VERSION,
+        "release": {
+            "manifest_sha256": release.manifest_sha256,
+            "short_sha": release.short_sha,
+            "sweep_name": release.sweep_name,
+            "schema_version": release.schema_version,
+            "n_scenarios": release.n_scenarios,
+            "frozen_at": release.frozen_at,
+        },
+        "bootstrap": {
+            "n_resamples": int(n_resamples),
+            "ci_level": float(ci_level),
+            "rng_seed_per_cell": int(rng_seed_per_cell),
+            "rng_seed_directional": int(rng_seed_directional),
+        },
+        "tier": tier,
+        "files": [
+            {
+                "filename": "rue_table.json",
+                "sha256": _sha256_of_file(table_path),
+                "n_per_cell": len(per_cell),
+                "n_directional": len(directional),
+            }
+        ],
+    }
+    index_path = table_dir / "index.json"
+    index_path.write_text(
+        json.dumps(index_payload, sort_keys=True, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    return {"rue_table": table_path, "index": index_path}

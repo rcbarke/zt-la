@@ -92,12 +92,22 @@ n_slots: 200
 # Manifest aggregator emits the index at ``<output_root>/manifest.json``.
 output_root: dataset/wheatley_csi/manifests/v1/
 
-# HDF5 compression. ``gzip`` cuts shard size from ~4 MB to ~1 MB at
-# the cost of ~10 percent generation time (docs/reproducing_results.md
-# Sec. 3.1). Set to ``null`` for fastest generation when disk is not
-# a constraint. With ~3,200 shards at ~1 MB compressed, the v1
-# manifest occupies ~3.2 GB on disk; uncompressed would push past
-# the 12 GB overnight scratch budget.
+# HDF5 compression. Counter-intuitively, ``gzip`` *increases* shard
+# size on the v1.3 per-slot scalar schema: each of the 36 fields is
+# its own 1-D dataset of length 200, ~1.6 KB raw, well below the
+# break-even point where gzip's per-dataset chunk and filter
+# metadata pay for themselves. Single-UE shards land at ~120 KB
+# with gzip vs ~50 KB without; multi-UE (4-UE) shards at ~170 KB
+# with gzip vs ~145 KB without. v1 keeps gzip on for downstream-
+# loader uniformity (Phase 5 PyTorch loader assumes a filter is
+# present) rather than disk savings -- with ~3,381 shards, the v1
+# manifest occupies ~405 MB on disk with gzip vs ~190 MB without.
+# Either way the dataset/ working set (HDF5 + provenance JSONs +
+# manifest.json) is well under 1 GB, so disk is not a constraint
+# at v1; revisit the gzip choice in v2 if the schema gains
+# per-slot vector fields. The earlier ``~4 MB to ~1 MB`` figures
+# in this comment described an older schema draft that carried
+# per-slot CSI vectors and is no longer accurate.
 hdf5_compression: gzip
 
 # Reproducibility seeds. Each entry seeds NumPy's legacy global RNG

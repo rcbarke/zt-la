@@ -139,19 +139,22 @@ The recommended Phase 3 entry point is `bash scripts/infra/validate_v1.sh`, whic
 
 A `--smoke` run (12 scenarios — 3 channels × {null, over_report} × 2 baselines × 1 seed, 200 slots each) finishes in ≈ 30 seconds on the reference workstation and is the right gate for CI.
 
-**Expected on-disk storage.** Each per-scenario HDF5 shard for a 200-slot single-UE run is ≈ 1 MB with `hdf5_compression: gzip` (the v1 default; uncompressed is ≈ 4 MB at the cost of saving ~10 percent generation time). Storage budget for the frozen v1 release:
+**Expected on-disk storage.** Each per-scenario HDF5 shard for a 200-slot single-UE run is ≈ 120 KB with `hdf5_compression: gzip` (the v1 default) and ≈ 50 KB uncompressed. The compressed file is **larger** than the uncompressed one at this scale because the v1.3 schema is per-slot scalar (`src/harness/schema.py` `DTYPE_MAP`, ≈ 157 bytes per record across 36 small int/float/bool fields), so each of the 36 1-D datasets in a shard carries ≈ 1.6 KB of raw payload — well below the threshold where gzip's per-dataset chunk and filter metadata pay for themselves. Multi-UE shards (200 slots × 4 UEs ≈ 125 KB raw payload) cross that threshold and compress slightly (≈ 170 KB compressed vs ≈ 145 KB uncompressed, still gzip-disfavored at this size). v1 keeps gzip on for downstream-loader uniformity rather than space, and v2 should reconsider — the `configs/sweep/v1.yaml` comment was written against an older schema draft that carried per-slot CSI vectors and is no longer accurate.
+
+Storage budget for the frozen v1 release:
 
 | Component | Size |
 |---|---|
-| HDF5 shards, full v1 sweep (3,381 scenarios), gzip level 4 | ≈ 3.4 GB |
-| HDF5 shards, full v1 sweep, uncompressed | ≈ 12 GB |
+| HDF5 shards, full v1 sweep (3,381 scenarios), gzip level 4 | ≈ 405 MB |
+| HDF5 shards, full v1 sweep, uncompressed | ≈ 190 MB |
 | Per-scenario `provenance.json` files (3,381) | ≈ 27 MB |
 | `manifest.json` (scenario index + SHA-256 list) | ≈ 9 MB |
 | `release/wheatley_csi_v1__<short-sha>.json` | ≈ 5 KB |
+| **Subtotal — `dataset/` working set (gzip on)** | **≈ 440 MB** |
 | Sionna RT CIR cache (urban canyon, retained for Phase 9 CIR translation) | ≈ 4 GB |
 | Verifier checkpoints + training logs (Phase 5) | ≈ 1 GB |
 | PPO checkpoints + replay buffers (Phase 7) | ≈ 6 GB |
-| **Total disk budget for a clean reproduction** | **≈ 25 GB** |
+| **Total disk budget for a clean reproduction** | **≈ 11.5 GB** |
 
 The 200 GB minimum-disk recommendation in §1.1 reflects working-set headroom for intermediate generation artifacts, multi-version manifest archives, and the optional SRK CIR translation outputs from Sprint 6, not the steady-state size of a single Wheatley-CSI v1 manifest.
 

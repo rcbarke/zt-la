@@ -215,6 +215,119 @@ class TestRUE:
 
 
 # ---------------------------------------------------------------------------
+# Phase 4 Sprint 3: SchedulingWindow / RUEWindowResult / compute_rue_window
+# ---------------------------------------------------------------------------
+
+
+class TestSchedulingWindowBundle:
+    """Tests for the Sprint-3 promotion of the RUE windowed bundle.
+
+    The Sprint-3 deliverable is a *thin* wrapper: every numeric value
+    must equal the result one would get from the existing four
+    public functions. These tests pin that bit-equality so the
+    promoted API does not silently drift from gate (a)'s anchor.
+    """
+
+    def test_boccuzzi_window_factory_matches_rueparams(self) -> None:
+        """:meth:`SchedulingWindow.boccuzzi_example` must project to
+        the same :class:`RUEParams` that gate (a) uses; otherwise
+        the Sprint-3 emitter would report a different rue_sched
+        from gate (a) on the same shard.
+        """
+        from metrics import RUEParams, SchedulingWindow
+
+        sched = SchedulingWindow.boccuzzi_example()
+        projected = sched.to_rue_params()
+        anchor = RUEParams.boccuzzi_example()
+        assert projected == anchor
+        assert sched.tdd_dl_slots == 28
+        assert sched.tdd_total_slots == 40
+        assert sched.dl_slot_ratio == 28.0 / 40.0
+
+    def test_compute_rue_window_matches_direct_calls(self) -> None:
+        """``compute_rue_window`` must equal the four-call sequence
+        bit-for-bit. This is the Sprint-3 contract: the bundle is
+        a convenience wrapper, not a re-implementation.
+        """
+        from metrics import RUEParams, SchedulingWindow, compute_rue_window
+
+        records = _boccuzzi_trace()
+        sched = SchedulingWindow.boccuzzi_example()
+        bundle = compute_rue_window(records, sched)
+        params = RUEParams.boccuzzi_example()
+        assert bundle.rue_sched == rue_sched(records, params)
+        assert bundle.rue_good == rue_good(records, params)
+        assert bundle.rue_waste == rue_waste(records, params)
+        # No honest leg -> delta is nan, signalling "no comparison".
+        assert bundle.delta_rue_good != bundle.delta_rue_good
+
+    def test_compute_rue_window_with_honest_leg_matches_delta_rue_good(
+        self,
+    ) -> None:
+        """When ``honest_window`` is supplied, ``delta_rue_good`` must
+        equal a direct call to :func:`delta_rue_good`. We exercise a
+        non-trivial paired difference (the test leg has every
+        third slot fail to decode) so the equality is not vacuous.
+        """
+        from metrics import SchedulingWindow, compute_rue_window
+
+        sched = SchedulingWindow.boccuzzi_example()
+        params = sched.to_rue_params()
+        honest = _boccuzzi_trace()
+        test = [
+            _make_record(
+                slot_idx=t,
+                is_dl_slot=t < 28,
+                decoded=(t % 3 != 0),
+                num_prb=273,
+                num_data_symbols=11,
+                code_rate=948.0 / 1024.0,
+                mcs=27,
+            )
+            for t in range(40)
+        ]
+        bundle = compute_rue_window(test, sched, honest_window=honest)
+        assert bundle.rue_sched == rue_sched(test, params)
+        assert bundle.rue_good == rue_good(test, params)
+        assert bundle.rue_waste >= 0.0
+        # Honest leg decodes every slot, so its rue_good >= test leg's,
+        # producing a strictly positive delta.
+        assert bundle.delta_rue_good == delta_rue_good(honest, test, params)
+        assert bundle.delta_rue_good > 0.0
+
+    def test_boccuzzi_window_rue_sched_matches_47pct_anchor(self) -> None:
+        """The Sprint-3 bundle must reproduce the Sprint-5 RUE
+        regression gate (~0.47) when fed the canonical Boccuzzi
+        trace. This is the gate-(a) anchor at the Boccuzzi MCS
+        operating point (MCS 27); the v1 dataset's MCS 18-20 anchor
+        (~0.4091) is a different operating point and is exercised
+        in the Phase-4 integration test.
+        """
+        from metrics import SchedulingWindow, compute_rue_window
+
+        bundle = compute_rue_window(_boccuzzi_trace(), SchedulingWindow.boccuzzi_example())
+        assert abs(bundle.rue_sched - 0.47) < 0.005
+
+    def test_dl_slot_ratio_handles_zero_total_slots(self) -> None:
+        """Defensive: a degenerate window with zero total slots must
+        not divide-by-zero. The Sprint-3 emitter stamps this ratio
+        as a diagnostic field, so a degenerate manifest should
+        produce ``0.0`` rather than ``inf`` or a raise.
+        """
+        from metrics import SchedulingWindow
+
+        degenerate = SchedulingWindow(
+            tdd_dl_slots=0,
+            tdd_total_slots=0,
+            eta_BW=0.0,
+            eta_CP=0.0,
+            num_prb_max=0,
+            num_sym=14,
+        )
+        assert degenerate.dl_slot_ratio == 0.0
+
+
+# ---------------------------------------------------------------------------
 # BLER / outage module
 # ---------------------------------------------------------------------------
 

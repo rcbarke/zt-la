@@ -58,18 +58,36 @@ from attacks.impact.replay import (
     iter_paired_legs,
     load_frozen_release,
 )
+from attacks.impact.rue_emitter import (
+    DEFAULT_RUE_DIRECTIONAL_RNG_SEED,
+    DEFAULT_RUE_RNG_SEED,
+    DirectionalContrast,
+    PerCellRUE,
+    RUETableSummary,
+    compute_directional_contrast,
+    compute_per_cell_rue,
+    emit_rue_table,
+)
 
 __all__ = [
     "ATTACK_FAMILIES",
     "DEFAULT_PER_ATTACK_RNG_SEED",
+    "DEFAULT_RUE_DIRECTIONAL_RNG_SEED",
+    "DEFAULT_RUE_RNG_SEED",
+    "DirectionalContrast",
     "FrozenRelease",
     "PairedLegResult",
     "PerCellMetrics",
+    "PerCellRUE",
     "PerCellSummary",
+    "RUETableSummary",
     "attack_family_for",
     "bler_observed_column",
+    "compute_directional_contrast",
     "compute_per_cell_metrics",
+    "compute_per_cell_rue",
     "emit_per_attack_metrics_table",
+    "emit_rue_table",
     "iter_paired_legs",
     "load_frozen_release",
 ]

@@ -51,6 +51,9 @@ from metrics.paired_bootstrap import (
 )
 from metrics.rue import (
     RUEParams,
+    RUEWindowResult,
+    SchedulingWindow,
+    compute_rue_window,
     delta_rue_good,
     rue_good,
     rue_sched,
@@ -68,8 +71,11 @@ __all__ = [
     "DEFAULT_CI_LEVEL",
     "BootstrapCI",
     "RUEParams",
+    "RUEWindowResult",
+    "SchedulingWindow",
     "bler_cliff_events",
     "bler_target_deviation",
+    "compute_rue_window",
     "deadline_miss_distribution",
     "deadline_miss_percentile",
     "deadline_miss_rate",

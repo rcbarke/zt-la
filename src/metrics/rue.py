@@ -56,6 +56,9 @@ if TYPE_CHECKING:  # pragma: no cover
 
 __all__ = [
     "RUEParams",
+    "RUEWindowResult",
+    "SchedulingWindow",
+    "compute_rue_window",
     "delta_rue_good",
     "rue_good",
     "rue_sched",
@@ -310,3 +313,215 @@ def delta_rue_good(
     the honest baseline. The standard sign convention in the paper.
     """
     return rue_good(honest_window, params) - rue_good(test_window, params)
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 Sprint 3: windowed bundle (SchedulingWindow + compute_rue_window)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SchedulingWindow:
+    """Scheduling-window context for the RUE family (paper Sec. VI).
+
+    Sprint-3 promotion of the implicit windowing convention that gate
+    (a) and the Sprint-5 RUE regression test rely on. Where
+    :class:`RUEParams` carries only the per-slot Boccuzzi pinning
+    constants (``eta_BW``, ``eta_CP``, ``num_prb_max``, ``num_sym``),
+    :class:`SchedulingWindow` additionally carries the TDD pattern
+    that the windowed averaging in Eq. 5 sums over -- the
+    ``28/40`` downlink-slot ratio Boccuzzi 2025 anchors his ~47%
+    baseline at, and the integer per-slot OFDM-symbol budget.
+
+    The :class:`SchedulingWindow` does not change Eq. 5's value: the
+    underlying :func:`rue_sched` call already uses the slot-by-slot
+    ``is_dl_slot`` column directly, so the TDD-pattern fields here
+    are *contract* fields rather than drivers of the arithmetic. They
+    are surfaced so that a downstream consumer (Sprint 3 emitter,
+    Sprint 6 paper-figure pipeline) can pin against the Boccuzzi
+    pattern without re-reading every shard's ``is_dl_slot`` mass.
+
+    The :meth:`boccuzzi_example` factory returns the exact pattern
+    paper Sec. VI gate (a) anchors at: 28 DL slots out of a 40-slot
+    TDD pattern, ``eta_BW = 0.982``, ``eta_CP = 0.933``,
+    ``num_prb_max = 273``, ``num_sym = 14``.
+
+    Attributes
+    ----------
+    tdd_dl_slots
+        Number of downlink slots in the TDD pattern. Boccuzzi's
+        example uses 28.
+    tdd_total_slots
+        Total slots in the TDD pattern (DL + UL + flexible).
+        Boccuzzi's example uses 40.
+    eta_BW
+        Occupied-bandwidth utilization. Forwarded to
+        :class:`RUEParams`.
+    eta_CP
+        Cyclic-prefix overhead factor. Forwarded to
+        :class:`RUEParams`.
+    num_prb_max
+        ``N_PRB^max`` carrier capacity in PRBs. Forwarded.
+    num_sym
+        OFDM symbols per slot. Forwarded.
+    """
+
+    tdd_dl_slots: int = 28
+    """``28`` for Boccuzzi's example. The paper-Sec.-VI anchor."""
+
+    tdd_total_slots: int = 40
+    """``40`` for Boccuzzi's example."""
+
+    eta_BW: float = 0.982
+    eta_CP: float = 0.933
+    num_prb_max: int = 273
+    num_sym: int = 14
+
+    @classmethod
+    def boccuzzi_example(cls) -> SchedulingWindow:
+        """Return the canonical paper-Sec.-VI window.
+
+        Equivalent to ``RUEParams.boccuzzi_example`` plus the
+        ``28/40`` TDD pattern that gate (a)'s rue_sched value
+        is pinned against.
+        """
+        return cls(
+            tdd_dl_slots=28,
+            tdd_total_slots=40,
+            eta_BW=0.982,
+            eta_CP=0.933,
+            num_prb_max=273,
+            num_sym=14,
+        )
+
+    def to_rue_params(self) -> RUEParams:
+        """Project to the per-slot :class:`RUEParams` form that the
+        existing :func:`rue_sched` / :func:`rue_good` /
+        :func:`rue_waste` functions consume.
+
+        The TDD-pattern fields (``tdd_dl_slots`` /
+        ``tdd_total_slots``) are intentionally dropped: those are
+        contract fields, not drivers of the per-slot Eq. 5
+        arithmetic. The ``is_dl_slot`` column on the input shard is
+        the actual driver.
+        """
+        return RUEParams(
+            eta_BW=self.eta_BW,
+            eta_CP=self.eta_CP,
+            num_prb_max=self.num_prb_max,
+            num_sym=self.num_sym,
+        )
+
+    @property
+    def dl_slot_ratio(self) -> float:
+        """``tdd_dl_slots / tdd_total_slots``. Returns ``0.0`` if the
+        denominator is zero (a defensive value used by the
+        Sprint-3 emitter's diagnostic stamping path).
+        """
+        if self.tdd_total_slots == 0:
+            return 0.0
+        return float(self.tdd_dl_slots) / float(self.tdd_total_slots)
+
+
+@dataclass(frozen=True)
+class RUEWindowResult:
+    """The four RUE quantities for a single window, bundled.
+
+    Sprint-3 promotion of the four-call sequence that the Sprint-5
+    smoke gate and the Phase-4 emitter both replicate (call
+    :func:`rue_sched`, then :func:`rue_good`, then take their
+    difference for ``rue_waste``, then run the same on the honest
+    leg for ``delta_rue_good``).
+
+    The "single-window" convention here is the same as the Sprint-5
+    convention: a window is one shard's worth of slot-indexed
+    records / columns. Multi-shard / multi-seed aggregation is the
+    Sprint-3 emitter's job, not :class:`RUEWindowResult`'s.
+
+    For non-paired calls (a single window with no honest reference
+    leg), :attr:`delta_rue_good` is left at ``nan`` so a downstream
+    consumer can distinguish "honest = test" from "no comparison
+    requested". :func:`compute_rue_window` returns this default
+    when its ``honest_window`` argument is ``None``.
+
+    Attributes
+    ----------
+    rue_sched
+        Eq. 5 value for the window.
+    rue_good
+        Eq. 6 value for the window. Always less than or equal to
+        :attr:`rue_sched`.
+    rue_waste
+        Eq. 7 first clause: ``rue_sched - rue_good``. Always
+        non-negative.
+    delta_rue_good
+        Eq. 7 second clause: ``rue_good_honest - rue_good_test``.
+        ``nan`` if no honest reference leg was supplied.
+    """
+
+    rue_sched: float
+    rue_good: float
+    rue_waste: float
+    delta_rue_good: float
+
+
+def compute_rue_window(
+    window: _WindowInput,  # type: ignore[valid-type]
+    sched: SchedulingWindow,
+    *,
+    honest_window: _WindowInput | None = None,  # type: ignore[valid-type]
+) -> RUEWindowResult:
+    """Compute the full RUE family for one window in a single call.
+
+    Sprint-3 promotion of the four-call sequence
+    (``rue_sched`` / ``rue_good`` / ``rue_waste`` /
+    ``delta_rue_good``) into one bundled API. The implementation is
+    a literal lift: it calls each of the four existing functions in
+    turn and returns the result bundle, so any caller already
+    matched against gate (a)'s anchor remains bit-equal.
+
+    Parameters
+    ----------
+    window
+        The test-leg window. Same shape as :func:`rue_sched`'s
+        ``window`` argument: either a list of
+        :class:`harness.schema.WheatleyCSIRecord` or a dict of
+        column arrays.
+    sched
+        :class:`SchedulingWindow` carrying the per-slot Boccuzzi
+        pinning constants and the TDD-pattern context. Internally
+        projected to a :class:`RUEParams` for the underlying calls.
+    honest_window
+        Optional honest reference leg for the
+        :attr:`RUEWindowResult.delta_rue_good` calculation. If
+        ``None`` (the default), the field is set to ``nan``.
+
+    Returns
+    -------
+    RUEWindowResult
+        Bundled scalar floats, identical to what one would obtain
+        from four separate calls to the public functions.
+
+    Notes
+    -----
+    The function is deliberately a thin wrapper: every numerical
+    value is produced by an existing public function. If a caller
+    needs a non-default URLLC-deadline weighting, a continuous
+    ``q_t`` schedule, or any other variant, they should call
+    :func:`rue_good` directly with the appropriate column overrides
+    rather than extending :class:`SchedulingWindow`.
+    """
+    params = sched.to_rue_params()
+    sched_v = rue_sched(window, params)
+    good_v = rue_good(window, params)
+    waste_v = sched_v - good_v
+    if honest_window is None:
+        delta_v = float("nan")
+    else:
+        delta_v = delta_rue_good(honest_window, window, params)
+    return RUEWindowResult(
+        rue_sched=float(sched_v),
+        rue_good=float(good_v),
+        rue_waste=float(waste_v),
+        delta_rue_good=float(delta_v),
+    )
