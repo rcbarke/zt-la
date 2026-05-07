@@ -104,16 +104,18 @@ OAI's RFSim is the default fronthaul when an SDR is unavailable. Several behavio
 
 Sionna RT's CIR export format and SRK's documented binary CIR format are **structured differently**. They cannot be loaded by the other tool without translation.
 
-The repository ships a translator shim at `src/channel/cir_translator.py` whose responsibilities are:
+The repository ships a translator shim at `src/channel/cir_translator.py` (implemented in Phase 3 Sprint 6, ≈ 1,200 lines) whose responsibilities are:
 
 1. Read Sionna RT CIR exports (delay taps, complex gains, Doppler annotations).
 2. Resample / reformat into the SRK binary CIR layout.
 3. Validate amplitude normalization to remain within RFSim scaling limits.
 4. Annotate metadata (channel model, mobility, scenario seed) so the online harness can pair an online run with its offline counterpart.
 
+The batch CLI at `scripts/infra/translate_cir_batch.py` reads a Wheatley-CSI manifest, filters to the SRK-eligible Tier-B subset (1,305 scenarios in v1), and writes one SRK CIR pack per `(channel, seed, mobility, n_slots)` partition. On the reference 8-core workstation the full Tier-B subset translates in under 4 minutes wall-clock.
+
 **Why it matters.** The paired honest-vs-attacked methodology requires that the same channel realization is used for both runs. Without the translator, online SRK runs cannot share channel seeds with the offline Sionna RT pipeline, breaking the controlled-evaluation guarantee.
 
-The translator is the **most fragile** SRK-integration component. Future Sionna or SRK releases may change either format; integration tests in `tests/srk/` exist to catch divergence early.
+The translator is the **most fragile** SRK-integration component: either upstream — Sionna RT or SRK — can change its CIR layout at any release. The integration test at `tests/srk/test_cir_translator.py` exists to catch divergence early, and `scripts/infra/probe_srk_passthrough.py` is the diagnostic that dumps the reference vs. translator-golden bytes when the integration test fails.
 
 ---
 

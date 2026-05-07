@@ -1,65 +1,112 @@
 # `dataset/wheatley_csi/`
 
-Output and helper-stub directory for the Wheatley-CSI dataset.
+Output and helper-stub directory for the **Wheatley-CSI** dataset (*Wireless Heterogeneous Evidence for Adversarial Trust in Link-adaptation Evaluation*). This is the consumer-facing layout: a `pip install` of the dataset wheel surfaces the manifest tree, the loaders, and the splits modules from this directory.
 
-## Canonical artifacts
+For the broader Phase 3 release narrative (cardinality, acceptance gates, tier rationale), see `../README.md`.
 
-* **Schema** -- canonical at `src/harness/schema.py`. Defines
-  `WheatleyCSIRecord`, `SCHEMA_VERSION`, `ATTACK_LABEL_REGISTRY`,
-  `CHANNEL_REGISTRY`, `BASELINE_REGISTRY`, plus the
-  `save_trace_hdf5` / `load_trace_hdf5` round-trip.
-* **Generator** -- canonical at
-  `scripts/01_generate_wheatley_csi.py`. Reads
-  `configs/sweep/{smoke,v1}.yaml`, emits per-scenario HDF5
-  shards plus per-scenario `provenance.json` files, then
-  aggregates per-shard summaries into `manifests/<sweep>/manifest.json`.
+---
 
-## Manifest layout
+## 1. Canonical artifacts
+
+* **Schema** — canonical at `src/harness/schema.py`. Defines `WheatleyCSIRecord`, `SCHEMA_VERSION`, `ATTACK_LABEL_REGISTRY`, `CHANNEL_REGISTRY`, `BASELINE_REGISTRY`, `ALLOCATOR_REGISTRY`, plus the `save_trace_hdf5` / `load_trace_hdf5` round-trip. The current schema version is **`1.3`** (Sprint 8).
+* **Generator** — canonical at `scripts/01_generate_wheatley_csi.py`. Reads `configs/sweep/{smoke,dryrun_tier_a,dryrun_multiue,v1}.yaml`, emits per-scenario HDF5 shards plus per-scenario `provenance.json` files, then aggregates per-shard summaries into `manifests/<sweep>/manifest.json`.
+* **Materializer** — `src/harness/sweep.py`. Turns sweep YAMLs into deterministic `ScenarioSpec` lists. Same YAML at the same git commit produces byte-equal output (gate (g)).
+
+---
+
+## 2. Manifest layout
 
 Each manifest at `manifests/<sweep>/manifest.json` carries:
 
-* `manifest_format_version`: stable string (`"v1"` as of Sprint 7);
-  bumped independently of `schema_version` so the manifest
-  cadence and the per-record HDF5 cadence can evolve in
-  isolation.
-* `schema_version`: from `src.harness.schema.SCHEMA_VERSION`.
+* `manifest_format_version` — stable string (`"v1"` as of Sprint 7); bumped independently of `schema_version` so the manifest cadence and the per-record HDF5 cadence can evolve in isolation.
+* `schema_version` — from `src.harness.schema.SCHEMA_VERSION`.
 * `sweep_name`, `git_commit`, `versions`, `n_scenarios`.
-* `scenarios`: sorted list of per-scenario summary dicts. Each
-  entry carries `scenario_id`, `tier`, `shard_path`,
-  `provenance_path`, `n_records`, `slot_count`,
-  `wall_clock_seconds`, `online_eligible`, `shard_sha256`
-  (hex digest of the on-disk HDF5 file), `scenario_tuple`
-  (the full sweep-axis tuple), and `error`.
+* `scenarios` — sorted list of per-scenario summary dicts. Each entry carries `scenario_id`, `tier`, `shard_path`, `provenance_path`, `n_records`, `slot_count`, `wall_clock_seconds`, `online_eligible`, `shard_sha256` (hex digest of the on-disk HDF5 file), `scenario_tuple` (the full sweep-axis tuple including `num_ues`, `allocator`, mobility profile, and seeds), and `error`.
 
-The Sprint 7 `scripts/infra/check_dataset.py` runner reads this
-manifest and runs seven acceptance gates (Boccuzzi RUE
-regression, directional-signature gates, RI-tampering
-signature, HARQ-tampering signature, multi-UE Jain-fairness,
-manifest-checksum integrity, bit-equality regression). On
-green, `scripts/infra/freeze_v1_release.py` stamps
-`frozen=true` / `frozen_at` / `manifest_sha256` and writes a
-release archive at `manifests/v1/release/wheatley_csi_v1__<short-sha>.json`.
+`scripts/infra/check_dataset.py` reads this manifest and runs seven acceptance gates (Boccuzzi RUE regression, paired-bootstrap directional CSI signature, multi-rank coverage under RI inflation, strength-monotonic HARQ-tamper divergence on vanilla SALAD, multi-UE Jain-fairness sanity, manifest-checksum integrity, byte-equality regression). On green, `scripts/infra/freeze_v1_release.py` stamps `frozen=true` / `frozen_at` / `manifest_sha256` and writes a release archive at `manifests/v1/release/wheatley_csi_v1__<short-sha>.json`.
 
-## Phase 5+ stubs
+The release archive — not the manifest itself — is the input every Phase 5 / Phase 7 / Phase 9 run binds to. Its filename carries the short git SHA so a reviewer can map any reported number back to the exact code that produced it.
 
-`loaders.py` and `splits.py` are empty stubs reserved for the
-verifier-training pipeline (Phase 5) and the train/val/test
-partitioning hooks (Phase 7). They are intentionally kept here
-rather than under `src/` so the dataset directory is the
-single point of truth for "what does a downstream consumer
-see when they `pip install` the dataset wheel". They are
-unreferenced by any current code path; populating them is a
-Phase 5 / Phase 7 task and not part of Sprint 7's scope.
+---
 
-## Removed in Sprint 7
+## 3. Schema fields (v1.3)
 
-`schema.py` and `generate.py` previously existed here as
-zero-byte placeholders. They are redundant with the canonical
-files above and would be confusing to maintain in two places
-(any divergence between `dataset/wheatley_csi/schema.py` and
-`src/harness/schema.py` would silently break manifest
-contracts the gates assume). Sprint 7 removes them with:
+The per-slot record has the following columns, all stored as 1-D HDF5 datasets of length `N_records` under the root group. Each scheduling slot contributes one record per UE; for single-UE scenarios `ue_id == 0` and `allocator_id == 0` ("none"). For multi-UE Tier-A scenarios `ue_id ∈ [0, num_ues)` and `allocator_id ∈ {1: pf, 2: round_robin}`.
+
+| Group | Fields |
+|---|---|
+| **Slot/UE identity** | `slot`, `ue_id` (v1.2+) |
+| **Channel-grounded `x_t`** | `sinr_eff_db_true` |
+| **Reported `x̂_t`** | `sinr_eff_db_reported`, `cqi_honest`, `cqi_attacked`, `ri_honest`, `ri_attacked` (v1.1+), `pmi_honest`, `pmi_attacked` (v1.1+), `is_dl_layer_count` (v1.1+) |
+| **gNB evidence** | (Phase 5 features will be derived from existing channel + HARQ columns; no separate SRS/DMRS columns yet) |
+| **HARQ / decoding** | `harq_feedback`, `harq_tampered` (v1.1+, distinct from `harq_feedback`), `bler_predicted`, `bler_observed` |
+| **Scheduler action** | `mcs`, `num_allocated_re`, `baseline_id`, `allocator_id` (v1.3+) |
+| **Controller state** | `olla_offset_db`, `salad_sinr_estimate_db`, `salad_bias_score` |
+| **Attack labels** | `attack_label_id`, `attack_strength`, `is_attacked` |
+| **Deadline outcome** | `deadline_outcome` |
+| **Run categoricals** | `channel_id` |
+
+Categorical columns (`attack_label_id`, `channel_id`, `baseline_id`, `allocator_id`) are stored as small unsigned integers backed by a sidecar registry persisted as an HDF5 root attribute. Integer-on-disk gives fast loads and one-hot embedding in the verifier; the registry preserves the human-readable label for inspection and debugging.
+
+The root group also carries `schema_version`, `attack_label_registry`, `channel_registry`, `baseline_registry`, `allocator_registry` (all JSON-encoded), and `run_metadata` (JSON-encoded free-form: seeds, channel/baseline/attack names, OLLA params, etc.).
+
+### 3.1 Schema version history
+
+| Version | Sprint | What changed |
+|---|---|---|
+| `1.0` | Phase 2 Sprint 5 | Baseline (28 fields, 4 attack classes, 2 baselines) |
+| `1.1` | Phase 3 Sprint 0 | RI/PMI honest+attacked columns; `harq_tampered` boolean; `is_dl_layer_count`; `harq_tamper` / `ri_inflate` / `ri_deflate` / `ri_oscillatory` / `pmi_randomize` / `composite` attack labels; `salad_cqi` baseline |
+| `1.2` | Phase 3 Sprint 3 | `ue_id` column for multi-UE runner; single-UE writers default `ue_id` to `0` and remain bit-equivalent in every other column |
+| `1.3` | Phase 3 Sprint 8 | `allocator_id` column for multi-UE PF / round-robin / "none"; `pf` / `round_robin` added to `BASELINE_REGISTRY` (reserved); `ALLOCATOR_REGISTRY` introduced |
+
+Single-UE writers under v1.3 default `allocator_id` to `0` ("none") and remain bit-equivalent to v1.2 writers in every other column.
+
+---
+
+## 4. Reading a shard
+
+```python
+from src.harness.schema import load_trace_hdf5
+
+records, registries, run_metadata = load_trace_hdf5("manifests/v1/<scenario_id>.h5")
+
+# records is list[WheatleyCSIRecord], one per (slot, UE) pair
+# registries: {"attack_label": {0: "null", 1: "over_report", ...}, "channel": ..., "baseline": ..., "allocator": ...}
+# run_metadata: {"seeds": {...}, "olla_params": {...}, "scenario_tuple": {...}}
+
+# Materialize the (x_t, x̂_t) gap that defines the threat surface:
+honest_sinr_db   = [r.sinr_eff_db_true     for r in records]   # x_t
+reported_sinr_db = [r.sinr_eff_db_reported for r in records]   # x̂_t (post-attack)
+delta_sinr_db    = [t - r for t, r in zip(honest_sinr_db, reported_sinr_db)]
+```
+
+For consumers that want only a subset of columns (e.g. the verifier's reported-only ablation that only needs `cqi_attacked`, `ri_attacked`, `pmi_attacked`, `harq_feedback`, `bler_predicted`), the per-column HDF5 layout means partial reads do not pay for the full record. Compound HDF5 dtypes were considered and rejected for exactly this reason.
+
+---
+
+## 5. Phase 5+ stubs
+
+`loaders.py` and `splits.py` are empty stubs reserved for the verifier-training pipeline (Phase 5) and the train/val/test partitioning hooks (Phase 5/7). They are intentionally kept here rather than under `src/` so the dataset directory is the single point of truth for "what does a downstream consumer see when they `pip install` the dataset wheel". They are unreferenced by any current code path; populating them is a Phase 5 / Phase 7 task and not part of Sprint 7's scope.
+
+The Phase 5 verifier will train four feature-fusion ablations against the tampering-class labels in `attack_label_id`:
+
+| Ablation | Inputs |
+|---|---|
+| Reported-only | `cqi_attacked`, `ri_attacked`, `pmi_attacked`, `sinr_eff_db_reported` |
+| HARQ/BLER-only | `harq_feedback`, `bler_predicted`, `bler_observed`, OLLA/SALAD state |
+| SRS/DMRS-only | gNB-side evidence derived from `sinr_eff_db_true` (the "what the gNB could plausibly observe" projection) |
+| Full fusion | All of the above + `olla_offset_db` + `salad_bias_score` + temporal residuals |
+
+The Phase 7 PPO actor-critic uses the same shards as offline replay buffers, with the verifier checkpoint scoring each report online before the actor selects an MCS / rank correction.
+
+---
+
+## 6. Removed in Sprint 7
+
+`schema.py` and `generate.py` previously existed here as zero-byte placeholders. They are redundant with the canonical files at `src/harness/schema.py` and `scripts/01_generate_wheatley_csi.py`, and would be confusing to maintain in two places (any divergence between `dataset/wheatley_csi/schema.py` and `src/harness/schema.py` would silently break manifest contracts the gates assume). Sprint 7 removed them with:
 
 ```bash
 rm dataset/wheatley_csi/schema.py dataset/wheatley_csi/generate.py
 ```
+
+This README and `loaders.py` / `splits.py` are the only files that should ever live directly under `dataset/wheatley_csi/` outside of `manifests/`.

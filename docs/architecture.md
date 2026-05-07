@@ -15,9 +15,9 @@ u*_t ∈ argmax  SE(u)   s.t.   BLER(u, γ_t, b_t) ≤ τ
        u∈U
 ```
 
-Outer-Loop Link Adaptation (OLLA) corrects for imperfect γ_t estimates by maintaining an additive SINR offset Δ_t that is updated from HARQ ACK/NACK feedback. SALAD (Self-Adaptive Link Adaptation) goes further: it infers effective SINR directly from ACK/NACK consistency and predicted BLER, reducing direct reliance on CQI reports.
+Outer-Loop Link Adaptation (OLLA) corrects for imperfect γ_t estimates by maintaining an additive SINR offset Δ_t that is updated from HARQ ACK/NACK feedback. SALAD (Self-Adaptive Link Adaptation) goes further: in its **vanilla CQI-agnostic** mode it infers effective SINR directly from ACK/NACK consistency and predicted BLER, eliminating direct reliance on the CSI report at the MCS-selection layer. In its **CQI-augmented** mode (`SALADCQILinkAdapter`, the deployment variant Wiesmayr et al. 2025 use for delayed-feedback experiments), SALAD consumes the report as a `γ_rep + γ̃` offset and uses an online student-gradient update to drive `γ̃` toward a compensating negative offset under constant report bias.
 
-Both controllers assume the feedback path is honest. Closing the Loop removes that assumption.
+Closing the Loop evaluates all three controllers — OLLA (slow-to-compensate, report-consuming), SALAD-CQI (adaptively robust to constant report bias), and vanilla SALAD (structurally CSI-immune at the MCS layer) — and shows that adversarial CSI produces three distinct response regimes. All three assume the feedback path is honest. Closing the Loop removes that assumption.
 
 ---
 
@@ -184,15 +184,15 @@ The defense operates at the front-haul / scheduler-time layer; session, subscrib
 
 The architecture maps directly onto the repository layout:
 
-| Architectural element | Source module |
-|---|---|
-| Channel-grounded state `x_t` | `src/channel/` |
-| Reported state `x̂_t` | `src/feedback/` |
-| Adversarial perturbation operators | `src/attacks/` |
-| Inner-loop, OLLA, SALAD, hard-guard | `src/link_adaptation/` |
-| Verifier `V` | `src/verifier/` |
-| PPO controller `π` | `src/ppo_zt_la/` |
-| Trust threshold + guard policy | `src/ppo_zt_la/policy_runtime.py` |
-| Telemetry pipeline | `src/metrics/` |
-| Offline / online orchestration | `src/harness/` |
-| SRK MAC injection + CUDA channel | `src/srk_integration/` |
+| Architectural element | Source module | Phase 3 close status |
+|---|---|---|
+| Channel-grounded state `x_t` | `src/channel/` | ✅ Sionna PHY (AWGN, TDL-A/C/D, CDL-A/B/C/D) + Sionna RT (urban canyon, indoor, free-space) |
+| Reported state `x̂_t` | `src/feedback/` | ✅ Honest CQI/RI/PMI/LI; UCI bit packing reserved for Phase 9 |
+| Adversarial perturbation operators | `src/attacks/` | ✅ 9 operators across 4 threat families (CQI bias, oscillatory, targeted-tail, spatial/HARQ) + composite |
+| Inner-loop, OLLA, vanilla SALAD, SALAD-CQI | `src/link_adaptation/` | ✅ Three baselines wired; `hard_guard.py` reserved for Phase 7 |
+| Verifier `V` | `src/verifier/` | ⏳ Phase 5 (designed in §IV; module surface stubbed) |
+| PPO controller `π` | `src/ppo_zt_la/` | ⏳ Phase 7 (designed in §IV.5.2; module surface stubbed) |
+| Trust threshold + guard policy | `src/ppo_zt_la/policy_runtime.py` | ⏳ Phase 7 |
+| Telemetry pipeline | `src/metrics/` | ✅ BLER / outage / deadline / RUE / stability / fairness; detection + timing reserved for Phase 5/7 |
+| Offline / online orchestration | `src/harness/` | ✅ Offline runner (single-UE + multi-UE); SRK runner reserved for Phase 9 |
+| SRK MAC injection + CUDA channel | `src/srk_integration/` | ⏳ Phase 9 |

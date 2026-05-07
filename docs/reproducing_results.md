@@ -70,39 +70,49 @@ The numbered scripts in `scripts/` correspond to the research questions in §VI 
 
 ### 3.1 Stage 1 — Generate the Wheatley-CSI dataset
 
+The recommended path is the Phase 3 closing artifact, which orchestrates lint + tests + smoke + dryruns + preflight + full v1 build + 7 acceptance gates + freeze in a single command:
+
 ```bash
-python scripts/01_generate_wheatley_csi.py \
-    --channels configs/channels/awgn.yaml \
-               configs/channels/tdl_c_nlos.yaml \
-               configs/channels/tdl_d_los.yaml \
-               configs/channels/cdl_a.yaml \
-    --attacks  configs/attacks/over_report.yaml \
-               configs/attacks/under_report.yaml \
-               configs/attacks/oscillatory.yaml \
-               configs/attacks/targeted_tail.yaml \
-    --strength-sweep 0:15:1   # 0 to 15 dB equivalent CQI/SINR offset
-    --output dataset/wheatley_csi/manifests/v1/
+bash scripts/infra/validate_v1.sh
+```
+
+Or, for the manual per-step path:
+
+```bash
+# Smoke gate (12 scenarios; ~30 s)
+python scripts/01_generate_wheatley_csi.py --smoke
+
+# Full v1 sweep (~7-11 h on RTX 4090)
+python scripts/01_generate_wheatley_csi.py +sweep=v1
+
+# 7 acceptance gates (~5 min)
+python scripts/infra/check_dataset.py dataset/wheatley_csi/manifests/v1/manifest.json
+
+# Freeze the manifest as v1
+python scripts/infra/freeze_v1_release.py dataset/wheatley_csi/manifests/v1/manifest.json
 ```
 
 | Output | Contents |
 |---|---|
-| `dataset/wheatley_csi/manifests/v1/manifest.json` | Trace index with checksums |
-| `dataset/wheatley_csi/manifests/v1/<scenario>/*.parquet` | Trace records — see schema below |
+| `dataset/wheatley_csi/manifests/v1/manifest.json` | Trace index with checksums, per-scenario tuples, and `online_eligible` flags |
+| `dataset/wheatley_csi/manifests/v1/<scenario_id>.h5` | Per-slot HDF5 shard (schema v1.3) |
+| `dataset/wheatley_csi/manifests/v1/<scenario_id>.provenance.json` | Resolved Hydra config + git commit + Sionna/Sionna RT/SALAD versions + seeds |
+| `dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__<short-sha>.json` | Frozen release archive (the canonical Phase 5+ binding point) |
 
-**Schema per record** (defined in `dataset/wheatley_csi/schema.py`):
+**Schema per record** (defined in `src/harness/schema.py`, schema version `1.3`):
 
-- Channel-grounded SINR `x_t`
-- Reported CSI / CSR / CQI / RI / PMI `x̂_t`
-- SRS / DMRS-derived gNB evidence (when available)
-- HARQ ACK/NACK trace
-- BLER outcome
-- OLLA offset and SALAD state
-- Scheduler action (MCS, rank, precoder, allocation)
+- Channel-grounded SINR `x_t` (`sinr_eff_db_true`)
+- Reported CSI / CSR / CQI / RI / PMI `x̂_t` (honest and attacked columns side-by-side)
+- HARQ ACK/NACK trace (`harq_feedback`, plus `harq_tampered` boolean for the dual-attack-class label)
+- BLER outcome (`bler_predicted`, `bler_observed`)
+- OLLA offset and SALAD state (`olla_offset_db`, `salad_sinr_estimate_db`, `salad_bias_score`)
+- Scheduler action (MCS, allocated REs, baseline_id, allocator_id)
+- UE identity (`ue_id` for multi-UE Tier-A scenarios)
 - Attack label (class + strength) and binary anomaly label
 - Deadline outcome
-- RUE_sched / RUE_good / RUE_waste
+- Per-window RUE telemetry — derived at metric time from the scheduler-action columns via `src/metrics/rue.py`
 
-**Expected runtime on the reference workstation (RTX 4090, i9-14900K).** The Hydra sweep grid in `configs/sweep/v1.yaml` (channels × attacks × strengths × baselines × mobility × traffic × seeds) currently materializes ≈ 2,300 scenarios across the two tiers (Tier-A offline-only ≈ 1,800 scenarios; Tier-B SRK-eligible ≈ 500 scenarios). Each scenario runs 200 slots by default. Wall-clock costs split four ways:
+**Expected runtime on the reference workstation (RTX 4090, i9-14900K).** The Hydra sweep grid in `configs/sweep/v1.yaml` (channels × attacks × strengths × baselines × mobility × traffic × seeds) materializes **3,313 scenarios** across the two tiers in the frozen v1 release: Tier-A single-UE offline (1,872 scenarios; 4 channels × 9 attacks × 3 baselines × 2 traffic × 2 mobility × 1 seed), Tier-B SRK-eligible (1,305 scenarios; 3 channels × CSI+HARQ-only attacks × 3 baselines × 1 mobility × 1 traffic × 5 seeds), and Tier-A multi-UE urban-canyon (136 scenarios; 4 vehicle UEs × `{null, over_report, ri_inflate, harq_tamper}` × {OLLA, SALAD} × {PF, RR} × 2 seeds). Each scenario runs 200 slots by default. Wall-clock costs split four ways:
 
 | Stage | Per-scenario cost | Where it dominates |
 |---|---|---|
@@ -114,24 +124,30 @@ python scripts/01_generate_wheatley_csi.py \
 `scripts/01_generate_wheatley_csi.py` parallelizes scenarios across the 8 P-cores and 16 E-cores via `joblib`, each subprocess pinning a single GPU stream. With 24 logical cores feeding the RTX 4090, the urban-canyon ray-tracing stage is the throughput floor. Total wall clock for the full sweep:
 
 ```
-Tier-A: ~1,800 scenarios × ~10 s/scenario × 1/24 parallel ≈ 12.5 minutes for PHY-driven
-        + ~600 RT urban-canyon scenarios × ~10 s × 1/8 GPU-bound parallel ≈ 12.5 minutes for RT mobile
-        + ~1,200 RT static scenarios × ~1.5 s × 1/24 parallel ≈ 1.25 minutes for RT static
-Tier-B: ~500 scenarios × ~1.5 s/scenario × 1/24 parallel ≈ 30 seconds
+Tier-A single-UE: ~1,872 scenarios × ~10 s/scenario × 1/24 parallel ≈ 13 minutes for PHY-driven
+                  + RT-static and RT-mobile via the shared path-solver cache (Sprint 5)
+                  ≈ ~7-11 hours net on RTX 4090 dominated by the urban-canyon path solver
+Tier-B:           1,305 scenarios × ~1.5 s/scenario × 1/24 parallel ≈ 80 seconds (single-UE SISO)
+Tier-A multi-UE:  136 scenarios × ~12 s urban-canyon RT × 1/8 GPU-bound parallel
+                  + cache amortizing across attacks/baselines/allocators ≈ 30-60 minutes
 
-Headline budget: ~12-18 hours wall-clock for the full v1 sweep, dominated by the path solver on the urban-canyon scenarios. RTX 6000 Ada finishes roughly 30 percent faster at ~9-13 hours; RTX 5090 finishes roughly 40 percent faster at ~7-11 hours.
+Headline budget: ~7-11 hours wall-clock on RTX 4090 for the full v1 sweep, dominated by the
+urban-canyon path solver. RTX 6000 Ada finishes at ~9-13 hours.
 ```
 
-A `--smoke` run (12 scenarios, single seed, 200 slots) finishes in ≈ 3 minutes and is the right gate for CI.
+The recommended Phase 3 closing entry point is `bash scripts/infra/validate_v1.sh`, which orchestrates lint → tests → smoke → Tier-A dryrun → multi-UE dryrun → preflight → full v1 build → 7 acceptance gates → freeze in a single command. See §3.1 of this document for the per-stage breakdown if you want to run the steps manually.
 
-**Expected on-disk storage.** Each per-scenario HDF5 shard for a 200-slot single-UE run is ≈ 4 MB (the schema's float64 and int32 columns are not compressed by default — set `hdf5_compression="gzip"` to drop to ≈ 1 MB per shard at the cost of ~10 percent generation time). Storage budget:
+A `--smoke` run (12 scenarios — 3 channels × {null, over_report} × 2 baselines × 1 seed, 200 slots each) finishes in ≈ 30 seconds on the reference workstation and is the right gate for CI.
+
+**Expected on-disk storage.** Each per-scenario HDF5 shard for a 200-slot single-UE run is ≈ 1 MB with `hdf5_compression: gzip` (the v1 default; uncompressed is ≈ 4 MB at the cost of saving ~10 percent generation time). Storage budget for the frozen v1 release:
 
 | Component | Size |
 |---|---|
-| HDF5 shards, full v1 sweep, uncompressed | ≈ 9 GB |
-| HDF5 shards, full v1 sweep, gzip level 4 | ≈ 2.5 GB |
-| Per-scenario `provenance.json` files | ≈ 25 MB |
-| `manifest.json` (scenario index + SHA-256 list) | ≈ 8 MB |
+| HDF5 shards, full v1 sweep (3,313 scenarios), gzip level 4 | ≈ 3.3 GB |
+| HDF5 shards, full v1 sweep, uncompressed | ≈ 12 GB |
+| Per-scenario `provenance.json` files (3,313) | ≈ 26 MB |
+| `manifest.json` (scenario index + SHA-256 list) | ≈ 9 MB |
+| `release/wheatley_csi_v1__<short-sha>.json` | ≈ 5 KB |
 | Sionna RT CIR cache (urban canyon, retained for Phase 9 CIR translation) | ≈ 4 GB |
 | Verifier checkpoints + training logs (Phase 5) | ≈ 1 GB |
 | PPO checkpoints + replay buffers (Phase 7) | ≈ 6 GB |

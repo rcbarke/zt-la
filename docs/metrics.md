@@ -204,7 +204,8 @@ A defense is considered viable only if its reliability gain fits within the timi
 
 ## 7. Implementation Notes
 
-- All metric implementations live in `src/metrics/` and operate on the Wheatley-CSI trace schema. They are reusable across the Sionna offline harness (`src/harness/offline_runner.py`) and the SRK online harness (`src/harness/srk_runner.py`).
-- The RUE family lives in `src/metrics/rue.py` and exposes `rue_sched(window)`, `rue_good(window)`, `rue_waste(window)`, and `delta_rue_good(honest_window, test_window)`.
-- Detection metrics (`src/metrics/detection.py`) integrate with `src/verifier/calibrate.py` for threshold sweeps.
-- Timing metrics (`src/metrics/timing.py`) are collected via lightweight per-stage timers; for SRK runs, FlexRIC telemetry is used where available.
+- All metric implementations live in `src/metrics/` and operate on the Wheatley-CSI trace schema (currently v1.3). They are reusable across the Sionna offline harness (`src/harness/offline_runner.py`) and the future SRK online harness (`src/harness/srk_runner.py`).
+- The RUE family lives in `src/metrics/rue.py` and exposes `rue_sched(window)`, `rue_good(window)`, `rue_waste(window)`, and `delta_rue_good(honest_window, test_window)`. `RUEParams.boccuzzi_example()` recovers the published ≈ 47% 5G downlink RUE baseline; this is the regression input to gate (a) of `scripts/infra/check_dataset.py`.
+- Per-UE Jain fairness (`src/metrics/fairness.py`, Sprint 8) is computed over delivered bits in PF/null multi-UE Tier-A shards and is the empirical input to gate (e). Current 4-UE urban-canyon Tier-A scenarios use a **lockstep tampering convention** (every UE in a multi-UE shard carries the same attack operator) — this models a coordinated cell-wide compromise; the per-UE differentiated tampering axis is reserved for Phase 4+ heterogeneous sweeps.
+- Detection metrics (`src/metrics/detection.py`) are a Phase 5 stub. They will integrate with `src/verifier/calibrate.py` for threshold sweeps and report ROC/PR/calibration error per channel × mobility × traffic × unseen-attack-intensity stratum.
+- Timing metrics (`src/metrics/timing.py`) are a Phase 7 stub. They will be collected via lightweight per-stage timers; for SRK runs, FlexRIC telemetry is used where available.

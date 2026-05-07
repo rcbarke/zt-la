@@ -1,2 +1,26 @@
-# Sionna-RK Online Evaluation
-All
+# `src/harness/`
+
+Experiment orchestration. Drives the offline Sionna pipeline and (Phase 9) the online SRK pipeline through a single `step()` contract that separates `x_t` (channel-grounded state) from `x̂_t` (scheduler-reported state).
+
+| Module | Lines | Status | Purpose |
+|---|---|---|---|
+| `schema.py` | 813 | ✅ | `WheatleyCSIRecord`, HDF5 r/w, integer-ID registries (schema v1.3) |
+| `mcs_tables.py` | 192 | ✅ | 3GPP TS 38.214 MCS Table 5.1.3.1-2 embedded for FEC code-rate lookup |
+| `offline_runner.py` | 1,483 | ✅ | `run_offline`, `run_offline_multiue`, `step()`, `SinrSource` Protocol |
+| `paired_experiment.py` | 182 | ✅ | `run_paired` for the RQ1 honest-vs-attacked methodology |
+| `sweep.py` | 956 | ✅ | Hydra sweep materializer → deterministic `ScenarioSpec` list |
+| `srk_runner.py` | 0 | ⏳ | Phase 9 online runner stub |
+
+The harness step is the central control loop. Per `step()`:
+
+1. Channel gain → achievable rate → scheduler → power → precoded SINR
+2. PHY abstraction(`true_sinr`) → `harq_feedback`, `sinr_eff_true` (`x_t`)
+3. `honest_report = honest_csi(true_sinr, ...)`
+4. `attacked_report = attack_op(honest_report, true_sinr, t)` (`x̂_t`)
+5. `controller(num_allocated_re, attacked_report, harq_feedback) → mcs`
+6. *(Phase 7 toggle)* `if hard_guard or ppo_zt_la: mcs = bound(mcs, harq_feedback, ...)`
+7. `trace_writer.append(slot=t, x_t=..., x_hat_t=..., x_gnb=..., mcs=mcs, ...)`
+
+The `SinrSource` Protocol abstracts the channel: `ConstantSinrSource` and `StochasticSinrSource` for unit-test fixtures, `SionnaPHYDrivenSinrSource` for AWGN/TDL-A/C/D and CDL-A/B/C/D, and `SionnaRTSinrSource` for ray-traced scenes. Sprint 8 added `run_offline_multiue` which iterates slots-then-UEs and emits one `WheatleyCSIRecord` per `(slot, UE)` pair under a `PRBAllocator` Protocol (`ProportionalFairPRBAllocator`, `RoundRobinPRBAllocator`, or the single-UE `_FullCellPRBAllocator`).
+
+Owners: all core contributors (joint).
