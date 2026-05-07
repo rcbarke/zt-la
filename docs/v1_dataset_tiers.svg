@@ -1,0 +1,131 @@
+<svg width="100%" viewBox="0 0 800 580" role="img" xmlns="http://www.w3.org/2000/svg" style="font-family: 'Anthropic Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
+  <title>Wheatley-CSI v1 dataset tier structure — 3,313 scenarios across two tiers</title>
+  <desc>Cardinality breakdown of the frozen Wheatley-CSI v1 release. Three blocks: Tier-A single-UE (1,872 scenarios across 4 channels, 9 attacks, 3 baselines, 2 traffic profiles, 2 mobility profiles, 1 seed), Tier-B SRK-eligible (1,305 scenarios across 3 SISO channels, 5 attacks, 3 baselines, 5 seeds), and Tier-A multi-UE urban-canyon (136 scenarios across 1 RT scene, 4 attack classes, 2 baselines, 2 allocators, 2 seeds). Total 3,313 scenarios. Tier-B is the strict subset SRK can faithfully reproduce online; Tier-A holds everything Sionna offline can do that SRK cannot.</desc>
+
+  <rect width="100%" height="100%" fill="white"/>
+
+  <!-- Title -->
+  <text x="40" y="32" font-size="14" font-weight="600" fill="#141413">Wheatley-CSI v1 — 3,313 scenarios across two tiers</text>
+  <text x="40" y="50" font-size="12" font-weight="400" fill="#5F5E5A">configs/sweep/v1.yaml · ~7–11 hours wall-clock on RTX 4090 · ~25 GB working set with gzip compression</text>
+
+  <!-- ============== Tier A single-UE ============== -->
+  <g>
+    <rect x="30" y="76" width="370" height="240" rx="12" fill="#E1F5EE" stroke="#0F6E56" stroke-width="1"/>
+
+    <!-- Title row -->
+    <text x="50" y="100" font-size="13" font-weight="600" fill="#085041">Tier A · single-UE offline-only</text>
+    <text x="380" y="103" text-anchor="end" font-size="22" font-weight="700" fill="#085041">1,872</text>
+    <text x="380" y="119" text-anchor="end" font-size="10" fill="#0F6E56">scenarios</text>
+
+    <text x="50" y="120" font-size="11" font-style="italic" fill="#0F6E56">online_eligible: false</text>
+
+    <line x1="50" y1="134" x2="380" y2="134" stroke="#0F6E56" stroke-width="0.5"/>
+
+    <!-- Axes: label : value (×N) -->
+    <text x="50" y="154" font-size="11" font-weight="500" fill="#085041">channels</text>
+    <text x="380" y="154" text-anchor="end" font-size="11" fill="#0F6E56">awgn · tdl_c · tdl_d · cdl_a · (×4)</text>
+
+    <text x="50" y="172" font-size="11" font-weight="500" fill="#085041">attacks</text>
+    <text x="380" y="172" text-anchor="end" font-size="11" fill="#0F6E56">all 9 operators · (×N_grid)</text>
+
+    <text x="50" y="190" font-size="11" font-weight="500" fill="#085041">baselines</text>
+    <text x="380" y="190" text-anchor="end" font-size="11" fill="#0F6E56">olla · salad · salad_cqi · (×3)</text>
+
+    <text x="50" y="208" font-size="11" font-weight="500" fill="#085041">traffic</text>
+    <text x="380" y="208" text-anchor="end" font-size="11" fill="#0F6E56">urllc_low_rate_udp · embb · (×2)</text>
+
+    <text x="50" y="226" font-size="11" font-weight="500" fill="#085041">mobility</text>
+    <text x="380" y="226" text-anchor="end" font-size="11" fill="#0F6E56">stationary · pedestrian_3mps · (×2)</text>
+
+    <text x="50" y="244" font-size="11" font-weight="500" fill="#085041">seeds</text>
+    <text x="380" y="244" text-anchor="end" font-size="11" fill="#0F6E56">[0] · (×1)</text>
+
+    <line x1="50" y1="256" x2="380" y2="256" stroke="#0F6E56" stroke-width="0.5"/>
+
+    <text x="50" y="276" font-size="11" font-weight="600" fill="#085041">Use</text>
+    <text x="50" y="292" font-size="11" fill="#0F6E56">Phase 4 RQ1 attack-impact figures (Fig. 3a);</text>
+    <text x="50" y="306" font-size="11" fill="#0F6E56">spatial attack surface for Phase 5 verifier RI head</text>
+  </g>
+
+  <!-- ============== Tier B ============== -->
+  <g>
+    <rect x="410" y="76" width="370" height="240" rx="12" fill="#E6F1FB" stroke="#185FA5" stroke-width="1"/>
+
+    <text x="430" y="100" font-size="13" font-weight="600" fill="#0C447C">Tier B · SRK online-eligible</text>
+    <text x="760" y="103" text-anchor="end" font-size="22" font-weight="700" fill="#0C447C">1,305</text>
+    <text x="760" y="119" text-anchor="end" font-size="10" fill="#185FA5">scenarios</text>
+
+    <text x="430" y="120" font-size="11" font-style="italic" fill="#185FA5">online_eligible: true · strict SRK-faithful subset</text>
+
+    <line x1="430" y1="134" x2="760" y2="134" stroke="#185FA5" stroke-width="0.5"/>
+
+    <text x="430" y="154" font-size="11" font-weight="500" fill="#0C447C">channels</text>
+    <text x="760" y="154" text-anchor="end" font-size="11" fill="#185FA5">awgn · tdl_c · tdl_d (SISO) · (×3)</text>
+
+    <text x="430" y="172" font-size="11" font-weight="500" fill="#0C447C">attacks</text>
+    <text x="760" y="172" text-anchor="end" font-size="11" fill="#185FA5">CSI-only + harq_tamper · (×N_grid)</text>
+
+    <text x="430" y="190" font-size="11" font-weight="500" fill="#0C447C">baselines</text>
+    <text x="760" y="190" text-anchor="end" font-size="11" fill="#185FA5">olla · salad · salad_cqi · (×3)</text>
+
+    <text x="430" y="208" font-size="11" font-weight="500" fill="#0C447C">traffic</text>
+    <text x="760" y="208" text-anchor="end" font-size="11" fill="#185FA5">urllc_low_rate_udp · (×1)</text>
+
+    <text x="430" y="226" font-size="11" font-weight="500" fill="#0C447C">mobility</text>
+    <text x="760" y="226" text-anchor="end" font-size="11" fill="#185FA5">stationary · (×1)</text>
+
+    <text x="430" y="244" font-size="11" font-weight="500" fill="#0C447C">seeds</text>
+    <text x="760" y="244" text-anchor="end" font-size="11" fill="#185FA5">[0, 1, 2, 3, 4] · (×5)</text>
+
+    <line x1="430" y1="256" x2="760" y2="256" stroke="#185FA5" stroke-width="0.5"/>
+
+    <text x="430" y="276" font-size="11" font-weight="600" fill="#0C447C">Use</text>
+    <text x="430" y="292" font-size="11" fill="#185FA5">Phase 9 SRK online replay (CIR translation);</text>
+    <text x="430" y="306" font-size="11" fill="#185FA5">5-seed mass enables paired-bootstrap CIs (gates a, b)</text>
+  </g>
+
+  <!-- ============== Tier A multi-UE ============== -->
+  <g>
+    <rect x="30" y="332" width="750" height="156" rx="12" fill="#FBF3DB" stroke="#B07900" stroke-width="1"/>
+
+    <text x="50" y="356" font-size="13" font-weight="600" fill="#6E4C00">Tier A · multi-UE urban-canyon</text>
+    <text x="760" y="359" text-anchor="end" font-size="22" font-weight="700" fill="#6E4C00">136</text>
+    <text x="760" y="375" text-anchor="end" font-size="10" fill="#B07900">scenarios</text>
+
+    <text x="50" y="376" font-size="11" font-style="italic" fill="#B07900">online_eligible: false · 4-vehicle Sionna RT urban_street_canyon · lockstep tampering</text>
+
+    <line x1="50" y1="388" x2="760" y2="388" stroke="#B07900" stroke-width="0.5"/>
+
+    <!-- Two-column axes -->
+    <text x="50" y="408" font-size="11" font-weight="500" fill="#6E4C00">channel</text>
+    <text x="380" y="408" text-anchor="end" font-size="11" fill="#B07900">urban_canyon_multiue · (×1)</text>
+
+    <text x="430" y="408" font-size="11" font-weight="500" fill="#6E4C00">UEs per cell</text>
+    <text x="760" y="408" text-anchor="end" font-size="11" fill="#B07900">4 vehicles · (N=4)</text>
+
+    <!-- attacks: full-width because the value is long -->
+    <text x="50" y="426" font-size="11" font-weight="500" fill="#6E4C00">attacks</text>
+    <text x="760" y="426" text-anchor="end" font-size="11" fill="#B07900">null · over_report · ri_inflate · harq_tamper  ·  (×17 strength grid)</text>
+
+    <text x="50" y="444" font-size="11" font-weight="500" fill="#6E4C00">baselines</text>
+    <text x="380" y="444" text-anchor="end" font-size="11" fill="#B07900">olla · salad · (×2)</text>
+
+    <text x="430" y="444" font-size="11" font-weight="500" fill="#6E4C00">allocators · seeds</text>
+    <text x="760" y="444" text-anchor="end" font-size="11" fill="#B07900">pf · round_robin (×2)  ×  [0,1] (×2)</text>
+
+    <line x1="50" y1="456" x2="760" y2="456" stroke="#B07900" stroke-width="0.5"/>
+
+    <text x="50" y="475" font-size="11" font-weight="600" fill="#6E4C00">Use</text>
+    <text x="105" y="475" font-size="11" fill="#B07900">Sprint 7 gate (e) Jain-fairness anchor · rank/precoder/allocation surface for Phase 5 verifier RI head</text>
+  </g>
+
+  <!-- ============== Total ============== -->
+  <g>
+    <rect x="30" y="504" width="750" height="56" rx="10" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+    <text x="50" y="526" font-size="12" font-weight="600" fill="#444441">Total v1</text>
+    <text x="200" y="526" font-size="11" fill="#5F5E5A">1,872  +  1,305  +  136</text>
+    <text x="380" y="526" font-size="11" font-weight="500" fill="#444441">=  3,313 scenarios  ·  schema v1.3  ·  200 slots/scenario</text>
+    <text x="50" y="546" font-size="10" font-style="italic" fill="#5F5E5A">frozen at dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__&lt;short-sha&gt;.json — input every Phase 5 / 7 / 9 run binds to</text>
+  </g>
+
+</svg>
