@@ -43,6 +43,17 @@ Out of scope for Phase 4
 
 from __future__ import annotations
 
+from attacks.impact.jain_fairness import (
+    DEFAULT_JAIN_ALLOCATORS,
+    DEFAULT_JAIN_ATTACKS,
+    DEFAULT_JAIN_RNG_SEED,
+    JainFairnessSummary,
+    PerCellJain,
+    compute_per_cell_jain,
+    emit_jain_fairness_table,
+    per_ue_allocated_re,
+    prb_jain_index,
+)
 from attacks.impact.per_attack_metrics import (
     ATTACK_FAMILIES,
     DEFAULT_PER_ATTACK_RNG_SEED,
@@ -91,6 +102,9 @@ from attacks.impact.three_way_separation import (
 
 __all__ = [
     "ATTACK_FAMILIES",
+    "DEFAULT_JAIN_ALLOCATORS",
+    "DEFAULT_JAIN_ATTACKS",
+    "DEFAULT_JAIN_RNG_SEED",
     "DEFAULT_OVERLAP_RNG_SEED",
     "DEFAULT_PER_ATTACK_RNG_SEED",
     "DEFAULT_RUE_DIRECTIONAL_RNG_SEED",
@@ -103,9 +117,11 @@ __all__ = [
     "MCS_LAYER_IMMUNITY_ATTACKS",
     "DirectionalContrast",
     "FrozenRelease",
+    "JainFairnessSummary",
     "MCSDivergenceClaim",
     "OverlapTestResult",
     "PairedLegResult",
+    "PerCellJain",
     "PerCellMetrics",
     "PerCellRUE",
     "PerCellSummary",
@@ -118,13 +134,17 @@ __all__ = [
     "compute_directional_contrast",
     "compute_mcs_divergence_claim",
     "compute_overlap_test",
+    "compute_per_cell_jain",
     "compute_per_cell_metrics",
     "compute_per_cell_rue",
     "compute_three_way_contrast",
     "compute_transient_window_metric",
+    "emit_jain_fairness_table",
     "emit_per_attack_metrics_table",
     "emit_rue_table",
     "emit_three_way_separation_table",
     "iter_paired_legs",
     "load_frozen_release",
+    "per_ue_allocated_re",
+    "prb_jain_index",
 ]
