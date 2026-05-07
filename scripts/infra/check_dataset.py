@@ -196,26 +196,34 @@ def _paired_bootstrap_ci(
 ) -> tuple[float, float, float]:
     """Percentile bootstrap CI on the mean of ``samples``.
 
-    Returns ``(mean, lower, upper)``. Used for both the
-    one-sample form (gate a) and the paired-difference form
-    (gates b, d): the caller pre-computes per-seed differences
-    and feeds them in as ``samples``.
+    Phase 4 Sprint 1 promotion shim
+    -------------------------------
+    The Sprint-7 form of this helper held the implementation inline.
+    Phase 4 Sprint 1 lifts the implementation into
+    :mod:`metrics.paired_bootstrap` so the Phase-4 attack-impact
+    result tables, the Phase-3 acceptance gates, and the paper figure
+    pipeline all share one primitive. This function is now a thin
+    adapter that delegates to :func:`metrics.paired_bootstrap.paired_bootstrap_ci`
+    and unpacks the :class:`BootstrapCI` result back to the Sprint-7
+    ``(mean, lower, upper)`` 3-tuple. Bit-equality with the Sprint-7
+    helper is preserved because the resampling algorithm is a literal
+    lift; ``DEFAULT_BOOTSTRAP_N`` and ``DEFAULT_CI_LEVEL`` in the new
+    module are seeded from the Sprint-7 constants.
 
-    Imports numpy lazily so this script's ``--help`` works
-    without numpy installed.
+    Returns ``(mean, lower, upper)``. Used for both the one-sample
+    form (gate a) and the paired-difference form (gates b, d): the
+    caller pre-computes per-seed differences and feeds them in as
+    ``samples``.
     """
-    import numpy as np
+    from metrics.paired_bootstrap import paired_bootstrap_ci
 
-    arr = np.asarray(list(samples), dtype=np.float64)
-    if arr.size == 0:
-        return float("nan"), float("nan"), float("nan")
-    rng = np.random.default_rng(rng_seed)
-    idx = rng.integers(0, arr.size, size=(n_resamples, arr.size))
-    means = arr[idx].mean(axis=1)
-    alpha = (1.0 - ci_level) / 2.0
-    lower = float(np.quantile(means, alpha))
-    upper = float(np.quantile(means, 1.0 - alpha))
-    return float(arr.mean()), lower, upper
+    ci = paired_bootstrap_ci(
+        samples,
+        n_resamples=n_resamples,
+        ci_level=ci_level,
+        rng_seed=rng_seed,
+    )
+    return ci.as_tuple()
 
 
 # ---------------------------------------------------------------------------

@@ -20,6 +20,12 @@ runner's smoke test:
 Phase 5 will add :mod:`metrics.detection` (verifier ROC/PR/calibration)
 and Phase 7 will add :mod:`metrics.timing` (verifier+PPO inference
 overhead).
+
+Phase 4 Sprint 1 promotes the percentile bootstrap CI helper from
+``scripts/infra/check_dataset.py`` into :mod:`metrics.paired_bootstrap`
+so the same primitive can be reused across the Phase-4 attack-impact
+result tables, the Phase-3 acceptance gates, and the paper figure
+pipeline.
 """
 
 from __future__ import annotations
@@ -37,6 +43,12 @@ from metrics.deadline import (
     deadline_miss_percentile,
     deadline_miss_rate,
 )
+from metrics.paired_bootstrap import (
+    DEFAULT_BOOTSTRAP_N,
+    DEFAULT_CI_LEVEL,
+    BootstrapCI,
+    paired_bootstrap_ci,
+)
 from metrics.rue import (
     RUEParams,
     delta_rue_good,
@@ -52,6 +64,9 @@ from metrics.stability import (
 )
 
 __all__ = [
+    "DEFAULT_BOOTSTRAP_N",
+    "DEFAULT_CI_LEVEL",
+    "BootstrapCI",
     "RUEParams",
     "bler_cliff_events",
     "bler_target_deviation",
@@ -63,6 +78,7 @@ __all__ = [
     "mcs_oscillation_rate",
     "mcs_variance",
     "outage_probability",
+    "paired_bootstrap_ci",
     "rank_oscillation_rate",
     "recovery_time_slots",
     "rue_good",
