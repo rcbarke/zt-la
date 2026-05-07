@@ -53,7 +53,7 @@ Per-scenario shards land at `<output_root>/<scenario_id>.h5` with a sibling `<sc
 | Tier | Scenarios | Geometry | Attacks | Baselines | Mobility | Traffic | Seeds |
 |---|---|---|---|---|---|---|---|
 | **A** (offline-only) | 1,872 | 4 channels (AWGN, TDL-C, TDL-D, CDL-A); SISO, 1 UE | 9 operators | OLLA, SALAD, SALAD-CQI | stationary + pedestrian_3mps | URLLC + eMBB | 1 |
-| **A multi-UE** (offline-only) | 136 | `urban_canyon_multiue` (Sionna RT, 4 vehicle UEs, rooftop BS) | null + over_report + ri_inflate + harq_tamper | OLLA, SALAD × {PF, RR} | stationary | URLLC | 2 |
+| **A multi-UE** (offline-only) | 204 | `urban_canyon_multiue` (Sionna RT, 4 vehicle UEs, rooftop BS) | null + over_report + ri_inflate + harq_tamper | OLLA, SALAD × {PF, RR} | stationary | URLLC | 2 |
 | **B** (SRK-online-eligible) | 1,305 | 3 channels (AWGN, TDL-C, TDL-D); SISO, 1 UE | 5 CSI-only + harq_tamper | OLLA, SALAD, SALAD-CQI | stationary | URLLC | 5 |
 | **Total** | **3,381** | | 9 | 5 | | | |
 
