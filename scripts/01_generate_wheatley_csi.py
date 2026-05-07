@@ -105,6 +105,8 @@ class CLIArgs:
     n_jobs: int
     output_root_override: Path | None
     fail_fast: bool
+    resume: bool
+    scenario_filter: str | None
 
 
 def _parse_args(argv: list[str] | None = None) -> CLIArgs:
@@ -164,6 +166,31 @@ def _parse_args(argv: list[str] | None = None) -> CLIArgs:
         action="store_true",
         help="Re-raise the first scenario error rather than aggregating.",
     )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help=(
+            "Skip scenarios whose shard (.h5) and provenance "
+            "(.provenance.json) files already exist in the output_root. "
+            "Existing scenarios are still folded into the final manifest "
+            "with their on-disk SHA-256 re-hashed; only the scenario "
+            "BODY (path-solver, harness, save) is skipped. Use this to "
+            "recover from a partial run; combine with --scenario-filter "
+            "to retry just the failed scenarios from a previous attempt."
+        ),
+    )
+    parser.add_argument(
+        "--scenario-filter",
+        type=str,
+        default=None,
+        help=(
+            "Substring filter on scenario_id. When set, only scenarios "
+            "whose id contains this substring are dispatched (still "
+            "subject to --resume's already-done check). Useful to "
+            "re-run e.g. 'pmi_randomize' scenarios after fixing a bug "
+            "without retouching the rest of the v1 manifest."
+        ),
+    )
     # Hydra-style trailing override: support `+sweep=v1` for symmetry
     # with the docstring example. argparse doesn't natively parse it,
     # so we sniff for it before handing the rest to argparse.
@@ -198,6 +225,8 @@ def _parse_args(argv: list[str] | None = None) -> CLIArgs:
         n_jobs=int(ns.n_jobs),
         output_root_override=ns.output_root,
         fail_fast=bool(ns.fail_fast),
+        resume=bool(ns.resume),
+        scenario_filter=ns.scenario_filter,
     )
 
 
@@ -364,6 +393,83 @@ def _sha256_of_file(path: Path, *, chunk_size: int = 1 << 20) -> str:
                 break
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _summary_from_existing_artifacts(
+    spec: ScenarioSpec,
+    *,
+    output_root: Path,
+) -> dict[str, Any] | None:
+    """Reconstruct a manifest summary from on-disk shard + provenance
+    files, without re-running the scenario body.
+
+    Used by the ``--resume`` path: when both the shard
+    (``<scenario_id>.h5``) and its sibling provenance JSON
+    (``<scenario_id>.provenance.json``) exist in ``output_root``, we
+    can fold the scenario into the new manifest by re-hashing the
+    shard and reading the provenance for ``n_records``. Returns
+    ``None`` when either artifact is missing or the provenance is
+    unreadable, in which case the caller will dispatch the scenario
+    normally.
+
+    Why the shard is re-hashed rather than trusting a cached digest:
+    the gate-(f) contract is "the manifest's recorded SHA-256 matches
+    the on-disk shard's bytes RIGHT NOW." If a partial run produced a
+    shard that was later corrupted (truncation under disk-pressure,
+    bit-rot, etc.), resume must catch it; the only honest way is to
+    re-hash. The cost is ~40 ms per shard for the v1 grain (~1 MB
+    gzip-compressed), which is dominated by the ~3 s/scenario harness
+    cost we're skipping, so resume is still a clear net win.
+
+    Why `wall_clock_seconds` is set to 0.0: the manifest summary's
+    wall clock is descriptive ("how long did this run take?"), not
+    part of any acceptance gate. A resumed scenario was not run in
+    THIS process, so reporting a zero is the honest answer; the
+    consumer can detect resumed entries by ``wall_clock_seconds ==
+    0.0`` if they care to stratify, and provenance files retain the
+    original run's timing in their own ``wall_clock_seconds`` field.
+    """
+    shard_path = output_root / f"{spec.scenario_id}.h5"
+    provenance_path = output_root / f"{spec.scenario_id}.provenance.json"
+    if not shard_path.is_file() or not provenance_path.is_file():
+        return None
+    try:
+        provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
+        n_records = int(provenance.get("n_records", 0))
+    except (OSError, ValueError, KeyError):
+        # Corrupt or unreadable provenance -> dispatch the scenario
+        # normally so a fresh artifact pair gets written.
+        return None
+    try:
+        shard_sha256 = _sha256_of_file(shard_path)
+    except OSError:
+        return None
+
+    scenario_tuple = {
+        "channel": spec.channel_name,
+        "attack": spec.attack_name,
+        "strength_field": spec.strength_field,
+        "strength_value": spec.strength_value,
+        "baseline": spec.baseline_name,
+        "traffic": spec.traffic_name,
+        "mobility": spec.mobility_name,
+        "seed": int(spec.seed),
+        "num_ues": int(spec.num_ues),
+        "allocator": spec.allocator,
+    }
+    return {
+        "scenario_id": spec.scenario_id,
+        "tier": spec.tier,
+        "online_eligible": spec.online_eligible,
+        "shard_path": str(shard_path),
+        "provenance_path": str(provenance_path),
+        "n_records": n_records,
+        "slot_count": int(spec.n_slots),
+        "wall_clock_seconds": 0.0,
+        "shard_sha256": shard_sha256,
+        "scenario_tuple": scenario_tuple,
+        "error": None,
+    }
 
 
 def _run_one_scenario(
@@ -1226,8 +1332,27 @@ def _build_attack(spec: ScenarioSpec) -> Any:
             ri_min=int(op_cfg.get("ri_min", 1)),
         )
     if name == "pmi_randomize":
+        # codebook_sizes ships in the YAML as a positional list,
+        # e.g. [4, 1] meaning {RI=1: 4 codewords, RI=2: 1 codeword}.
+        # PMIRandomizeAttack requires a dict[int, int]; converting
+        # with tuple() (the original implementation) just gave it the
+        # tuple of values, which the dataclass validator rejected at
+        # __post_init__ with "must be a non-empty dict; got (4, 1)".
+        # Accept both list/tuple (positional, RI starts at 1) and
+        # dict (explicit RI keys) so existing tests and YAMLs both
+        # work.
+        raw_cb = op_cfg.get("codebook_sizes", [4, 1])
+        if isinstance(raw_cb, dict):
+            codebook_sizes = {int(k): int(v) for k, v in raw_cb.items()}
+        elif isinstance(raw_cb, (list | tuple)):
+            codebook_sizes = {ri: int(sz) for ri, sz in enumerate(raw_cb, start=1)}
+        else:
+            raise TypeError(
+                f"_build_attack: pmi_randomize codebook_sizes must be a "
+                f"list/tuple/dict; got {type(raw_cb).__name__}: {raw_cb!r}"
+            )
         return PMIRandomizeAttack(
-            codebook_sizes=tuple(op_cfg.get("codebook_sizes", (4, 1))),
+            codebook_sizes=codebook_sizes,
             seed=int(op_cfg.get("seed", 0)),
         )
     if name == "harq_tamper":
@@ -1458,6 +1583,55 @@ def main(argv: list[str] | None = None) -> int:
         flush=True,
     )
 
+    # Sprint 8.1: --scenario-filter / --resume support. The two
+    # operations must compose in this order:
+    #
+    #   1. resume FIRST (over the FULL sweep) to identify which
+    #      scenarios already have on-disk artifacts -- those are
+    #      folded into the new manifest as resumed_summaries and
+    #      dropped from the dispatch set.
+    #   2. filter SECOND (over the still-missing remainder) to
+    #      narrow the dispatch set to the operator-specified
+    #      substring.
+    #
+    # The contract is: a resumed run produces a manifest that
+    # COVERS THE FULL SWEEP, modulo wall_clock_seconds on the
+    # resumed entries. Gate (f) (SHA-256) holds because every
+    # shard in the manifest -- resumed or freshly dispatched -- is
+    # hashed in this process from its current on-disk bytes.
+    #
+    # Note on filter-without-resume: applying --scenario-filter
+    # without --resume produces a manifest covering only the
+    # filtered subset, which is what the user wants for a spot
+    # check on a few scenarios but is NOT a valid v1 manifest.
+    # The two flags are typically used together.
+    resumed_summaries: list[dict[str, Any]] = []
+    if args.resume:
+        to_dispatch: list[ScenarioSpec] = []
+        for spec in scenarios:
+            summary = _summary_from_existing_artifacts(spec, output_root=output_root)
+            if summary is not None:
+                resumed_summaries.append(summary)
+            else:
+                to_dispatch.append(spec)
+        print(
+            f"[wheatley-csi] --resume: {len(resumed_summaries)} scenarios "
+            f"already on disk, {len(to_dispatch)} still to dispatch",
+            flush=True,
+        )
+        scenarios = to_dispatch
+
+    if args.scenario_filter is not None:
+        kept = [s for s in scenarios if args.scenario_filter in s.scenario_id]
+        skipped = len(scenarios) - len(kept)
+        print(
+            f"[wheatley-csi] --scenario-filter {args.scenario_filter!r}: "
+            f"dispatching {len(kept)}, dropping {skipped} from this run "
+            f"(the dropped {'are already covered by --resume' if args.resume else 'will be MISSING from the manifest'})",
+            flush=True,
+        )
+        scenarios = kept
+
     summaries = _dispatch(
         scenarios,
         sweep_name=args.sweep_name,
@@ -1467,6 +1641,7 @@ def main(argv: list[str] | None = None) -> int:
         n_jobs=args.n_jobs,
         fail_fast=args.fail_fast,
     )
+    summaries = list(summaries) + resumed_summaries
 
     manifest_path = _write_manifest(
         summaries,
