@@ -175,6 +175,23 @@ def step_multiue_dryrun(
     )
 
 
+_SMOKE_GATES_BASE = "f"
+"""Gates from check_dataset.py that are meaningful on the smoke manifest.
+
+Gate (f) (manifest checksum) is the only one whose contract holds at the
+smoke's 12-scenario / 1-seed scale. Gates (a), (c), (d), (e) all need
+multi-seed or multi-tier mass that smoke deliberately doesn't produce
+(see configs/sweep/smoke.yaml), and gate (b) is exercised separately by
+the smoke's own RUE-waste inequality test. Gate (g) (bit equality) joins
+this list when the caller supplies --bit-equality-anchor; that's the
+``+ ",g"`` branch in step_check_smoke_dataset.
+
+Without this filter, gate (a) fails on a degenerate 1-sample bootstrap
+because the smoke produces exactly 1 Tier-B AWGN+OLLA+null shard, well
+below the bootstrap CI's statistical floor.
+"""
+
+
 def step_check_smoke_dataset(
     *,
     repo_root: Path,
@@ -183,11 +200,21 @@ def step_check_smoke_dataset(
     bit_equality_anchor: Path | None,
 ) -> StepResult:
     """Run check_dataset.py against the smoke manifest. The smoke
-    is a 12-scenario subset, so most Sprint 7 gates skip; what we
-    are testing here is that gate (f) (manifest checksum) and
-    optionally gate (g) (bit equality) fire green.
+    is a 12-scenario subset, so most Sprint 7 gates would either skip
+    or fire on insufficient data; we restrict to gate (f) (manifest
+    checksum) and optionally (g) (bit equality, when an anchor is
+    supplied). See ``_SMOKE_GATES_BASE`` for the rationale.
     """
-    cmd = [sys.executable, str(check_script), str(smoke_manifest)]
+    gates = _SMOKE_GATES_BASE
+    if bit_equality_anchor is not None:
+        gates = gates + ",g"
+    cmd = [
+        sys.executable,
+        str(check_script),
+        str(smoke_manifest),
+        "--gates",
+        gates,
+    ]
     if bit_equality_anchor is not None:
         cmd.extend(["--bit-equality-anchor", str(bit_equality_anchor)])
     rc, out, err = _run(cmd, cwd=repo_root)

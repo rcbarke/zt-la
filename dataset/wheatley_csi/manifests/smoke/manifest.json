@@ -1,5 +1,6 @@
 {
-  "git_commit": "c8970bf5abd24276f405f07dd7f2188f4624f58c",
+  "git_commit": "eb788bb0a1c10f3c6084b943c4a5021bf3231e25",
+  "manifest_format_version": "v1",
   "n_scenarios": 12,
   "scenarios": [
     {
@@ -8,9 +9,23 @@
       "online_eligible": true,
       "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_awgn__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
       "scenario_id": "tierB__ch_awgn__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "scenario_tuple": {
+        "allocator": null,
+        "attack": "null",
+        "baseline": "olla",
+        "channel": "awgn",
+        "mobility": "stationary",
+        "num_ues": 1,
+        "seed": 0,
+        "strength_field": "strength_db",
+        "strength_value": 0.0,
+        "traffic": "urllc_low_rate_udp"
+      },
       "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_awgn__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "shard_sha256": "788680347c39621263cd12bd2583ded70e2d7adc4a36cc25cf3e566a863a7f88",
+      "slot_count": 200,
       "tier": "B",
-      "wall_clock_seconds": 3.8247028768528253
+      "wall_clock_seconds": 2.988289098953828
     },
     {
       "error": null,
@@ -18,9 +33,23 @@
       "online_eligible": true,
       "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_awgn__atk_null__strength_db_0_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
       "scenario_id": "tierB__ch_awgn__atk_null__strength_db_0_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "scenario_tuple": {
+        "allocator": null,
+        "attack": "null",
+        "baseline": "salad",
+        "channel": "awgn",
+        "mobility": "stationary",
+        "num_ues": 1,
+        "seed": 0,
+        "strength_field": "strength_db",
+        "strength_value": 0.0,
+        "traffic": "urllc_low_rate_udp"
+      },
       "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_awgn__atk_null__strength_db_0_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "shard_sha256": "c8e536b7e9c66c7e218030fa3efbff8cb5768b59b3e88ad45d82d9155675f498",
+      "slot_count": 200,
       "tier": "B",
-      "wall_clock_seconds": 0.9935088430065662
+      "wall_clock_seconds": 2.516826329054311
     },
     {
       "error": null,
@@ -28,9 +57,23 @@
       "online_eligible": true,
       "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_awgn__atk_over_report__strength_db_9_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
       "scenario_id": "tierB__ch_awgn__atk_over_report__strength_db_9_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "scenario_tuple": {
+        "allocator": null,
+        "attack": "over_report",
+        "baseline": "olla",
+        "channel": "awgn",
+        "mobility": "stationary",
+        "num_ues": 1,
+        "seed": 0,
+        "strength_field": "strength_db",
+        "strength_value": 9.0,
+        "traffic": "urllc_low_rate_udp"
+      },
       "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_awgn__atk_over_report__strength_db_9_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "shard_sha256": "7be870b7f7c923f4723ba6fb0991a6e79d5e936544c9501a8aa4b77b03a8f5e7",
+      "slot_count": 200,
       "tier": "B",
-      "wall_clock_seconds": 4.143735468154773
+      "wall_clock_seconds": 4.558276818832383
     },
     {
       "error": null,
@@ -38,9 +81,23 @@
       "online_eligible": true,
       "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_awgn__atk_over_report__strength_db_9_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
       "scenario_id": "tierB__ch_awgn__atk_over_report__strength_db_9_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "scenario_tuple": {
+        "allocator": null,
+        "attack": "over_report",
+        "baseline": "salad",
+        "channel": "awgn",
+        "mobility": "stationary",
+        "num_ues": 1,
+        "seed": 0,
+        "strength_field": "strength_db",
+        "strength_value": 9.0,
+        "traffic": "urllc_low_rate_udp"
+      },
       "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_awgn__atk_over_report__strength_db_9_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "shard_sha256": "f66c8457168396ed7d628a8b54e90e109b4b67990a3030abaf1ddd6d61a41ff3",
+      "slot_count": 200,
       "tier": "B",
-      "wall_clock_seconds": 1.1838973329868168
+      "wall_clock_seconds": 2.8418117039836943
     },
     {
       "error": null,
@@ -48,9 +105,23 @@
       "online_eligible": true,
       "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_c__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
       "scenario_id": "tierB__ch_tdl_c__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "scenario_tuple": {
+        "allocator": null,
+        "attack": "null",
+        "baseline": "olla",
+        "channel": "tdl_c",
+        "mobility": "stationary",
+        "num_ues": 1,
+        "seed": 0,
+        "strength_field": "strength_db",
+        "strength_value": 0.0,
+        "traffic": "urllc_low_rate_udp"
+      },
       "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_c__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "shard_sha256": "da3638c2b357929a22ca89ca968144e7afe414c5af31d37c81cad92635a4c797",
+      "slot_count": 200,
       "tier": "B",
-      "wall_clock_seconds": 4.088333673076704
+      "wall_clock_seconds": 3.8117133141495287
     },
     {
       "error": null,
@@ -58,9 +129,23 @@
       "online_eligible": true,
       "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_c__atk_null__strength_db_0_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
       "scenario_id": "tierB__ch_tdl_c__atk_null__strength_db_0_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "scenario_tuple": {
+        "allocator": null,
+        "attack": "null",
+        "baseline": "salad",
+        "channel": "tdl_c",
+        "mobility": "stationary",
+        "num_ues": 1,
+        "seed": 0,
+        "strength_field": "strength_db",
+        "strength_value": 0.0,
+        "traffic": "urllc_low_rate_udp"
+      },
       "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_c__atk_null__strength_db_0_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "shard_sha256": "0a620c5540aa32a481d0725f54bd125fd07e4f7f5447d9880be3f319cd865258",
+      "slot_count": 200,
       "tier": "B",
-      "wall_clock_seconds": 1.234296364011243
+      "wall_clock_seconds": 2.623768184101209
     },
     {
       "error": null,
@@ -68,9 +153,23 @@
       "online_eligible": true,
       "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_c__atk_over_report__strength_db_9_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
       "scenario_id": "tierB__ch_tdl_c__atk_over_report__strength_db_9_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "scenario_tuple": {
+        "allocator": null,
+        "attack": "over_report",
+        "baseline": "olla",
+        "channel": "tdl_c",
+        "mobility": "stationary",
+        "num_ues": 1,
+        "seed": 0,
+        "strength_field": "strength_db",
+        "strength_value": 9.0,
+        "traffic": "urllc_low_rate_udp"
+      },
       "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_c__atk_over_report__strength_db_9_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "shard_sha256": "1646c38123dcc80518441cf6cf9aa650dae9e88da1963ac9abdf4f5ffff7acc3",
+      "slot_count": 200,
       "tier": "B",
-      "wall_clock_seconds": 4.092634270898998
+      "wall_clock_seconds": 4.583432351006195
     },
     {
       "error": null,
@@ -78,9 +177,23 @@
       "online_eligible": true,
       "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_c__atk_over_report__strength_db_9_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
       "scenario_id": "tierB__ch_tdl_c__atk_over_report__strength_db_9_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "scenario_tuple": {
+        "allocator": null,
+        "attack": "over_report",
+        "baseline": "salad",
+        "channel": "tdl_c",
+        "mobility": "stationary",
+        "num_ues": 1,
+        "seed": 0,
+        "strength_field": "strength_db",
+        "strength_value": 9.0,
+        "traffic": "urllc_low_rate_udp"
+      },
       "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_c__atk_over_report__strength_db_9_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "shard_sha256": "38152ab57c12cadf3df8b15851b38c180adcf1b560ae2bc1a9be61e3e499b24a",
+      "slot_count": 200,
       "tier": "B",
-      "wall_clock_seconds": 0.9281661331187934
+      "wall_clock_seconds": 2.9747878031339496
     },
     {
       "error": null,
@@ -88,9 +201,23 @@
       "online_eligible": true,
       "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_d__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
       "scenario_id": "tierB__ch_tdl_d__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "scenario_tuple": {
+        "allocator": null,
+        "attack": "null",
+        "baseline": "olla",
+        "channel": "tdl_d",
+        "mobility": "stationary",
+        "num_ues": 1,
+        "seed": 0,
+        "strength_field": "strength_db",
+        "strength_value": 0.0,
+        "traffic": "urllc_low_rate_udp"
+      },
       "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_d__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "shard_sha256": "2bbebb8a18f084b40e4e4276093a64cb812fba5cae76eab9e82aa435d448a147",
+      "slot_count": 200,
       "tier": "B",
-      "wall_clock_seconds": 3.9895419769454747
+      "wall_clock_seconds": 4.398737953975797
     },
     {
       "error": null,
@@ -98,9 +225,23 @@
       "online_eligible": true,
       "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_d__atk_null__strength_db_0_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
       "scenario_id": "tierB__ch_tdl_d__atk_null__strength_db_0_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "scenario_tuple": {
+        "allocator": null,
+        "attack": "null",
+        "baseline": "salad",
+        "channel": "tdl_d",
+        "mobility": "stationary",
+        "num_ues": 1,
+        "seed": 0,
+        "strength_field": "strength_db",
+        "strength_value": 0.0,
+        "traffic": "urllc_low_rate_udp"
+      },
       "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_d__atk_null__strength_db_0_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "shard_sha256": "ed805565e04f7f8d3c93153db9743d3949b26520c44641d3c764e64f7d11d5d8",
+      "slot_count": 200,
       "tier": "B",
-      "wall_clock_seconds": 1.1093561849556863
+      "wall_clock_seconds": 2.6580370678566396
     },
     {
       "error": null,
@@ -108,9 +249,23 @@
       "online_eligible": true,
       "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_d__atk_over_report__strength_db_9_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
       "scenario_id": "tierB__ch_tdl_d__atk_over_report__strength_db_9_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "scenario_tuple": {
+        "allocator": null,
+        "attack": "over_report",
+        "baseline": "olla",
+        "channel": "tdl_d",
+        "mobility": "stationary",
+        "num_ues": 1,
+        "seed": 0,
+        "strength_field": "strength_db",
+        "strength_value": 9.0,
+        "traffic": "urllc_low_rate_udp"
+      },
       "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_d__atk_over_report__strength_db_9_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "shard_sha256": "6d9c241e9abaea9cd154d2195cc93f27c3b669df43a512c2b31a29383123a6cb",
+      "slot_count": 200,
       "tier": "B",
-      "wall_clock_seconds": 4.098471556091681
+      "wall_clock_seconds": 4.588498056866229
     },
     {
       "error": null,
@@ -118,16 +273,30 @@
       "online_eligible": true,
       "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_d__atk_over_report__strength_db_9_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.provenance.json",
       "scenario_id": "tierB__ch_tdl_d__atk_over_report__strength_db_9_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0",
+      "scenario_tuple": {
+        "allocator": null,
+        "attack": "over_report",
+        "baseline": "salad",
+        "channel": "tdl_d",
+        "mobility": "stationary",
+        "num_ues": 1,
+        "seed": 0,
+        "strength_field": "strength_db",
+        "strength_value": 9.0,
+        "traffic": "urllc_low_rate_udp"
+      },
       "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/smoke/tierB__ch_tdl_d__atk_over_report__strength_db_9_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0.h5",
+      "shard_sha256": "8418e94392668af5c39889e8477a1fced4940cf80bbaf6e958f6303ddbff2e24",
+      "slot_count": 200,
       "tier": "B",
-      "wall_clock_seconds": 0.9283863641321659
+      "wall_clock_seconds": 2.493331356206909
     }
   ],
-  "schema_version": "1.2",
+  "schema_version": "1.3",
   "sweep_name": "smoke",
   "versions": {
     "salad": "vendored:salad",
-    "schema": "1.2",
+    "schema": "1.3",
     "sionna": "2.0.1",
     "sionna_rt": "2.0.1",
     "torch": "2.11.0+cu126"

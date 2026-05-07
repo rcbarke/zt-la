@@ -1,5 +1,5 @@
 {
-  "git_commit": "c8970bf5abd24276f405f07dd7f2188f4624f58c",
+  "git_commit": "eb788bb0a1c10f3c6084b943c4a5021bf3231e25",
   "n_records": 200,
   "n_slots": 200,
   "online_eligible": true,
@@ -42,7 +42,7 @@
       "config": {
         "channel_config": {
           "_target_": "channel.sionna_models.AWGNConfig",
-          "carrier_frequency": "3.5e9",
+          "carrier_frequency": 3500000000.0,
           "num_bs": 1,
           "num_bs_ant": 1,
           "num_ut": 1,
@@ -79,7 +79,7 @@
     }
   },
   "scenario_id": "tierB__ch_awgn__atk_null__strength_db_0_0__bl_salad__tr_urllc_low_rate_udp__mob_stationary__seed_0",
-  "schema_version": "1.2",
+  "schema_version": "1.3",
   "seeds": {
     "attack": 0,
     "channel": 0,
@@ -89,7 +89,7 @@
   "tier": "B",
   "versions": {
     "salad": "vendored:salad",
-    "schema": "1.2",
+    "schema": "1.3",
     "sionna": "2.0.1",
     "sionna_rt": "2.0.1",
     "torch": "2.11.0+cu126"

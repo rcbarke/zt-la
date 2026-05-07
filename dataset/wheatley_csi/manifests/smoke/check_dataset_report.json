@@ -1,0 +1,165 @@
+{
+  "axis_counts": {
+    "by_attack": {
+      "null": 6,
+      "over_report": 6
+    },
+    "by_baseline": {
+      "olla": 6,
+      "salad": 6
+    },
+    "by_channel": {
+      "awgn": 4,
+      "tdl_c": 4,
+      "tdl_d": 4
+    },
+    "by_tier": {
+      "B": 12
+    },
+    "n_errored": 0
+  },
+  "gates": [
+    {
+      "details": {
+        "ci_lower": 0.4065648147635324,
+        "ci_target_lower": 0.45,
+        "ci_target_upper": 0.49,
+        "ci_upper": 0.4065648147635324,
+        "lower_bound_passed": false,
+        "mean": 0.4065648147635324,
+        "per_seed_rue_sched": [
+          0.4065648147635324
+        ],
+        "seeds": [
+          0
+        ],
+        "upper_bound_passed": true
+      },
+      "message": "rue_sched mean=0.4066 CI95=[0.4066,0.4066] over 1 Tier-B AWGN+OLLA+null shards (target [0.45,0.49])",
+      "name": "a_boccuzzi_rue",
+      "passed": false,
+      "skipped": false
+    },
+    {
+      "details": {
+        "per_channel": {
+          "awgn": {
+            "delta_olla_per_seed": [
+              0.21001367111990793
+            ],
+            "delta_salad_per_seed": [
+              0.0
+            ],
+            "form": "delta_attack(OLLA) - delta_attack(SALAD)",
+            "n_seeds": 1,
+            "olla_vs_salad": {
+              "ci_lower": 0.21001367111990793,
+              "ci_upper": 0.21001367111990793,
+              "mean_diff": 0.21001367111990793,
+              "passed": true
+            },
+            "passed": true,
+            "salad_cqi_vs_salad": {
+              "reason": "no common seeds",
+              "skipped": true
+            }
+          },
+          "tdl_c": {
+            "delta_olla_per_seed": [
+              0.18144710172049394
+            ],
+            "delta_salad_per_seed": [
+              0.0
+            ],
+            "form": "delta_attack(OLLA) - delta_attack(SALAD)",
+            "n_seeds": 1,
+            "olla_vs_salad": {
+              "ci_lower": 0.18144710172049394,
+              "ci_upper": 0.18144710172049394,
+              "mean_diff": 0.18144710172049394,
+              "passed": true
+            },
+            "passed": true,
+            "salad_cqi_vs_salad": {
+              "reason": "no common seeds",
+              "skipped": true
+            }
+          },
+          "tdl_d": {
+            "delta_olla_per_seed": [
+              0.21263763372070316
+            ],
+            "delta_salad_per_seed": [
+              0.0
+            ],
+            "form": "delta_attack(OLLA) - delta_attack(SALAD)",
+            "n_seeds": 1,
+            "olla_vs_salad": {
+              "ci_lower": 0.21263763372070316,
+              "ci_upper": 0.21263763372070316,
+              "mean_diff": 0.21263763372070316,
+              "passed": true
+            },
+            "passed": true,
+            "salad_cqi_vs_salad": {
+              "reason": "no common seeds",
+              "skipped": true
+            }
+          }
+        }
+      },
+      "message": "Sprint 8 paired-bootstrap directional gates over 3 Tier-B channels: all passed",
+      "name": "b_directional_signatures",
+      "passed": true,
+      "skipped": false
+    },
+    {
+      "details": {},
+      "message": "no Tier-A ri_inflate.6dB shards in manifest; gate (c) is vacuous (Sprint 1 single-rank harness)",
+      "name": "c_ri_tampering",
+      "passed": true,
+      "skipped": true
+    },
+    {
+      "details": {},
+      "message": "missing harq_tamper p=0.20 or p=0.05 or null shards for SALAD; gate (d) is vacuous",
+      "name": "d_harq_tampering",
+      "passed": true,
+      "skipped": true
+    },
+    {
+      "details": {},
+      "message": "no Tier-A multi-UE PF + null shards in manifest; gate (e) is vacuous (smoke / partial sweep / single-UE manifest)",
+      "name": "e_jain_fairness",
+      "passed": true,
+      "skipped": true
+    },
+    {
+      "details": {
+        "mismatches": [],
+        "n_checked": 12
+      },
+      "message": "checked 12 shards; all checksums match",
+      "name": "f_manifest_checksum",
+      "passed": true,
+      "skipped": false
+    },
+    {
+      "details": {},
+      "message": "no --bit-equality-anchor passed; gate (g) deferred to preflight workflow",
+      "name": "g_bit_equality",
+      "passed": true,
+      "skipped": true
+    }
+  ],
+  "git_commit": "eb788bb0a1c10f3c6084b943c4a5021bf3231e25",
+  "manifest_format_version": "v1",
+  "n_scenarios": 12,
+  "schema_version": "1.3",
+  "summary": {
+    "failed": 1,
+    "passed": 2,
+    "skipped": 4
+  },
+  "sweep_name": "smoke"
+}

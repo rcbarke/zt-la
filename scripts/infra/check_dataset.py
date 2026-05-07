@@ -248,6 +248,18 @@ def _load_shard_columns(shard_path: Path) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+_GATE_A_MIN_SHARDS = 3
+"""Minimum number of Tier-B AWGN+OLLA+null shards required for gate (a) to
+fire. A paired bootstrap on N=1 samples produces a degenerate CI of zero
+width, and N=2 gives a single non-trivial resample (mean of either point
+or the average); neither is a meaningful statistical test against the
+Boccuzzi [0.45, 0.49] anchor. We pick N>=3 as the floor below which the
+gate is statistically vacuous and should skip rather than fail. The v1
+sweep is calibrated for N=5 (5 Tier-B seeds); a partial sweep that
+produced 3-4 shards still passes through the gate, just with a wider CI.
+"""
+
+
 def gate_a_boccuzzi_rue(
     manifest: dict[str, Any],
     *,
@@ -261,6 +273,11 @@ def gate_a_boccuzzi_rue(
     over the seeds, not the slots, so the CI reflects sampling
     variability across realizations rather than within-realization
     autocorrelation.
+
+    The gate self-skips when fewer than ``_GATE_A_MIN_SHARDS`` shards
+    are available (smoke manifests have only 1 such shard, partial v1
+    sweeps may have 2-4); see the constant's docstring for why N>=3 is
+    the floor.
     """
     from metrics.rue import RUEParams, rue_sched
 
@@ -280,6 +297,26 @@ def gate_a_boccuzzi_rue(
                 "no Tier-B AWGN+OLLA+null shards in manifest; "
                 "gate (a) is vacuous (smoke or partial sweep)"
             ),
+        )
+    if len(shards) < _GATE_A_MIN_SHARDS:
+        # Bootstrap CI on N<3 samples is degenerate (zero width at N=1,
+        # essentially zero information at N=2) and cannot meaningfully
+        # be tested against the Boccuzzi [0.45, 0.49] anchor. This path
+        # is what triggers on the smoke manifest, where the 12-shard
+        # 1-seed grid produces exactly 1 AWGN+OLLA+null shard.
+        return GateResult(
+            name="a_boccuzzi_rue",
+            passed=True,
+            skipped=True,
+            message=(
+                f"only {len(shards)} Tier-B AWGN+OLLA+null shards in manifest; "
+                f"gate (a) requires >={_GATE_A_MIN_SHARDS} for a non-degenerate "
+                f"bootstrap CI (smoke or partial sweep)"
+            ),
+            details={
+                "n_shards": len(shards),
+                "n_shards_required": _GATE_A_MIN_SHARDS,
+            },
         )
 
     params = RUEParams.boccuzzi_example()

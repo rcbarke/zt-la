@@ -1,0 +1,64 @@
+{
+  "git_commit": "eb788bb0a1c10f3c6084b943c4a5021bf3231e25",
+  "manifest_format_version": "v1",
+  "n_scenarios": 2,
+  "scenarios": [
+    {
+      "error": null,
+      "n_records": 200,
+      "online_eligible": false,
+      "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/dryrun_multiue/tierA__ch_urban_canyon_multiue__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0__nues_4__alloc_pf.provenance.json",
+      "scenario_id": "tierA__ch_urban_canyon_multiue__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0__nues_4__alloc_pf",
+      "scenario_tuple": {
+        "allocator": "pf",
+        "attack": "null",
+        "baseline": "olla",
+        "channel": "urban_canyon_multiue",
+        "mobility": "stationary",
+        "num_ues": 4,
+        "seed": 0,
+        "strength_field": "strength_db",
+        "strength_value": 0.0,
+        "traffic": "urllc_low_rate_udp"
+      },
+      "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/dryrun_multiue/tierA__ch_urban_canyon_multiue__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0__nues_4__alloc_pf.h5",
+      "shard_sha256": "005a7caca00fcbf2ef0e4fee0fab8b2bfd7932288f983500f93df23a2dde56c6",
+      "slot_count": 50,
+      "tier": "A",
+      "wall_clock_seconds": 1.8209320530295372
+    },
+    {
+      "error": null,
+      "n_records": 200,
+      "online_eligible": false,
+      "provenance_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/dryrun_multiue/tierA__ch_urban_canyon_multiue__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0__nues_4__alloc_round_robin.provenance.json",
+      "scenario_id": "tierA__ch_urban_canyon_multiue__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0__nues_4__alloc_round_robin",
+      "scenario_tuple": {
+        "allocator": "round_robin",
+        "attack": "null",
+        "baseline": "olla",
+        "channel": "urban_canyon_multiue",
+        "mobility": "stationary",
+        "num_ues": 4,
+        "seed": 0,
+        "strength_field": "strength_db",
+        "strength_value": 0.0,
+        "traffic": "urllc_low_rate_udp"
+      },
+      "shard_path": "/home/ryan/closing-the-loop/dataset/wheatley_csi/manifests/dryrun_multiue/tierA__ch_urban_canyon_multiue__atk_null__strength_db_0_0__bl_olla__tr_urllc_low_rate_udp__mob_stationary__seed_0__nues_4__alloc_round_robin.h5",
+      "shard_sha256": "58e9ea4256d4f48b96cb1dbe7adfd410c97619a105f8962511a5c47a55740267",
+      "slot_count": 50,
+      "tier": "A",
+      "wall_clock_seconds": 0.6620848970487714
+    }
+  ],
+  "schema_version": "1.3",
+  "sweep_name": "dryrun_multiue",
+  "versions": {
+    "salad": "vendored:salad",
+    "schema": "1.3",
+    "sionna": "2.0.1",
+    "sionna_rt": "2.0.1",
+    "torch": "2.11.0+cu126"
+  }
+}
