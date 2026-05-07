@@ -184,9 +184,10 @@ def test_phy_source_shape_conforms_to_tutorial(channel_configs, small_resource_g
             sinr_config=PhyDrivenSinrConfig(mean_snr_db=12.0, reduction="linear_mean"),
         )
         cache = src._sinr_db_cache
-        assert cache.shape == (num_slots, int(config.num_ut)), (
-            f"[{name}] cache shape {cache.shape}, expected " f"{(num_slots, int(config.num_ut))}"
-        )
+        assert cache.shape == (
+            num_slots,
+            int(config.num_ut),
+        ), f"[{name}] cache shape {cache.shape}, expected {(num_slots, int(config.num_ut))}"
 
         # Cross-check via the public reduction helper directly so a
         # misalignment in the source class's call surfaces as a

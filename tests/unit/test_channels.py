@@ -351,9 +351,9 @@ def test_tdl_doppler_makes_intra_slot_variation(small_resource_grid, num_slots) 
     var_static = h_static.var(dim=-2).abs().mean().item()
     # Moving: variance across symbols within a slot must be > static.
     var_moving = h_moving.var(dim=-2).abs().mean().item()
-    assert var_moving > var_static, (
-        f"Doppler not propagating: static var={var_static:.6f} >= " f"moving var={var_moving:.6f}"
-    )
+    assert (
+        var_moving > var_static
+    ), f"Doppler not propagating: static var={var_static:.6f} >= moving var={var_moving:.6f}"
 
 
 # ---------------------------------------------------------------------------
@@ -397,10 +397,9 @@ def test_cdl_same_seed_is_bit_identical(small_resource_grid, num_slots) -> None:
     cfg = CDLConfig(num_ut=2)
     h1 = generate_cfr(cfg, num_slots=num_slots, resource_grid=small_resource_grid, seed=33)
     h2 = generate_cfr(cfg, num_slots=num_slots, resource_grid=small_resource_grid, seed=33)
-    assert torch.equal(h1, h2), (
-        "CDL traces with the same seed differ -- same root cause as "
-        "the TDL reproducibility test."
-    )
+    assert torch.equal(
+        h1, h2
+    ), "CDL traces with the same seed differ -- same root cause as the TDL reproducibility test."
 
 
 @pytestmark_phy
@@ -625,7 +624,7 @@ def test_rt_different_seeds_differ(small_resource_grid, num_slots) -> None:
             f"sampling on this scene+config: same-seed diff "
             f"{same_seed_diff:.3e}, different-seed diff "
             f"{different_seed_diff:.3e} (ratio "
-            f"{different_seed_diff/floor:.1f}x). Either the seed is "
+            f"{different_seed_diff / floor:.1f}x). Either the seed is "
             f"ignored, or there are no diffuse paths between this "
             f"BS/UE geometry even with S>0."
         )

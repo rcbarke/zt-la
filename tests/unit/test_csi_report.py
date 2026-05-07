@@ -226,9 +226,9 @@ def test_quantization_visits_every_cqi_in_default_table() -> None:
     """
     sinr_grid_db = np.linspace(-40.0, 40.0, 4001)
     visited = {quantize_sinr_db_to_cqi(float(s)) for s in sinr_grid_db}
-    assert visited == set(range(16)), (
-        f"Quantization sweep should visit every CQI 0..15; missed " f"{set(range(16)) - visited}."
-    )
+    assert visited == set(
+        range(16)
+    ), f"Quantization sweep should visit every CQI 0..15; missed {set(range(16)) - visited}."
 
 
 @pytest.mark.parametrize("cqi", list(range(1, 16)))
@@ -241,9 +241,9 @@ def test_cqi_to_sinr_inverse_round_trips_quantizer(cqi: int) -> None:
     """
     sinr_db = cqi_to_sinr_db(cqi, cqi_table=DEFAULT_CQI_TABLE)
     cqi_back = quantize_sinr_db_to_cqi(sinr_db)
-    assert cqi_back == cqi, (
-        f"Round trip failed for CQI={cqi}: cqi_to_sinr_db={sinr_db} dB " f"-> quantize={cqi_back}."
-    )
+    assert (
+        cqi_back == cqi
+    ), f"Round trip failed for CQI={cqi}: cqi_to_sinr_db={sinr_db} dB -> quantize={cqi_back}."
 
 
 def test_shannon_inverse_for_zero_efficiency_returns_floor() -> None:
@@ -579,12 +579,12 @@ def test_quantize_with_low_rate_table_3_works_for_urllc_sinr_range() -> None:
     sinr_db = -10.0
     cqi_low_rate = quantize_sinr_db_to_cqi(sinr_db, cqi_table="5.2.2.1-3")
     cqi_default = quantize_sinr_db_to_cqi(sinr_db, cqi_table="5.2.2.1-2")
-    assert cqi_low_rate >= 1, (
-        f"Table 5.2.2.1-3 should quantize {sinr_db} dB to a usable CQI; " f"got {cqi_low_rate}."
-    )
-    assert cqi_default == CQI_OUT_OF_RANGE, (
-        f"Table 5.2.2.1-2 should report out-of-range at {sinr_db} dB; " f"got {cqi_default}."
-    )
+    assert (
+        cqi_low_rate >= 1
+    ), f"Table 5.2.2.1-3 should quantize {sinr_db} dB to a usable CQI; got {cqi_low_rate}."
+    assert (
+        cqi_default == CQI_OUT_OF_RANGE
+    ), f"Table 5.2.2.1-2 should report out-of-range at {sinr_db} dB; got {cqi_default}."
 
 
 def test_sinr_db_thresholds_for_table_returns_16_values() -> None:

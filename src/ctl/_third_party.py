@@ -31,8 +31,8 @@ from types import ModuleType
 __all__ = [
     "REPO_ROOT",
     "THIRD_PARTY_ROOT",
-    "salad_root",
     "import_salad",
+    "salad_root",
 ]
 
 # ---------------------------------------------------------------------------

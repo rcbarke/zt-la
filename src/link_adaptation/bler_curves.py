@@ -124,12 +124,11 @@ class SaladSigmoidParams(dict):
         super().__init__(center=center, scale=scale)
         if center.shape != scale.shape:
             raise ValueError(
-                f"center and scale must have the same shape; "
-                f"got {center.shape} vs {scale.shape}"
+                f"center and scale must have the same shape; got {center.shape} vs {scale.shape}"
             )
         if center.shape != mcs_index.shape:
             raise ValueError(
-                f"mcs_index shape {mcs_index.shape} must match center " f"shape {center.shape}"
+                f"mcs_index shape {mcs_index.shape} must match center shape {center.shape}"
             )
         self.mcs_index: np.ndarray = mcs_index
         self.category: str = category
@@ -233,7 +232,7 @@ def get_salad_sigmoid_params(
         On unknown category, missing table_index, or unsupported CBS.
     """
     if category not in _SALAD_CATEGORY_CHOICES:
-        raise ValueError(f"Unknown category {category!r}; supported: " f"{_SALAD_CATEGORY_CHOICES}")
+        raise ValueError(f"Unknown category {category!r}; supported: {_SALAD_CATEGORY_CHOICES}")
     if cbs not in _SALAD_CBS_CHOICES:
         raise ValueError(f"Unsupported CBS {cbs}; available: {_SALAD_CBS_CHOICES}")
 

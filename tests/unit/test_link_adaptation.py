@@ -139,10 +139,9 @@ def test_illa_constant_sinr_yields_constant_mcs() -> None:
         )
         for _ in range(10)
     ]
-    assert all(m == mcs_first for m in mcs_repeats), (
-        f"ILLA must be deterministic on a fixed SINR; got "
-        f"first={mcs_first}, repeats={mcs_repeats}"
-    )
+    assert all(
+        m == mcs_first for m in mcs_repeats
+    ), f"ILLA must be deterministic on a fixed SINR; got first={mcs_first}, repeats={mcs_repeats}"
 
 
 @pytestmark_sys
@@ -560,9 +559,9 @@ def test_illa_olla_share_select_mcs_signature() -> None:
 
     illa_params = list(illa_sig.parameters.keys())
     olla_params = list(olla_sig.parameters.keys())
-    assert illa_params == olla_params, (
-        f"ILLA and OLLA select_mcs signatures diverged: " f"ILLA={illa_params}, OLLA={olla_params}"
-    )
+    assert (
+        illa_params == olla_params
+    ), f"ILLA and OLLA select_mcs signatures diverged: ILLA={illa_params}, OLLA={olla_params}"
 
 
 @pytestmark_salad

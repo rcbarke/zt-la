@@ -77,7 +77,7 @@ __all__ = [
 #: messages so a misshape produces an actionable error rather than a
 #: cryptic broadcast failure deep in the harness.
 CFR_SHAPE_DOC: str = (
-    "[num_slots, num_ut, num_ut_ant, num_bs, num_bs_ant, " "num_ofdm_symbols, num_subcarriers]"
+    "[num_slots, num_ut, num_ut_ant, num_bs, num_bs_ant, num_ofdm_symbols, num_subcarriers]"
 )
 
 #: Number of dimensions of a canonical CFR tensor. Used by the smoke

@@ -325,10 +325,9 @@ def test_targeted_tail_fires_exactly_when_predicate_returns_true() -> None:
         if attacked is not honest:
             fire_indices.append(t)
     expected_indices = list(range(0, n_slots, 5))
-    assert fire_indices == expected_indices, (
-        f"fire_every_k_slots(5) misfired; expected slots "
-        f"{expected_indices}, got {fire_indices}."
-    )
+    assert (
+        fire_indices == expected_indices
+    ), f"fire_every_k_slots(5) misfired; expected slots {expected_indices}, got {fire_indices}."
     assert attack.fire_count == len(expected_indices)
 
 

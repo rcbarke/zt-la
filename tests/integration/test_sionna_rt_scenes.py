@@ -125,9 +125,9 @@ def test_free_space_los_is_doppler_free(small_resource_grid, num_slots):
     )
 
     config = free_space_los_preset()
-    assert config.num_ut == 1, (
-        "free_space_los_preset is documented as single-UE; got " f"num_ut={config.num_ut}."
-    )
+    assert (
+        config.num_ut == 1
+    ), f"free_space_los_preset is documented as single-UE; got num_ut={config.num_ut}."
 
     src = SionnaRTSinrSource(
         scene_config=config,

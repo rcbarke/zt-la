@@ -203,9 +203,9 @@ def test_salad_bler_increases_with_mcs_under_sweep(
     integrated = bler_per_mcs.sum(axis=-1)
     # Strict non-decreasing: higher MCS row has at least as much
     # integrated BLER over the same sweep.
-    assert (np.diff(integrated) >= -1e-9).all(), (
-        f"Integrated BLER should be non-decreasing in MCS; got diffs " f"{np.diff(integrated)}"
-    )
+    assert (
+        np.diff(integrated) >= -1e-9
+    ).all(), f"Integrated BLER should be non-decreasing in MCS; got diffs {np.diff(integrated)}"
     # Sanity: there is at least one strict increase across the table.
     assert (np.diff(integrated) > 0).any()
 
