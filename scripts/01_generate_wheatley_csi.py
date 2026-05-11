@@ -1559,6 +1559,33 @@ def _write_manifest(
     """
     output_root.mkdir(parents=True, exist_ok=True)
     sorted_summaries = sorted(summaries, key=lambda s: s["scenario_id"])
+
+    # Sprint 7-RCA-B2: hard-fail if two scenarios share a scenario_id.
+    # Previously this could happen silently when a float strength_value
+    # formatter collapsed distinct grid points to the same string
+    # (e.g., p_flip in {0.05, 0.10, 0.15} -> "p_flip_0p1" under
+    # f"{v:.1f}"). The collision wrote three distinct shards to the
+    # same filesystem path; only the last write survived and the
+    # manifest carried three entries for one orphaned shard. The
+    # fix in src/harness/sweep.py:_format_strength_value prevents
+    # this at the source; this assertion catches any future
+    # regression at manifest-write time.
+    id_counts: dict[str, int] = {}
+    for s in sorted_summaries:
+        sid = s.get("scenario_id", "")
+        id_counts[sid] = id_counts.get(sid, 0) + 1
+    duplicates = [sid for sid, n in id_counts.items() if n > 1]
+    if duplicates:
+        sample = duplicates[:5]
+        raise RuntimeError(
+            f"manifest write would emit {len(duplicates)} duplicate scenario_id(s) -- "
+            f"this corrupts the v1 release because each duplicate group resolves "
+            f"to one filesystem shard with non-deterministic last-write-wins "
+            f"semantics. First few: {sample}. Check the scenario_id formatter "
+            f"in src/harness/sweep.py and any strength_grid that uses values "
+            f"differing by less than the formatter's precision."
+        )
+
     manifest = {
         "manifest_format_version": "v1",
         "schema_version": SCHEMA_VERSION,

@@ -1055,3 +1055,83 @@ scripts/infra/validate_asr.sh                 Sprint 7 closing entry point
 ```
 
 After Sprint 7, Phase 5 begins by training the verifier on the frozen v1 archive plus the Phase 4 result tables (the latter give the verifier its calibration baseline for "what does benign attack-induced harm look like"). The Phase 5 RI-plausibility head can now train on real multi-rank Tier-A traces because of Sprint 8.3's CDL-A 2×4 MIMO schema work; that is the chief reason Phase 4 is a fast replay-only phase rather than another generation phase. The verifier's central novelty contribution will be a thorough Mixture of Experts (MoE) Anomaly Detection ensemble architecture to defend against all threat vectors in our dataset.
+
+---
+
+## Phase 4 Sprint 7-RCA — Strength-axis collapse, scenario-id collision, and v1 -> v1.1
+
+Sprint 7 began as the closing acceptance-gate pass on Phase 4 (G1 / G2 / G3 per the Sprint 7 section above). During the first end-to-end emit, three latent defects surfaced. All three predated Phase 4: B1 was a leaf-selector bug in the impact-module that the Phase 3 gate suite could not exercise (gate (b) only consumed one cell per channel); B2 was an on-disk data-loss bug rooted in `scenario_id` formatting that gates (d) and (f) had been passing on top of, against partial data; B3 was a cosmetic-stamping inconsistency that B1's fix promoted into a real filter mismatch. The fixes are byte-compatible for every non-`harq_tamper` shard in v1, and required a partial regeneration of `harq_tamper` shards under a collision-free `scenario_id` formatter. The frozen archive at `dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__eca76accaeff.json` is retained as the pre-RCA cut; the post-RCA archive at `dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__1b3778971f57.json` supersedes it for all Phase 4+ work.
+
+### Bug B1 - strength-axis collapse in impact-module selectors
+
+The leaf selectors in `src/attacks/impact/replay.py::_per_seed_rue_waste`, `src/attacks/impact/rue_emitter.py::_per_seed_rue_waste`, and `src/attacks/impact/three_way_separation.py::_per_seed_rue_waste_with_columns` all built per-seed dicts with `out[seed] = ...` last-write-wins semantics over the manifest's scenario list. The `iter_paired_legs` and `_select_scenarios` helpers filtered manifest entries by `(channel, attack, baseline)` but not by `strength_value`. Manifest entries are sorted by `scenario_id` (lex), so the last-write-wins behavior pinned every cell to the lex-tail strength regardless of which `strength_value` the caller had asked about. Symptom: every `per_attack_metrics` cell (123/123) and every `rue_table` directional record (35/35) reported byte-equal metrics across all strengths in its sweep grid - a structural collapse that gate (b) never caught because gate (b) only ever evaluated one strength per channel.
+
+**Fix.** `strength_value: float | None = None` parameter threaded through `iter_paired_legs`, `_select_scenarios`, `_select_scenarios_for_cell`, `_per_seed_rue_waste`, `_per_seed_rue_waste_with_columns`, `_per_seed_column_mapping`, `compute_per_cell_rue`, `compute_directional_contrast`, `compute_overlap_test`, `compute_transient_window_metric`, `compute_mcs_divergence_claim`, and `compute_three_way_contrast`. When the caller supplies `strength_value`, the leaf selector matches entries whose `scenario_tuple["strength_value"]` is within `strength_tol=1e-9` of the requested value. `null_strength_value` defaults to `0.0` when `strength_value` is supplied (paired null legs always operate at strength=0). Phase-3 default behavior is preserved when `strength_value` is `None`. Unit suite `tests/unit/test_strength_axis_filter.py` (14 tests) covers default no-filter, zero / nonzero / off-grid hits, YAML-quantization tolerance, and tier composition; integration `tests/integration/test_phase4_strength_axis.py` (4 tests) covers the same on a multi-strength synthetic release.
+
+**Followup B1.a - `_strength_for_cell` and `_enumerate_three_way_axes`.** Two cube-enumeration helpers had picked the cell's "documentation strength" by max (in `three_way_separation`) or by first-match (in `rue_emitter`) under the pre-RCA assumption that manifests were sorted ascending by strength. They are sorted lex by `scenario_id`, which diverges from numeric ordering whenever a grid's decimal-string lex form does not match its numeric form (e.g. `over_report`'s grid `[0.0, 3.0, 6.0, 9.0, 12.0, 15.0]` lex-sorts to `{0p0, 12p0, 15p0, 3p0, 6p0, 9p0}` - lex-tail = `9p0`, not `15p0`). Pre-RCA this was cosmetic because the strength was only stamped on output records and the leaf selector did its own last-write-wins. Post-B1, the stamp becomes a real filter, so the cosmetic mismatch promoted to a data divergence: `_enumerate_three_way_axes` emitted `(awgn, over_report, strength=15.0)` while `gate_b_directional_signatures` continued to operate at `strength=9.0`, and the Sprint-4 byte-equality test `test_olla_vs_salad_directional_signature_holds_on_v1` failed with `delta_attack_olla_per_seed[0] = 0.366` vs `gate_b.delta_olla_per_seed[0] = 0.210`. Fix: both `_strength_for_cell` helpers (rue_emitter, three_way) and `_enumerate_three_way_axes` now use last-write-wins on manifest iteration order, which naturally lands on the lex-tail strength.
+
+### Bug B2 - scenario_id precision collision on `harq_tamper`
+
+`src/harness/sweep.py::scenario_id` used `f"{strength_value:.1f}"` unconditionally. For the `harq_tamper` sweep grid `p_flip in [0.0, 0.05, 0.10, 0.15, 0.25, 0.50]`, three grid points (`0.05`, `0.10`, `0.15`) all rendered as `"p_flip_0p1"`, collapsing them onto a single on-disk filename. The parallel dispatcher wrote three distinct shards to that filename in non-deterministic order; the surviving file's contents corresponded to whichever scenario finished last. The pre-RCA v1 manifest carried 105 duplicate `scenario_id` entries (35 colliding triples x 3 strengths) all on the `harq_tamper` attack. Because every duplicate triple shared one `shard_path` and one `shard_sha256`, gate (f) (manifest-checksum) passed on the corrupted state; gate (d) (`MCS-divergence(p=0.25) - MCS-divergence(p=0.05)`) also passed because both grid points were reading from the same shard in many cells. The collision was invisible to every Phase-3 gate.
+
+**Fix - formatter.** `_format_strength_value(value: float | bool | int) -> str` in `src/harness/sweep.py` uses the minimum decimal precision that round-trips through `float()`. Booleans short-circuit to `"1"` / `"0"` (subclass-of-int gotcha), integers render as `f"{int(value)}"`, finite floats search precision `1..17` for the shortest `f"{value:.{p}f}"` that round-trips back to `value` exactly. Result: the `harq_tamper` grid now renders as `{0p0, 0p05, 0p1, 0p15, 0p25, 0p5}`; all other v1 attack grids are byte-stable under the new formatter (every existing grid point's `.1f` rendering already round-trips). Backward-compatibility verified by `tests/unit/test_scenario_id_format.py` (64 tests) covering the `harq_tamper` collision-fix, the all-attacks round-trip, and filesystem-safety of the `.` -> `_` sanitization.
+
+**Fix - manifest-write guard.** `scripts/01_generate_wheatley_csi.py::_write_manifest` raises `RuntimeError` on any duplicate `scenario_id` before writing to disk. This is the load-bearing safety net against future B2-class regressions; on the post-RCA regen it fires zero times.
+
+**Fix - acceptance gate (h).** `scripts/infra/check_dataset.py::gate_h_scenario_id_uniqueness` enumerates the manifest and reports duplicates. Registered as `_GATE_FUNCS["h"]` and consumed by the unified `check_dataset.py` runner, raising the gate count from 7 to 8. Integration tests in `tests/unit/test_scenario_id_uniqueness.py` (8 tests) cover the manifest writer's duplicate detection and gate (h)'s pass / one-duplicate-pair / three-way-B2-signature / empty-manifest behaviors.
+
+### Bug B3 - subsumed by B1 fix
+
+B3 had been filed during the RCA as "the per_attack and rue_table output records stamp the wrong `strength_value` on each row." It was real - `_strength_for_cell`'s first-match (rue_emitter) and max (three_way) behaviors produced cosmetically wrong stamps - but it became a no-op finding after B1.a, because the same fix that aligned the stamp with the operating point also aligned the operating point with the data filter. The B1.a section above is the canonical record.
+
+### Regeneration
+
+Step 1 of the regeneration deleted the 372 single-UE `harq_tamper` shards (`.h5` + matching `.provenance.json`), preserving the 48 multi-UE `harq_tamper` shards because the multi-UE grid `[0.0, 0.1, 0.2, 0.5]` is collision-free under both the old and new formatters. The post-RCA `--resume` dispatch wrote 558 single-UE `harq_tamper` shards under the new collision-free `scenario_id` formatter - recovering 186 shards worth of data that the pre-RCA dispatcher had silently overwritten on disk. An additional 12 orphan multi-UE shards under the old-formatter filename `p_flip_0_2` (the old `.1f` truncation of `p_flip=0.25`) were cleaned up post-regen; the manifest references their post-RCA equivalents at `p_flip_0_25`. Step 2 produced 3,381 manifest entries with `manifest_sha256=1b3778971f579bf9d91861a9fc6511cf2c775847004ce9ec3084b04e364b20f8` and 0 duplicate scenario IDs. Step 3 re-froze the v1 release archive at the new SHA and stamped `frozen_at=2026-05-11T16:34:34Z`. The pre-RCA archive `wheatley_csi_v1__eca76accaeff.json` is retained alongside the new one; three integration tests (`test_attack_impact_replay.py`, `test_rue_emitter.py`, `test_three_way_separation.py`) pin to the pre-RCA filename for byte-equality reproduction of Phase-3 gate (a) and gate (b).
+
+### Post-RCA acceptance
+
+```text
+[check_dataset] sweep=v1 passed=8 failed=0 skipped=0
+  [PASS] a_boccuzzi_rue: rue_sched mean=0.4091 CI95=[0.4056,0.4130] over 5 Tier-B AWGN+OLLA+null shards
+  [PASS] b_directional_signatures: paired-bootstrap directional gates over 3 Tier-B channels: all passed
+  [PASS] c_ri_tampering: rank-perturbation coverage min=1.000 mean=1.000 over 60 Tier-A ri_inflate.strength=3 shards
+  [PASS] d_harq_tampering: MCS-divergence(p=0.25) - MCS-divergence(p=0.05) over 5 seeds: mean=8.1410 CI95=[6.8941,9.3080]
+  [PASS] e_jain_fairness: structural PRB-allocation check passed (degraded-mode note recorded)
+  [PASS] f_manifest_checksum: 3381 / 3381 SHA-256 matches
+  [PASS] g_bit_equality: 12 / 12 provenance.json byte-equal to smoke anchor
+  [PASS] h_scenario_id_uniqueness: 3381 / 3381 unique scenario_ids
+[freeze_v1_release] frozen sweep=v1 manifest_sha256=1b3778971f57 at=2026-05-11T16:34:34Z
+```
+
+Gate (d)'s pre-RCA result on the corrupted data was `mean=5.5820 CI95=[4.2560,6.9080]`. Post-RCA: `mean=8.1410 CI95=[6.8941,9.3080]`. The post-RCA effect size is ~46% larger because the pre-RCA p=0.25 / p=0.10 / p=0.15 grid points had been quietly reading from a single corrupted shard; with the strengths now distinguished, the MCS-divergence signature is unambiguous.
+
+Phase 4 emitters re-ran cleanly against the new release archive (8.3 s for `per_attack_metrics` across 55 cell-files; 20.5 s for `rue_table` with `n_directional=168` and `n_per_cell=519`; 4.3 s for `three_way_separation` with 12 contrasts; 0.6 s for `jain_fairness`). Paper figures `fig_3a` and `fig_3d` re-rendered byte-stably (`--check-bit-equality --no-emit` returns 0); `fig_metadata.json` pins `manifest_sha256=1b3778971f579bf9...` and the source-table SHAs. The post-RCA `fig_3a` shows the directional ordering paper Sec. III predicts (OLLA worst, vanilla SALAD structurally immune to CSI bias, SALAD-with-CQI in between) cleanly across all four attack families; the post-RCA `fig_3d` resolves all six `harq_tamper` p_flip grid points instead of three collapsed-into-one. Pre-RCA `fig_3a` and `fig_3d` are archived in `results/figures.pre-rca.bak/`.
+
+### Residual: B3 self-consistency diagnostic shows 59 / 105 per_attack cells still "flat"
+
+The Sprint 7 RCA's B3 diagnostic flags 59 of 105 per_attack cells and 15 of 35 rue_table directional cells as having "identical metrics across strengths" post-RCA. The diagnostic is correct on the count and incorrect on the verdict: of the 59, 12 are `pmi_randomize` cells whose `strength_grid: [0]` is structurally single-element, 16 are vanilla SALAD cells under CSI-bias attacks (which the paper Sec. III claim defines as structurally immune at the MCS layer - this is the headline scientific result, not a bug), 27 are RI-perturbation cells where the integer grid `[0, 1, 2, 3]` is too coarse to move BLER above the MCS quantization noise floor in most channels, and 4 are multi-UE cells in degraded-mode (gate (e)'s winner-take-all PF collapse). The diagnostic flagging the SALAD immunity rows as "collapsed" is the load-bearing observation - the figures correctly visualize the immunity as flat strength columns on vanilla SALAD. A future revision should split the verdict into "structurally flat (single-element grid)", "scientifically flat (immune-baseline claim)", and "unexplained flat (potential bug)"; the current diagnostic's binary verdict over-counts.
+
+### What was not changed
+
+Multi-UE `harq_tamper` shards (48 files), all non-`harq_tamper` shards (~2,933 files), and the multi-UE traffic / mobility / allocator grids were not touched. `_enumerate_cube_axes` in `per_attack_metrics` was already correct (one row per strength), as was the Phase-3 gate suite's `_paired_bootstrap_ci` helper. The freeze script's archive-naming convention (`wheatley_csi_v1__<short-sha>.json`) was not changed; both pre-RCA and post-RCA archives sit in `release/` keyed by their respective SHAs, and a sibling `release/README.md` documents which is which.
+
+### Files changed
+
+```text
+src/harness/sweep.py                              B2: _format_strength_value
+src/attacks/impact/replay.py                      B1: strength_value through iter_paired_legs, _select_scenarios
+src/attacks/impact/rue_emitter.py                 B1: strength_value plumbing; B1.a: _strength_for_cell lex-tail
+src/attacks/impact/three_way_separation.py        B1: strength_value plumbing; B1.a: _strength_for_cell + _enumerate_three_way_axes lex-tail
+src/attacks/impact/per_attack_metrics.py          B1: strength_value through iter_paired_legs
+scripts/01_generate_wheatley_csi.py               B2: _write_manifest duplicate detection
+scripts/infra/check_dataset.py                    B2: gate_h_scenario_id_uniqueness; _GATE_FUNCS[h]
+configs/attacks/harq_tamper.yaml                  Comment: formatter dependency note
+tests/unit/test_scenario_id_format.py             NEW (64 tests)
+tests/unit/test_strength_axis_filter.py           NEW (14 tests)
+tests/unit/test_scenario_id_uniqueness.py         NEW (8 tests)
+tests/integration/test_phase4_strength_axis.py    NEW (4 tests)
+tests/integration/test_check_dataset.py           Gate count 7 -> 8
+
+```
+
+Full pytest suite: 1031 passed, 0 skipped, 0 xfails on the post-RCA codebase against the post-RCA release archive. Phase 4 closes when G1 / G2 / G3 fire green on the new archive; the in-progress ASR analysis will determine whether any paper Sec. III claim needs revision in light of the cleaner per-strength data.

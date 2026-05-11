@@ -479,12 +479,20 @@ def compute_per_cell_metrics(
     recovery_per_seed: list[int] = []
     seeds: list[int] = []
 
+    # Sprint 7-RCA-B1: pass strength_value explicitly so the attacked
+    # leg is restricted to the requested point on the strength grid.
+    # The null leg is auto-filtered to strength=0.0 inside the
+    # iterator. Without this, multi-strength cells were collapsed
+    # to a single first-write-wins shard per seed -- the strength=0
+    # no-op shard -- making every "attack" measurement in
+    # per_attack_metrics.json actually a measurement of the null leg.
     for pair in iter_paired_legs(
         release,
         channel=channel,
         attack=attack,
         baseline=baseline,
         null_attack=null_attack,
+        strength_value=float(strength_value) if strength_value is not None else None,
     ):
         seeds.append(pair.seed)
         attacked = pair.attacked_columns

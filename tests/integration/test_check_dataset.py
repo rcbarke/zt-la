@@ -1014,11 +1014,12 @@ class TestGateB:
 
 
 class TestRunAllGates:
-    def test_run_all_returns_seven_results(self, tmp_path: Path) -> None:
+    def test_run_all_returns_eight_results(self, tmp_path: Path) -> None:
         path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[])
         results, manifest = check_dataset.run_all_gates(path)
-        # 7 gates total
-        assert len(results) == 7
+        # 8 gates total: Phase-3 gates (a)-(g) plus Sprint 7-RCA-B2
+        # gate (h) scenario_id_uniqueness.
+        assert len(results) == 8
         assert manifest["sweep_name"] == "synth"
 
     def test_writes_report_with_summary(self, tmp_path: Path) -> None:
@@ -1029,12 +1030,13 @@ class TestRunAllGates:
         assert report_path.is_file()
         report = json.loads(report_path.read_text(encoding="utf-8"))
         # Sprint 8.3: gates (c), (d), (g) FAIL (rather than SKIP) on
-        # missing-data conditions. The pass+skip+fail sum is the
+        # missing-data conditions. Sprint 7-RCA-B2: gate (h) is added
+        # to bring the total to 8. The pass+skip+fail sum is the
         # right invariant -- every gate emits exactly one result.
         total = (
             report["summary"]["passed"] + report["summary"]["skipped"] + report["summary"]["failed"]
         )
-        assert total == 7
+        assert total == 8
         assert "gates" in report
 
     def test_main_returns_one_when_required_data_missing(self, tmp_path: Path) -> None:

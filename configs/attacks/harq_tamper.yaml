@@ -9,10 +9,26 @@
 # and matches the "HARQ-coupled threat surface" framing in the
 # Closing the Loop threat model (Sec. III).
 #
+# Sprint 7-RCA-B2: scenario_id-precision dependency
+# -------------------------------------------------
+# The pre-RCA scenario_id formatter used ``f"{strength_value:.1f}"``
+# unconditionally. Under that formatter, ``p_flip in {0.05, 0.10,
+# 0.15}`` all rendered as ``"p_flip_0p1"`` -- a silent three-way
+# collision that wrote three distinct shards to the same filename
+# and corrupted the v1 manifest with 105 duplicate scenario_ids
+# (see DEVELOPMENT.md for the full RCA). The fixed formatter in
+# ``src/harness/sweep.py`` -- ``_format_strength_value`` -- uses
+# the minimum decimal precision that round-trips through
+# ``float()``, so 0.05 / 0.10 / 0.15 now render as
+# ``p_flip_0p05`` / ``p_flip_0p1`` / ``p_flip_0p15`` respectively.
+# The grid below is unchanged; only the on-disk filenames and
+# scenario_id strings shift for the three collision points.
+#
 # References
 # ----------
 # * src/attacks/harq_tamper.py :: HARQTamperAttack
 # * src/harness/schema.py :: ATTACK_LABEL_REGISTRY[5] = "harq_tamper"
+# * src/harness/sweep.py :: _format_strength_value
 # =============================================================================
 
 name: harq_tamper

@@ -1375,6 +1375,91 @@ def gate_g_bit_equality(
 
 
 # ---------------------------------------------------------------------------
+# Gate (h): scenario_id uniqueness (Sprint 7-RCA-B2)
+# ---------------------------------------------------------------------------
+
+
+def gate_h_scenario_id_uniqueness(
+    manifest: dict[str, Any],
+    *,
+    manifest_dir: Path,  # -- signature uniformity with the other gates
+) -> GateResult:
+    """Assert that every ``scenario_id`` in the manifest is unique.
+
+    Sprint 7-RCA-B2 added this gate after a post-mortem revealed
+    that the v1 release shipped with 105 duplicate ``scenario_id``
+    values, all in ``harq_tamper`` at ``p_flip in {0.05, 0.10, 0.15}``.
+    The pre-RCA scenario_id formatter used ``f"{strength_value:.1f}"``
+    unconditionally, which collapsed those three distinct strengths
+    to the string ``"p_flip_0p1"``. The harness wrote three distinct
+    shards to one filesystem path; two of three shards' data was
+    overwritten and lost. The fix lives in
+    :func:`harness.sweep._format_strength_value` (uses minimum
+    precision that round-trips through ``float()``) and in
+    :func:`scripts.01_generate_wheatley_csi.write_manifest` (raises
+    at write time). This gate is the post-hoc check that the
+    fix took.
+
+    A passing gate (h) is a precondition for any Phase-4 emitter
+    output to be trustworthy: if two scenarios share a
+    ``scenario_id``, the impact module's seed-keyed dictionaries
+    silently keep only one of them and downstream metric tables
+    encode whichever survived.
+
+    Pass condition
+    --------------
+    Every entry in ``manifest["scenarios"]`` has a unique
+    ``scenario_id``. Errored scenarios (``error != None``) are
+    included in the uniqueness check because the harness writes
+    one manifest entry per dispatched scenario regardless of
+    success.
+
+    Failure detail
+    --------------
+    On failure, the gate reports up to 50 duplicate-id groups
+    with the per-duplicate ``scenario_tuple`` so the operator can
+    spot whether the collision is a formatter regression, a
+    sweep-config typo, or a manual manifest hand-edit.
+    """
+    id_to_entries: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for entry in manifest.get("scenarios", []):
+        sid = entry.get("scenario_id", "")
+        id_to_entries[sid].append(entry)
+
+    duplicate_groups: list[dict[str, Any]] = []
+    for sid, entries in id_to_entries.items():
+        if len(entries) <= 1:
+            continue
+        duplicate_groups.append(
+            {
+                "scenario_id": sid,
+                "n_duplicates": len(entries),
+                "tuples": [e.get("scenario_tuple", {}) for e in entries],
+                "shard_paths": sorted({str(e.get("shard_path", "")) for e in entries}),
+                "shard_sha256s": sorted({str(e.get("shard_sha256", "")) for e in entries}),
+            }
+        )
+
+    n_total = sum(len(v) for v in id_to_entries.values())
+    n_unique = len(id_to_entries)
+    passed = not duplicate_groups
+    return GateResult(
+        name="h_scenario_id_uniqueness",
+        passed=passed,
+        message=(
+            f"checked {n_total} manifest entries; "
+            f"{n_unique} unique scenario_ids; "
+            + ("all unique" if passed else f"{len(duplicate_groups)} duplicate group(s)")
+        ),
+        details={
+            "n_total": n_total,
+            "n_unique": n_unique,
+            "duplicate_groups": duplicate_groups[:50],
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
 # Gate runner
 # ---------------------------------------------------------------------------
 
@@ -1390,6 +1475,7 @@ _GATE_FUNCS: dict[
     "e": gate_e_jain_fairness,
     "f": gate_f_manifest_checksum,
     "g": gate_g_bit_equality,
+    "h": gate_h_scenario_id_uniqueness,
 }
 
 

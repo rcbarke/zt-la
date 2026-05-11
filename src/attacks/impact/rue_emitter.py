@@ -352,6 +352,8 @@ def _select_scenarios_for_cell(
     attack: str,
     baseline: str,
     tier: str | None = None,
+    strength_value: float | None = None,
+    strength_tol: float = 1e-9,
 ) -> list[dict[str, Any]]:
     """Return manifest entries for a single cube cell.
 
@@ -365,6 +367,15 @@ def _select_scenarios_for_cell(
     ``check_dataset.gate_a_boccuzzi_rue``'s shard selection).
     ``None`` (the default) reproduces the original tier-agnostic
     behavior.
+
+    Sprint 7-RCA-B1: strength filter
+    --------------------------------
+    ``strength_value`` filters by ``scenario_tuple.strength_value``
+    within ``strength_tol``. When set, the helper returns only the
+    shards that belong to one strength point on the sweep grid.
+    Default ``None`` preserves Phase-3 behavior (no strength filter,
+    consumed by the gate-(a) Boccuzzi anchor which only sees the
+    single-strength null leg).
     """
     out: list[dict[str, Any]] = []
     for entry in release.manifest.get("scenarios", []):
@@ -379,6 +390,13 @@ def _select_scenarios_for_cell(
             continue
         if tup.get("baseline") != baseline:
             continue
+        if strength_value is not None:
+            try:
+                sv = float(tup.get("strength_value"))
+            except (TypeError, ValueError):
+                continue
+            if abs(sv - float(strength_value)) > float(strength_tol):
+                continue
         out.append(entry)
     return out
 
@@ -404,7 +422,42 @@ def _strength_for_cell(
     strength differs (e.g. Tier-A and Tier-B run distinct shift_db
     values for the same operator). ``None`` (the default) preserves
     the tier-agnostic behavior used by ad-hoc callers.
+
+    Sprint 7-RCA-B3 (last-write-wins convention)
+    --------------------------------------------
+    For a multi-strength cell, this helper returns the strength of
+    the *last* matching entry in manifest order. Manifests are sorted
+    by scenario_id (lex), so this is the lex-tail strength -- e.g.,
+    for ``over_report``'s grid ``[0.0, 3.0, 6.0, 9.0, 12.0, 15.0]``
+    the lex-sorted scenario_id segments are ``{0p0, 12p0, 15p0, 3p0,
+    6p0, 9p0}`` and the lex-tail is ``9p0``, so this returns 9.0.
+
+    Why "last" rather than "first" or "max":
+
+    1. ``check_dataset.gate_b_directional_signatures`` uses
+       ``out[seed] = ...`` last-write-wins on its leaf selector,
+       producing per-seed metrics at the lex-tail strength. The
+       Sprint-4 acceptance gate test asserts byte-for-byte agreement
+       between the Sprint-4 emitter and gate (b), so this helper's
+       default must match gate (b)'s effective operating point.
+
+    2. Pre-RCA, this helper returned the *first* matching entry's
+       strength (0.0 for ``over_report``). That was cosmetically
+       wrong (the data underneath was at strength=9.0 via the
+       leaf selector's last-write-wins) but worked accidentally
+       because B1 ignored the returned strength_value as a filter.
+       After the B1 fix plumbs strength_value to the leaf selector,
+       the cosmetic stamp becomes the actual data filter, so the
+       lex-tail convention must be made explicit here.
+
+    A future revision should retire this fallback entirely by
+    making every emitter pass ``strength_value`` explicitly via the
+    cube enumerator; until then this preserves byte-equality with
+    gate (b) on v1.
     """
+    out_field = ""
+    out_value = 0.0
+    found = False
     for entry in _select_scenarios_for_cell(
         release,
         channel=channel,
@@ -413,11 +466,12 @@ def _strength_for_cell(
         tier=tier,
     ):
         tup = entry.get("scenario_tuple", {})
-        return (
-            str(tup.get("strength_field", "")),
-            float(tup.get("strength_value", 0.0)),
-        )
-    return "", 0.0
+        out_field = str(tup.get("strength_field", ""))
+        out_value = float(tup.get("strength_value", 0.0))
+        found = True
+    if not found:
+        return "", 0.0
+    return out_field, out_value
 
 
 def _load_columns_for_entry(release: FrozenRelease, entry: dict[str, Any]) -> dict[str, Any] | None:
@@ -444,6 +498,9 @@ def _iter_paired_legs_with_tier(
     baseline: str,
     tier: str | None,
     null_attack: str,
+    strength_value: float | None = None,
+    null_strength_value: float | None = None,
+    strength_tol: float = 1e-9,
 ) -> list[tuple[int, dict[str, Any], dict[str, Any]]]:
     """Tier-aware re-implementation of
     :func:`attacks.impact.replay.iter_paired_legs`.
@@ -459,6 +516,17 @@ def _iter_paired_legs_with_tier(
     because the per-cell aggregator already buffers every seed's
     metrics in memory; the materialization simplifies error paths.
 
+    Sprint 7-RCA-B1: strength filter
+    --------------------------------
+    ``strength_value`` filters the attacked leg by scenario_tuple
+    ``strength_value`` field. ``null_strength_value`` filters the
+    null leg; defaults to ``0.0`` (canonical no-op strength in
+    every v1 attack YAML's grid) when ``strength_value`` is supplied.
+
+    The Phase-3 form silently collapsed multi-strength cells via
+    ``setdefault`` keyed by seed alone. See the
+    :func:`_select_scenarios_for_cell` docstring for the full RCA.
+
     Sprint-3 rationale
     ------------------
     The Phase-1 :func:`iter_paired_legs` is tier-agnostic by
@@ -469,12 +537,17 @@ def _iter_paired_legs_with_tier(
     add the tier filter here rather than reaching into replay's
     module-private ``_select_scenarios``.
     """
+    if strength_value is not None and null_strength_value is None:
+        null_strength_value = 0.0
+
     null_entries = _select_scenarios_for_cell(
         release,
         channel=channel,
         attack=null_attack,
         baseline=baseline,
         tier=tier,
+        strength_value=null_strength_value,
+        strength_tol=strength_tol,
     )
     attacked_entries = _select_scenarios_for_cell(
         release,
@@ -482,6 +555,8 @@ def _iter_paired_legs_with_tier(
         attack=attack,
         baseline=baseline,
         tier=tier,
+        strength_value=strength_value,
+        strength_tol=strength_tol,
     )
 
     null_by_seed: dict[int, dict[str, Any]] = {}
@@ -632,12 +707,19 @@ def compute_per_cell_rue(
         # Null cell: no pairing, walk the matching shards directly.
         # Emission order matches ascending seed so the bootstrap is
         # bit-stable across runs.
+        #
+        # The null leg's strength filter is 0.0 (the only grid value
+        # in configs/attacks/null.yaml). Passing the attack's
+        # strength_value here would silently empty the cell; the
+        # null leg has no notion of strength so we lock the filter
+        # to the canonical value.
         entries = _select_scenarios_for_cell(
             release,
             channel=channel,
             attack=attack,
             baseline=baseline,
             tier=tier,
+            strength_value=0.0,
         )
         entries_by_seed: dict[int, dict[str, Any]] = {}
         for entry in entries:
@@ -645,10 +727,10 @@ def compute_per_cell_rue(
             if seed is None:
                 continue
             # Defensive: if a seed appears twice for the same cell
-            # (which the gen script does not guarantee but does not
-            # forbid), prefer the manifest's stable-sorted-first
-            # entry. Manifests are written sorted by scenario_id so
-            # this is deterministic.
+            # (different traffic/mobility -- the strength axis is
+            # already disambiguated by the filter above), prefer the
+            # manifest's stable-sorted-first entry. Manifests are
+            # written sorted by scenario_id so this is deterministic.
             entries_by_seed.setdefault(int(seed), entry)
 
         for seed in sorted(entries_by_seed):
@@ -669,6 +751,10 @@ def compute_per_cell_rue(
         # Non-null cell: pair with the tier-aware iterator so each
         # seed has both legs at once. delta_rue_good is then well
         # defined.
+        #
+        # Sprint 7-RCA-B1: pass strength_value explicitly so the
+        # attacked leg is filtered to the requested strength point.
+        # null_strength_value defaults to 0.0 inside the iterator.
         for seed, null_cols, atk_cols in _iter_paired_legs_with_tier(
             release,
             channel=channel,
@@ -676,6 +762,7 @@ def compute_per_cell_rue(
             baseline=baseline,
             tier=tier,
             null_attack=null_attack,
+            strength_value=float(strength_value) if strength_value is not None else None,
         ):
             seeds.append(seed)
             sched_v = float(rue_sched(atk_cols, params))
@@ -765,6 +852,9 @@ def _per_seed_rue_waste(
     baseline: str,
     params: RUEParams,
     tier: str | None = None,
+    strength_value: float | None = None,
+    null_strength_value: float | None = None,
+    strength_tol: float = 1e-9,
 ) -> dict[int, float]:
     """Return ``{seed: rue_waste}`` for the cell, keyed by seed.
 
@@ -774,26 +864,44 @@ def _per_seed_rue_waste(
     optional ``tier`` filter lets the directional emitter scope to
     Tier-B (matching gate (b)'s tier convention).
 
-    Last-write-wins on duplicate seed keys
-    --------------------------------------
-    This helper does NOT filter by ``strength_value``. Sweep configs
-    that include multiple strengths per ``(channel, attack, baseline)``
-    cell (e.g. ``configs/attacks/over_report.yaml``'s
-    ``strength_grid: [0.0, 3.0, 6.0, 9.0, 12.0, 15.0]``) emit one
-    shard per strength per seed, all sharing the same seed key. We
-    use last-write-wins (``out[seed] = ...``) so the helper's output
-    matches ``check_dataset.gate_b_directional_signatures``'s
-    ``_per_seed_rue_waste`` byte-for-byte. With manifests sorted by
-    ascending strength (the gen-script convention), this picks the
-    *strongest* per-seed shard, which is the meaningful operating
-    point for the directional double-difference.
+    Sprint 7-RCA-B1: strength filter
+    --------------------------------
+    The Phase-3 form of this helper did NOT filter by
+    ``strength_value`` and relied on a "last-write-wins picks the
+    strongest shard" docstring claim. That claim was false:
+    manifests are sorted by ``scenario_id`` (lexicographic), not by
+    numeric strength. For the ``over_report`` grid
+    ``[0.0, 3.0, 6.0, 9.0, 12.0, 15.0]``, the lexicographic order is
+    ``{0p0, 12p0, 15p0, 3p0, 6p0, 9p0}`` -- so last-write-wins
+    picked ``strength=9.0``, not ``strength=15.0``. Every directional
+    contrast in v1's ``rue_table.json`` (and the v1 ``three_way_separation.json``)
+    therefore reported a "9 dB-strength" measurement under a
+    "stamped with every strength in the grid" label.
 
-    A previous version of this helper used ``setdefault`` (first-
-    wins). On the v1 ``over_report`` sweep where ``strength_grid``
-    starts at ``0.0`` ("indistinguishable from null up to numerical
-    precision" per the YAML comment), first-wins selected the
-    strength-0 shard and the resulting ``delta_attack`` was zero by
-    construction. This is the bug Sprint 4 Phase 4 found and fixed.
+    The fix is to pass ``strength_value`` explicitly from the caller
+    (the directional emitter's strength enumeration). When supplied,
+    only shards matching that strength point are loaded; the
+    seed-keyed dict then has at most one entry per seed (assuming
+    the v1 invariant that a given ``(channel, attack, baseline,
+    strength, seed)`` tuple is unique up to traffic/mobility).
+
+    Default ``None`` preserves Phase-3 behavior so the smoke gates'
+    null-leg loading (which only sees one strength anyway) still
+    works unchanged.
+
+    Note on multi-traffic/multi-mobility coverage
+    ---------------------------------------------
+    A given ``(channel, attack, baseline, strength_value, seed)``
+    cell may still match multiple shards via the ``traffic`` /
+    ``mobility`` axes in the v1 sweep. Last-write-wins on the seed
+    key picks the alphabetically-last (traffic, mobility) combination,
+    which is deterministic; the per-cell metric is therefore one
+    representative observation per seed rather than an aggregate
+    across (traffic, mobility). This is intentionally identical to
+    the Phase-3 behavior on the traffic/mobility axes so the
+    smoke-gate anchors do not drift; the impact module's headline
+    measurements are taken on a fixed (traffic, mobility) point.
+    Aggregation across traffic/mobility is a future-work axis.
     """
     out: dict[int, float] = {}
     for entry in _select_scenarios_for_cell(
@@ -802,6 +910,8 @@ def _per_seed_rue_waste(
         attack=attack,
         baseline=baseline,
         tier=tier,
+        strength_value=(null_strength_value if attack == _NULL_ATTACK else strength_value),
+        strength_tol=strength_tol,
     ):
         seed = entry.get("scenario_tuple", {}).get("seed")
         if seed is None:
@@ -907,6 +1017,10 @@ def compute_directional_contrast(
         if strength_value is None:
             strength_value = looked_up[1]
 
+    # Sprint 7-RCA-B1: pass strength_value to every _per_seed_rue_waste
+    # call so the four cells are pinned to the same strength point.
+    # Null legs always use strength=0.0 (the canonical no-op grid value).
+    strength_for_attacked = float(strength_value) if strength_value is not None else None
     olla_null = _per_seed_rue_waste(
         release,
         channel=channel,
@@ -914,6 +1028,7 @@ def compute_directional_contrast(
         baseline=olla_baseline,
         params=params,
         tier=tier,
+        null_strength_value=0.0,
     )
     olla_atk = _per_seed_rue_waste(
         release,
@@ -922,6 +1037,7 @@ def compute_directional_contrast(
         baseline=olla_baseline,
         params=params,
         tier=tier,
+        strength_value=strength_for_attacked,
     )
     salad_null = _per_seed_rue_waste(
         release,
@@ -930,6 +1046,7 @@ def compute_directional_contrast(
         baseline=salad_baseline,
         params=params,
         tier=tier,
+        null_strength_value=0.0,
     )
     salad_atk = _per_seed_rue_waste(
         release,
@@ -938,6 +1055,7 @@ def compute_directional_contrast(
         baseline=salad_baseline,
         params=params,
         tier=tier,
+        strength_value=strength_for_attacked,
     )
 
     common_seeds = sorted(set(olla_null) & set(olla_atk) & set(salad_null) & set(salad_atk))

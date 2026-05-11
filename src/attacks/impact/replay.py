@@ -535,8 +535,11 @@ def _select_scenarios(
     channel: str,
     attack: str,
     baseline: str,
+    strength_value: float | None = None,
+    strength_tol: float = 1e-9,
 ) -> list[dict[str, Any]]:
-    """Filter the release's scenarios by ``(channel, attack, baseline)``.
+    """Filter the release's scenarios by ``(channel, attack, baseline)``
+    and, optionally, by ``strength_value``.
 
     Errored scenarios (``error != None``) are excluded. The Phase-4
     paired-leg iterator demands both legs be uncorrupted; an errored
@@ -545,6 +548,37 @@ def _select_scenarios(
     metric table that wants only Tier-B should filter the iterator's
     output downstream, since the iterator is also used by Phase-4
     Sprint 4 / 5 cells that span tiers.
+
+    Sprint 7-RCA-B1: strength filter
+    --------------------------------
+    The Phase-3 form of this helper filtered only by
+    ``(channel, attack, baseline)``. When the manifest contains
+    multiple strengths per ``(channel, attack, baseline, seed)``
+    -- which it does for every multi-strength attack in v1 --
+    the downstream ``setdefault``-based seed bucketing in
+    :func:`iter_paired_legs` collapsed all 6 strengths down to a
+    single shard per seed. With manifest order sorted lexicographically
+    by ``scenario_id``, ``setdefault`` (first-write-wins) picked the
+    ``strength_value == 0.0`` shard -- which is the no-op leg, indistinguishable
+    from ``null`` up to numerical precision. Every "attack" measurement
+    on the v1 release was therefore reading the no-op leg.
+
+    The strength filter is opt-in (default ``None`` preserves Phase-3
+    behavior for the smoke gates that rely on it). All Phase-4
+    impact emitters pass ``strength_value`` explicitly.
+
+    Parameters
+    ----------
+    strength_value
+        If non-None, retain only scenarios whose
+        ``scenario_tuple.strength_value`` equals this value within
+        ``strength_tol``. Float comparison is done with an absolute
+        tolerance to defend against ``yaml.safe_load`` quantization
+        (e.g., 0.1 parsed as the nearest binary fraction).
+    strength_tol
+        Absolute tolerance for the strength match. Default ``1e-9``
+        is safe for every v1 strength grid (the closest pair of
+        distinct values is ``0.05`` vs ``0.10``, a gap of 0.05).
     """
     out: list[dict[str, Any]] = []
     for entry in release.manifest.get("scenarios", []):
@@ -557,6 +591,13 @@ def _select_scenarios(
             continue
         if tup.get("baseline") != baseline:
             continue
+        if strength_value is not None:
+            try:
+                sv = float(tup.get("strength_value"))
+            except (TypeError, ValueError):
+                continue
+            if abs(sv - float(strength_value)) > float(strength_tol):
+                continue
         out.append(entry)
     return out
 
@@ -588,6 +629,9 @@ def iter_paired_legs(
     attack: str,
     baseline: str,
     null_attack: str = "null",
+    strength_value: float | None = None,
+    null_strength_value: float | None = None,
+    strength_tol: float = 1e-9,
 ) -> Iterator[PairedLegResult]:
     """Yield ``(null leg, attacked leg)`` pairs for a fixed cell.
 
@@ -602,6 +646,16 @@ def iter_paired_legs(
     Pairs are yielded in ascending seed order so the resulting
     per-seed difference vectors are deterministically ordered, which
     is required for bit-stable bootstrap CIs across runs.
+
+    Sprint 7-RCA-B1: strength filter
+    --------------------------------
+    ``strength_value`` filters the attacked leg by the matching
+    scenario_tuple field. ``null_strength_value`` filters the null
+    leg; defaults to ``0.0`` (the canonical no-op null leg in every
+    v1 attack YAML) when ``strength_value`` is supplied. Both default
+    to ``None`` for backward compatibility with smoke gates that
+    pre-filter scenarios at the manifest layer; new Phase-4 callers
+    pass ``strength_value`` explicitly.
 
     Parameters
     ----------
@@ -619,6 +673,18 @@ def iter_paired_legs(
         exposed as a parameter only because future sprints may want
         to use a non-null reference leg (e.g. a defended baseline)
         and the iterator's contract is otherwise identical.
+    strength_value
+        If non-None, restrict the attacked leg to scenarios whose
+        ``strength_value`` matches this value (within
+        ``strength_tol``). The Phase-4 emitters always pass this
+        explicitly so multi-strength cells are not collapsed.
+    null_strength_value
+        Strength filter for the null leg. If
+        ``strength_value is not None`` and this is ``None``, defaults
+        to ``0.0`` (the canonical null grid value in every v1
+        ``configs/attacks/<name>.yaml``).
+    strength_tol
+        Absolute tolerance for the strength filter comparisons.
 
     Yields
     ------
@@ -628,17 +694,24 @@ def iter_paired_legs(
         Phase-4 sprint budget tolerates it (the dominant cost is the
         bootstrap CI evaluation, not h5py I/O).
     """
+    if strength_value is not None and null_strength_value is None:
+        null_strength_value = 0.0
+
     null_entries = _select_scenarios(
         release,
         channel=channel,
         attack=null_attack,
         baseline=baseline,
+        strength_value=null_strength_value,
+        strength_tol=strength_tol,
     )
     attacked_entries = _select_scenarios(
         release,
         channel=channel,
         attack=attack,
         baseline=baseline,
+        strength_value=strength_value,
+        strength_tol=strength_tol,
     )
 
     null_by_seed: dict[int, dict[str, Any]] = {}

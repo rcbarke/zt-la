@@ -55,6 +55,7 @@ import yaml
 __all__ = [
     "ScenarioSpec",
     "SweepLoadError",
+    "_format_strength_value",
     "load_component_yaml",
     "load_sweep_yaml",
     "materialize_sweep",
@@ -315,6 +316,66 @@ def load_sweep_yaml(path: Path) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _format_strength_value(strength_value: float | int) -> str:
+    """Format a strength value for inclusion in a scenario_id.
+
+    Integers render as plain decimals (``1`` -> ``"1"``). Floats use
+    the *minimum precision that round-trips* via float() comparison:
+    a value formatted to ``.1f`` is preferred so canonical sweep
+    grids like ``9.0`` continue to render as ``"9.0"`` (byte-identical
+    to Phase-3 v1 IDs); values that cannot be expressed at ``.1f``
+    without collision -- e.g., ``0.05``, ``0.10``, and ``0.15`` all
+    map to ``"0.1"`` -- are escalated to ``.2f``, ``.3f``, ``.4f``,
+    then a ``.6g`` fallback for pathological binary-fraction inputs.
+
+    Sprint 7-RCA-B2 rationale
+    -------------------------
+    The Phase-3 formatter used ``f"{strength_value:.1f}"``
+    unconditionally for floats. The v1 ``harq_tamper`` grid
+    ``[0.0, 0.05, 0.10, 0.15, 0.25, 0.50]`` exposed the silent
+    failure: three distinct strengths collapsed to the same
+    ``p_flip_0p1`` segment, three manifest entries referenced one
+    filesystem location, and two of three shards' data was
+    overwritten and lost. The min-round-trip rule prevents this
+    by construction; the manifest-write duplicate detector
+    (``scripts/01_generate_wheatley_csi.py``) makes any future
+    regression fail fast.
+
+    Backward compatibility
+    ----------------------
+    For every Phase-3 v1 strength_grid except ``harq_tamper``, the
+    new formatter produces byte-identical output to ``.1f``:
+
+    * ``0.0`` -> ``"0.0"`` (same)
+    * ``3.0``, ``6.0``, ..., ``15.0`` -> ``"3.0"`` etc. (same)
+    * Integer grids ``[0, 1, 2, 3]`` (ri_inflate, ri_deflate) -> ``"0"`` etc. (same)
+
+    The only IDs that change are ``harq_tamper`` at ``p_flip in
+    {0.05, 0.10, 0.15}`` -- which had to change because those three
+    were colliding under ``.1f`` and were the source of the data
+    loss. v1 manifest bit-equality holds for everything else.
+    """
+    # bool is a subclass of int. The pre-RCA formatter sent bool
+    # through the int branch (``isinstance(True, float)`` is False
+    # so the original ``else: str(int(...))`` branch was hit). We
+    # preserve that behavior here: ``True`` -> ``"1"``,
+    # ``False`` -> ``"0"``. No v1 attack YAML uses bools as a
+    # strength_grid element, but the test suite asserts this
+    # contract so a future change cannot drift it without flagging.
+    if isinstance(strength_value, int):
+        return str(int(strength_value))
+    v = float(strength_value)
+    for precision in (1, 2, 3, 4):
+        candidate = f"{v:.{precision}f}"
+        if float(candidate) == v:
+            return candidate
+    # Pathological binary-fraction input (e.g., 0.1 + 0.2). ``.6g``
+    # is filesystem-safe after _sanitize_id (the only non-alnum
+    # characters it can emit are ``.`` -> ``_`` and ``-`` -> ``_``
+    # for negative values).
+    return f"{v:.6g}"
+
+
 def scenario_id(
     *,
     tier: str,
@@ -332,9 +393,11 @@ def scenario_id(
     """Build the canonical scenario-ID string.
 
     Filesystem-safe: only ``[A-Za-z0-9_]`` characters appear in the
-    output. Strength values are formatted to one decimal for floats
-    (``9.0`` -> ``"9p0"``) and as integers for ints (``1`` ->
-    ``"1"``); the ``strength_field`` prefix disambiguates the unit.
+    output. Strength values are formatted via
+    :func:`_format_strength_value`, which picks the minimum decimal
+    precision that round-trips through ``float()`` so values like
+    ``0.05`` cannot collide with ``0.10`` and ``0.15``. The
+    ``strength_field`` prefix disambiguates the unit.
 
     Sprint 8 adds two optional axes for the multi-UE block. The
     ``num_ues`` and ``allocator`` segments are **only** appended
@@ -342,10 +405,7 @@ def scenario_id(
     stays byte-identical to its pre-Sprint-8 form (the bit-equality
     anchor in gate (g) is preserved).
     """
-    if isinstance(strength_value, float):
-        sval = f"{strength_value:.1f}"
-    else:
-        sval = f"{int(strength_value)}"
+    sval = _format_strength_value(strength_value)
     parts = [
         f"tier{tier}",
         f"ch_{channel}",
