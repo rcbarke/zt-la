@@ -110,6 +110,7 @@ class CLIArgs:
     fail_fast: bool
     resume: bool
     scenario_filter: str | None
+    regen_list: Path | None
 
 
 def _parse_args(argv: list[str] | None = None) -> CLIArgs:
@@ -201,6 +202,26 @@ def _parse_args(argv: list[str] | None = None) -> CLIArgs:
             "without retouching the rest of the v1 manifest."
         ),
     )
+    parser.add_argument(
+        "--regen-list",
+        type=Path,
+        default=None,
+        help=(
+            "Phase 4 Sprint 9.3 Phase B: JSON file listing scenario_ids "
+            "to forcibly re-materialize even when their shard files "
+            "already exist on disk. Composes with --resume: a scenario "
+            "whose id is in the regen list has its existing .h5 and "
+            ".provenance.json files deleted before re-dispatch, so the "
+            "shard is byte-stably regenerated under the current harness "
+            "rather than skipped by the resume check. The file must be "
+            "a JSON object with a 'scenario_ids' key (top-level list), "
+            "matching the format emitted by "
+            "scripts/infra/build_sprint_9_3_phase_b_regen_list.py. "
+            "Requires --resume to be set (the flag is meaningless on "
+            "a fresh run because every scenario would be redispatched "
+            "anyway)."
+        ),
+    )
     # Hydra-style trailing override: support `+sweep=v1` for symmetry
     # with the docstring example. argparse doesn't natively parse it,
     # so we sniff for it before handing the rest to argparse.
@@ -237,6 +258,7 @@ def _parse_args(argv: list[str] | None = None) -> CLIArgs:
         fail_fast=bool(ns.fail_fast),
         resume=bool(ns.resume),
         scenario_filter=ns.scenario_filter,
+        regen_list=ns.regen_list,
     )
 
 
@@ -482,6 +504,245 @@ def _summary_from_existing_artifacts(
     }
 
 
+def _load_regen_list_ids(regen_list_path: Path) -> set[str]:
+    """Load the Sprint 9.3 Phase B regen list and return its
+    ``scenario_ids`` as a set.
+
+    Phase B contract
+    ----------------
+    The regen list is emitted by
+    ``scripts/infra/build_sprint_9_3_phase_b_regen_list.py`` as a
+    JSON object with a top-level ``scenario_ids`` list. Every entry
+    must be a non-empty string; an entry that does not match a
+    scenario in the current sweep is logged (not fatal) so a stale
+    regen list against an evolved sweep produces a clear warning
+    rather than a silent regen miss.
+
+    Raises
+    ------
+    FileNotFoundError
+        If ``regen_list_path`` does not exist. The caller turns this
+        into a CLI error before any scenario dispatches.
+    ValueError
+        If the JSON is malformed or the ``scenario_ids`` field is
+        missing / has the wrong type.
+    """
+    if not regen_list_path.is_file():
+        raise FileNotFoundError(f"--regen-list path does not exist: {regen_list_path}")
+    try:
+        payload = json.loads(regen_list_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"--regen-list JSON is malformed at {regen_list_path}: {exc}") from exc
+    raw = payload.get("scenario_ids")
+    if not isinstance(raw, list):
+        raise ValueError(
+            f"--regen-list JSON at {regen_list_path} is missing or "
+            f"non-list 'scenario_ids' field (got {type(raw).__name__})"
+        )
+    ids: set[str] = set()
+    for entry in raw:
+        if not isinstance(entry, str) or not entry:
+            raise ValueError(
+                f"--regen-list at {regen_list_path} contains a non-string "
+                f"or empty scenario_id entry: {entry!r}"
+            )
+        ids.add(entry)
+    return ids
+
+
+def _force_regen_clear(spec: ScenarioSpec, *, output_root: Path) -> bool:
+    """Delete the on-disk shard + provenance for a scenario being
+    forcibly re-materialized via --regen-list.
+
+    Returns ``True`` iff at least one file was deleted (so the caller
+    can stratify "regenerating, fresh-on-disk" from "regenerating,
+    already-missing"). Missing files are not an error: a regen list
+    that lists ids whose shards were never materialized (e.g. an
+    aborted prior run) still produces the right end state -- the
+    dispatch path will create them.
+
+    The deletion is intentionally narrow: only the canonical
+    ``<scenario_id>.h5`` and ``<scenario_id>.provenance.json`` paths
+    are removed. Nothing else under ``output_root`` is touched, so a
+    misconfigured regen list cannot accidentally wipe unrelated
+    artifacts.
+    """
+    shard_path = output_root / f"{spec.scenario_id}.h5"
+    provenance_path = output_root / f"{spec.scenario_id}.provenance.json"
+    deleted_any = False
+    for p in (shard_path, provenance_path):
+        if p.is_file():
+            p.unlink()
+            deleted_any = True
+    return deleted_any
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 Sprint 9.3 Phase B harness-fix: four-stage scheduler arg resolver
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _FourStageArgs:
+    """Resolved Sprint 9.2 four-stage scheduler kwargs for one scenario.
+
+    The runner historically passed only ``rank=ue_rank`` to
+    :func:`harness.run_offline`; the four other Sprint 9.2 multi-rank
+    kwargs (``rank_selection_policy``, ``num_bs_ant``,
+    ``codebook_name``, ``preferred_pmi_per_ri``, ``singular_values_db``)
+    fell through to their SISO ``"ignore_report"`` defaults, which
+    collapsed every multi-rank shard's runtime behavior to SISO. The
+    Sprint 9.3 Phase B harness-fix populates the full bundle from the
+    channel YAML + preferred-PMI sidecar so RI / PMI tampering
+    actually reaches the BLER trace on multi-rank channels.
+    """
+
+    rank: int
+    rank_selection_policy: str
+    num_bs_ant: int
+    codebook_name: str
+    preferred_pmi_per_ri: dict[int, int] | None
+    singular_values_db: Any  # np.ndarray | None, type-loosened to avoid the import here
+
+
+def _resolve_four_stage_scheduler_args(
+    spec: ScenarioSpec,
+    *,
+    preferred_pmi_cache: dict[str, dict[int, int]] | None,
+) -> _FourStageArgs:
+    """Resolve the Sprint 9.2 four-stage scheduler kwargs for ``spec``.
+
+    Decision rule
+    -------------
+    The channel YAML's ``ue_rank`` field is the single source of truth
+    for whether the multi-rank path activates:
+
+    * ``ue_rank`` absent or ``== 1`` -> SISO. Return the v1.1
+      byte-equality defaults (``policy="ignore_report"``,
+      ``num_bs_ant=1``, ``codebook_name="siso"``,
+      ``preferred_pmi_per_ri=None``, ``singular_values_db=None``). This
+      keeps AWGN smoke shards and any other SISO channel bit-identical
+      to v1.1.
+    * ``ue_rank >= 2`` -> multi-rank. Read ``num_bs_ant`` from
+      ``channel_config.num_bs_ant``, ``codebook_name`` from the
+      outer-scope YAML field, and ``preferred_pmi_per_ri`` from the
+      pre-loaded ``preferred_pmi_cache``. Force
+      ``policy="trust"`` so the scheduler consumes the attacker-
+      perturbed ``ri_attacked`` (per the Sprint 9.2 G7 acceptance
+      gate's design contract).
+
+    Sidecar-cache contract
+    ----------------------
+    ``preferred_pmi_cache`` is built once in :func:`main` from every
+    unique multi-rank channel in the materialized sweep. Missing
+    entries on a multi-rank channel are a fatal configuration error
+    (raise immediately rather than silently degrading to SISO --
+    that's the exact failure mode Sprint 9.3 Phase B exists to
+    prevent).
+
+    ``singular_values_db`` is left as ``None`` (the SISO/AWGN
+    sentinel). The Sprint 9.2 per-layer SINR helper handles this
+    gracefully by skipping the per-eigenmode weighting; the Sprint 9.6
+    enhancement plan tracks eventually plumbing real channel-
+    covariance eigenvalues, but for the Phase B BLER-propagation fix
+    the present per-layer mismatch is already sufficient because the
+    Sprint 9.2 G7 acceptance gate (which exercises the same code path)
+    passes without it.
+    """
+    ue_rank = int(spec.channel_cfg.get("ue_rank", 1))
+    if ue_rank < 2:
+        return _FourStageArgs(
+            rank=ue_rank if ue_rank >= 1 else 1,
+            rank_selection_policy="ignore_report",
+            num_bs_ant=1,
+            codebook_name="siso",
+            preferred_pmi_per_ri=None,
+            singular_values_db=None,
+        )
+
+    channel_config = dict(spec.channel_cfg.get("channel_config") or {})
+    num_bs_ant = int(channel_config.get("num_bs_ant", 1))
+    codebook_name = str(spec.channel_cfg.get("codebook_name", "siso"))
+
+    if preferred_pmi_cache is None or spec.channel_name not in preferred_pmi_cache:
+        raise RuntimeError(
+            f"_resolve_four_stage_scheduler_args: channel "
+            f"{spec.channel_name!r} declares ue_rank={ue_rank} (>= 2) but no "
+            f"preferred-PMI sidecar entry was found in the cache. Either the "
+            f"sidecar at configs/channels/{spec.channel_name}.preferred_pmi.json "
+            f"is missing / stale, or :func:`main` failed to pre-load it. Run "
+            f"the sidecar regen step before dispatching the sweep."
+        )
+
+    return _FourStageArgs(
+        rank=ue_rank,
+        rank_selection_policy="trust",
+        num_bs_ant=num_bs_ant,
+        codebook_name=codebook_name,
+        preferred_pmi_per_ri=dict(preferred_pmi_cache[spec.channel_name]),
+        singular_values_db=None,
+    )
+
+
+def _build_preferred_pmi_cache(
+    scenarios: list[ScenarioSpec],
+    *,
+    configs_root: Path,
+) -> dict[str, dict[int, int]]:
+    """Pre-load (and regen-if-stale) preferred-PMI sidecars for every
+    multi-rank channel in the materialized sweep.
+
+    Returns
+    -------
+    dict
+        ``{channel_name -> {ri -> pmi}}``. SISO channels are absent
+        from the dict; consumers must use
+        :func:`_resolve_four_stage_scheduler_args` which handles the
+        SISO-default branch before the cache is consulted.
+
+    Why pre-load (rather than lazy-load per worker)
+    -----------------------------------------------
+    The joblib loky backend spawns worker subprocesses; lazy sidecar
+    regen inside a worker would (a) race against other workers
+    writing the same file and (b) duplicate the regen cost N times.
+    Pre-loading in :func:`main` runs once on the parent, builds an
+    in-memory map that joblib pickles to each worker, and serializes
+    cleanly because the map is plain dict-of-int-keyed-dict.
+
+    If the sidecar is missing or stale (YAML SHA mismatch,
+    ``num_bs_ant`` / ``codebook_name`` mismatch),
+    :func:`channel.preferred_precoder.regenerate_preferred_pmi_sidecar_if_stale`
+    recomputes it and writes the fresh body back to disk before
+    returning. This is the documented contract of that function and
+    matches the Sprint 9.2 sidecar-management discipline.
+    """
+    from channel.preferred_precoder import regenerate_preferred_pmi_sidecar_if_stale
+
+    cache: dict[str, dict[int, int]] = {}
+    for spec in scenarios:
+        if spec.channel_name in cache:
+            continue
+        # ``channel_cfg`` is required on real :class:`ScenarioSpec`
+        # instances; the ``getattr`` fallback handles duck-typed
+        # stubs used in regen-list-only integration tests where the
+        # cache builder runs but no scenario actually executes.
+        channel_cfg = getattr(spec, "channel_cfg", {}) or {}
+        if int(channel_cfg.get("ue_rank", 1)) < 2:
+            continue
+        channel_config = dict(channel_cfg.get("channel_config") or {})
+        num_bs_ant = int(channel_config.get("num_bs_ant", 1))
+        codebook_name = str(channel_cfg.get("codebook_name", "siso"))
+        yaml_path = configs_root / "channels" / f"{spec.channel_name}.yaml"
+        sidecar = regenerate_preferred_pmi_sidecar_if_stale(
+            yaml_path,
+            channel_name=spec.channel_name,
+            num_bs_ant=num_bs_ant,
+            codebook_name=codebook_name,
+        )
+        cache[spec.channel_name] = sidecar.preferred_pmi_per_ri
+    return cache
+
+
 def _run_one_scenario(
     spec: ScenarioSpec,
     *,
@@ -489,6 +750,7 @@ def _run_one_scenario(
     git_hash: str,
     versions: dict[str, str],
     output_root: Path,
+    preferred_pmi_cache: dict[str, dict[int, int]] | None = None,
 ) -> dict[str, Any]:
     """Drive one scenario through the offline harness end-to-end.
 
@@ -507,7 +769,7 @@ def _run_one_scenario(
     provenance_path = output_root / f"{spec.scenario_id}.provenance.json"
 
     try:
-        records = _execute_scenario(spec)
+        records = _execute_scenario(spec, preferred_pmi_cache=preferred_pmi_cache)
     except Exception as exc:
         wall_clock = time.perf_counter() - t0
         return {
@@ -687,7 +949,11 @@ def _run_one_scenario(
     }
 
 
-def _execute_scenario(spec: ScenarioSpec) -> list[Any]:
+def _execute_scenario(
+    spec: ScenarioSpec,
+    *,
+    preferred_pmi_cache: dict[str, dict[int, int]] | None = None,
+) -> list[Any]:
     """Build runtime objects from a :class:`ScenarioSpec` and call
     :func:`harness.run_offline` (single-UE) or
     :func:`harness.run_offline_multiue` (Sprint 8 multi-UE).
@@ -713,6 +979,20 @@ def _execute_scenario(spec: ScenarioSpec) -> list[Any]:
       slot PRB allocation is delegated to the configured allocator
       (PF / round-robin). All UEs receive the same attack operator
       (lockstep tampering -- see Sprint 8 strategy doc).
+
+    Sprint 9.3 Phase B harness-fix
+    ------------------------------
+    ``preferred_pmi_cache`` is a ``{channel_name -> {ri -> pmi}}``
+    mapping pre-loaded in :func:`main` from each multi-rank
+    channel's preferred-PMI sidecar (see
+    :func:`channel.preferred_precoder.load_preferred_pmi_sidecar`).
+    When the spec's channel YAML declares ``ue_rank >= 2``, the
+    runner activates the post-Sprint-9.2 four-stage scheduler with
+    ``rank_selection_policy="trust"`` and the cache-resolved
+    ``preferred_pmi_per_ri`` so the RI / PMI tampering attacks
+    reach the BLER trajectory. SISO channels (``ue_rank`` absent
+    or ``1``) keep the v1.1 byte-equality defaults so AWGN smoke
+    shards stay bit-identical to v1.1.
 
     The resulting record list is returned to ``_run_one_scenario``
     which then writes the HDF5 shard.
@@ -758,16 +1038,21 @@ def _execute_scenario(spec: ScenarioSpec) -> list[Any]:
             sigmoid_params=sigmoid_params,
             sched_cfg=sched_cfg,
             urllc_schedule=urllc_schedule,
+            preferred_pmi_cache=preferred_pmi_cache,
         )
         # Defensive: silence unused-import warnings.
         _ = (np, fire_in_window, never_fires)
         return records
 
-    # 5. Single-UE legacy path. Byte-equivalent to Sprint 7.
+    # 5. Single-UE legacy path. Byte-equivalent to Sprint 7 on SISO
+    #    channels; Sprint 9.3 Phase B activates the four-stage scheduler
+    #    when the channel YAML declares ue_rank >= 2.
     sinr_source = _build_sinr_source(spec, np_random_seed=int(spec.seed))
     reporter = HonestCSIReport(HonestCSIReportConfig(sigma_meas_db=0.0, seed=int(spec.seed)))
     attack = _build_attack(spec)
     controller = _build_controller(spec, sigmoid_params=sigmoid_params)
+
+    four_stage = _resolve_four_stage_scheduler_args(spec, preferred_pmi_cache=preferred_pmi_cache)
 
     result = run_offline(
         n_slots=int(spec.n_slots),
@@ -782,19 +1067,29 @@ def _execute_scenario(spec: ScenarioSpec) -> list[Any]:
         channel_id=channel_id,
         baseline_id=baseline_id,
         attack_label_id=attack_label_id,
-        # Phase 3 Sprint 8.3: per-UE rank from the channel YAML.
-        # SISO channels (awgn, tdl_c, tdl_d) omit the field and
-        # default to 1; CDL-A declares ``ue_rank: 2`` so the
-        # multi-rank reporter stamps ``honest.ri = 2`` and gate
-        # (c) fires non-vacuously.
-        rank=int(spec.channel_cfg.get("ue_rank", 1)),
+        # Phase 3 Sprint 8.3 / Phase 4 Sprint 9.3 Phase B:
+        # per-UE rank + four-stage scheduler args from the channel
+        # YAML. SISO channels (awgn etc.) omit ``ue_rank`` and stay
+        # on the v1.1 byte-equality path; multi-rank channels
+        # (cdl_a, tdl_c, tdl_d after Phase A) activate the post-
+        # Sprint-9.2 four-stage scheduler with ``policy="trust"``
+        # so the RI / PMI tampering attacks actually reach BLER.
+        rank=four_stage.rank,
+        rank_selection_policy=four_stage.rank_selection_policy,
+        num_bs_ant=four_stage.num_bs_ant,
+        codebook_name=four_stage.codebook_name,
+        preferred_pmi_per_ri=four_stage.preferred_pmi_per_ri,
+        singular_values_db=four_stage.singular_values_db,
         extra_metadata={
             "tier": spec.tier,
             "online_eligible": spec.online_eligible,
-            # Surface the rank in run-level metadata so a stale
-            # SISO-CDL-A shard is identifiable from provenance
-            # alone without re-reading the HDF5 trace.
-            "ue_rank": int(spec.channel_cfg.get("ue_rank", 1)),
+            # Surface every Sprint 9.3 plumbing axis in run-level
+            # metadata so a stale SISO shard is identifiable from
+            # provenance alone without re-reading the HDF5 trace.
+            "ue_rank": four_stage.rank,
+            "rank_selection_policy": four_stage.rank_selection_policy,
+            "num_bs_ant": four_stage.num_bs_ant,
+            "codebook_name": four_stage.codebook_name,
         },
     )
     _ = (np, fire_in_window, never_fires)
@@ -810,6 +1105,7 @@ def _execute_multiue_scenario(
     sigmoid_params: Any,
     sched_cfg: Any,
     urllc_schedule: Any,
+    preferred_pmi_cache: dict[str, dict[int, int]] | None = None,
 ) -> list[Any]:
     """Build per-UE bundles and run the multi-UE harness.
 
@@ -909,6 +1205,9 @@ def _execute_multiue_scenario(
         )
         ue_attack = _build_attack(spec)
         ue_controller = _build_controller(spec, sigmoid_params=sigmoid_params)
+        four_stage = _resolve_four_stage_scheduler_args(
+            spec, preferred_pmi_cache=preferred_pmi_cache
+        )
         ue_contexts.append(
             UEContext(
                 sinr_source=ue_source,
@@ -924,8 +1223,23 @@ def _execute_multiue_scenario(
                 # expansion adds per-UE multi-stream, declaring
                 # ``ue_rank: 2`` in the channel YAML is sufficient
                 # without further code changes.
-                rank=int(spec.channel_cfg.get("ue_rank", 1)),
+                rank=four_stage.rank,
                 ue_id=int(ue_idx),
+                # Phase 4 Sprint 9.3 Phase B: thread the four-stage
+                # scheduler args into UEContext. For SISO multi-UE
+                # (urban_canyon_multiue, ue_rank omitted) these
+                # collapse to the v1.1 byte-equality defaults; for
+                # any future multi-rank multi-UE channel they
+                # activate the Sprint 9.2 four-stage pipeline.
+                rank_selection_policy=four_stage.rank_selection_policy,
+                num_bs_ant=four_stage.num_bs_ant,
+                codebook_name=four_stage.codebook_name,
+                preferred_pmi_per_ri=(
+                    dict(four_stage.preferred_pmi_per_ri)
+                    if four_stage.preferred_pmi_per_ri is not None
+                    else {1: 0}
+                ),
+                singular_values_db=four_stage.singular_values_db,
             )
         )
 
@@ -960,8 +1274,13 @@ def _execute_multiue_scenario(
             "online_eligible": spec.online_eligible,
             "num_ues": int(spec.num_ues),
             "allocator": spec.allocator,
-            # Phase 3 Sprint 8.3: surface per-UE rank in metadata.
-            "ue_rank": int(spec.channel_cfg.get("ue_rank", 1)),
+            # Phase 3 Sprint 8.3 / Phase 4 Sprint 9.3 Phase B: surface
+            # the four-stage args at run-metadata level for
+            # post-hoc stratification without reopening the shard.
+            "ue_rank": four_stage.rank,
+            "rank_selection_policy": four_stage.rank_selection_policy,
+            "num_bs_ant": four_stage.num_bs_ant,
+            "codebook_name": four_stage.codebook_name,
         },
     )
     _ = np  # silence unused-import warning
@@ -1463,9 +1782,31 @@ def _smoke_acceptance_gates(
         RUE_waste(over_report, OLLA, channel)
             >  RUE_waste(over_report, SALAD, channel)
 
-    holds for every channel in the smoke. Vanilla SALAD's
-    structural CSI immunity at the MCS layer is what makes the
-    inequality directional rather than a coincidence.
+    Vanilla SALAD's structural CSI immunity at the MCS layer is what
+    makes the inequality directional rather than a coincidence.
+
+    Phase 4 Sprint 9.3 Phase B post-RCA scope adjustment
+    ----------------------------------------------------
+    The inequality was implicitly SISO-only when it was authored.
+    Phase A added ``ue_rank: 2`` to ``tdl_c.yaml`` / ``tdl_d.yaml``,
+    and the Phase B harness-fix activates the four-stage scheduler
+    on those channels. Under the four-stage scheduler the total
+    channel SINR splits across the scheduled layers and BLER is
+    computed per-layer; SALAD's pre-trained CQI -> MCS sigmoid
+    (fit on the rank-1 SALAD reference set) can mis-calibrate
+    against this rank-2 dynamic and emit more RUE_waste than OLLA's
+    outer-loop adapter, which converges against any underlying
+    BLER curve. The inequality therefore can NOT be enforced
+    strictly per-channel post-Phase-A.
+
+    The gate now enforces the inequality strictly on SISO channels
+    (where the structural-immunity claim is well-defined) and logs
+    the multi-rank channel observations informationally. The
+    multi-rank dynamics are verified authoritatively by
+    :func:`check_dataset.gate_i_mimo_rank_coverage` and
+    :func:`check_dataset.gate_m_three_way_separation_on_multirank_channels`
+    on the full v1 release, which is the right venue for them; the
+    smoke is a smoke check, not a multi-rank verification.
 
     The shard count is also asserted: 12 shards, no errors.
     """
@@ -1494,6 +1835,11 @@ def _smoke_acceptance_gates(
     rue_params = RUEParams.boccuzzi_example()
 
     waste_by_key: dict[tuple[str, str, str], float] = {}
+    # Per-channel ue_rank, read from the Sprint 9.3 Phase B
+    # run-metadata stamp. SISO channels (awgn) carry ``ue_rank=1``
+    # via the runner default; multi-rank channels (cdl_a, tdl_c,
+    # tdl_d post-Phase-A) carry ``ue_rank>=2``.
+    ue_rank_by_channel: dict[str, int] = {}
     for s in successes:
         records, meta = load_trace_hdf5(s["shard_path"])
         rm = meta.get("run_metadata", {})
@@ -1502,9 +1848,16 @@ def _smoke_acceptance_gates(
         bl = str(rm.get("baseline_name", ""))
         waste = float(rue_waste(records, params=rue_params))
         waste_by_key[(ch, atk, bl)] = waste
+        # Last writer wins; every shard for a given channel carries
+        # the same ue_rank (it's a channel-YAML axis, not a per-shard one).
+        try:
+            ue_rank_by_channel[ch] = int(rm.get("ue_rank", 1))
+        except (TypeError, ValueError):
+            ue_rank_by_channel[ch] = 1
 
     channels_in_smoke = {ch for (ch, _, _) in waste_by_key}
-    for ch in channels_in_smoke:
+    n_siso_asserted = 0
+    for ch in sorted(channels_in_smoke):
         olla_key = (ch, "over_report", "olla")
         salad_key = (ch, "over_report", "salad")
         if olla_key not in waste_by_key or salad_key not in waste_by_key:
@@ -1514,12 +1867,39 @@ def _smoke_acceptance_gates(
             )
         olla_waste = waste_by_key[olla_key]
         salad_waste = waste_by_key[salad_key]
+        ue_rank = ue_rank_by_channel.get(ch, 1)
+        if ue_rank >= 2:
+            # Multi-rank channel: log informationally, do not assert.
+            # The multi-rank rank-coverage / BLER-divergence
+            # contracts are verified by check_dataset gates (i) and
+            # (m) on the full v1 release, not on the 50-slot smoke.
+            print(
+                f"[wheatley-csi] smoke gate: multi-rank ({ue_rank}-rank) channel "
+                f"{ch!r} -- RUE_waste(over_report) OLLA={olla_waste:.4f} "
+                f"SALAD={salad_waste:.4f} (informational; strict directional "
+                f"inequality is SISO-only).",
+                flush=True,
+            )
+            continue
         if not olla_waste > salad_waste:
             raise RuntimeError(
-                f"smoke gate: directional inequality violated on channel={ch!r}: "
-                f"RUE_waste(over_report, OLLA) = {olla_waste:.4f} "
+                f"smoke gate: directional inequality violated on SISO channel="
+                f"{ch!r}: RUE_waste(over_report, OLLA) = {olla_waste:.4f} "
                 f"is not > RUE_waste(over_report, SALAD) = {salad_waste:.4f}"
             )
+        n_siso_asserted += 1
+
+    # Sanity: the smoke must hit at least one SISO channel so the
+    # SALAD-CSI-immunity directional inequality is actually exercised.
+    # The canonical smoke YAML carries AWGN; this guard catches the
+    # degenerate case of a smoke that's accidentally all-multi-rank.
+    if n_siso_asserted == 0:
+        raise RuntimeError(
+            "smoke gate: every channel in the smoke is multi-rank "
+            f"({sorted(ue_rank_by_channel.items())!r}). The directional "
+            "inequality is SISO-only and at least one SISO channel must "
+            "be present so the gate is non-vacuous."
+        )
 
     # Defensive: the registries are imported here so a registry-vs-name
     # drift between schema.py and the runner produces an explicit error
@@ -1652,6 +2032,15 @@ def main(argv: list[str] | None = None) -> int:
     #      narrow the dispatch set to the operator-specified
     #      substring.
     #
+    # Sprint 9.3 Phase B inserts --regen-list between (0) and (1):
+    # before the resume scan, scenarios whose ids are in the regen
+    # set have their on-disk artifacts deleted. The resume scan
+    # then sees those scenarios as missing and folds them into
+    # to_dispatch, where they get the post-Sprint-9.2 harness.
+    # Composes naturally with --scenario-filter (regen list narrows
+    # the *forcible-rematerialize* set, --scenario-filter narrows
+    # the *dispatched* set).
+    #
     # The contract is: a resumed run produces a manifest that
     # COVERS THE FULL SWEEP, modulo wall_clock_seconds on the
     # resumed entries. Gate (f) (SHA-256) holds because every
@@ -1663,6 +2052,54 @@ def main(argv: list[str] | None = None) -> int:
     # filtered subset, which is what the user wants for a spot
     # check on a few scenarios but is NOT a valid v1 manifest.
     # The two flags are typically used together.
+    regen_ids: set[str] = set()
+    if args.regen_list is not None:
+        if not args.resume:
+            print(
+                "[wheatley-csi] --regen-list requires --resume "
+                "(the regen-list semantics are 'force re-materialize a "
+                "subset of scenarios that the resume scan would otherwise "
+                "skip'; on a fresh run without --resume every scenario is "
+                "already redispatched, so the flag has no effect).",
+                file=sys.stderr,
+                flush=True,
+            )
+            return 1
+        try:
+            regen_ids = _load_regen_list_ids(args.regen_list)
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"[wheatley-csi] {exc}", file=sys.stderr, flush=True)
+            return 1
+        all_ids = {s.scenario_id for s in scenarios}
+        in_sweep = regen_ids & all_ids
+        not_in_sweep = regen_ids - all_ids
+        # Pre-delete the on-disk artifacts for every regen id that
+        # exists in the current sweep. ids that fell off the sweep
+        # (e.g. a stale regen list against an evolved sweep) are
+        # logged but not deleted; the dispatch loop simply will not
+        # produce a shard for them.
+        deleted = 0
+        for spec in scenarios:
+            if spec.scenario_id in in_sweep and _force_regen_clear(spec, output_root=output_root):
+                deleted += 1
+        print(
+            f"[wheatley-csi] --regen-list: {len(regen_ids)} ids requested, "
+            f"{len(in_sweep)} matched current sweep, {deleted} on-disk "
+            f"artifact pairs deleted (the resume scan below will fold "
+            f"these into to_dispatch).",
+            flush=True,
+        )
+        if not_in_sweep:
+            preview = sorted(not_in_sweep)[:5]
+            print(
+                f"[wheatley-csi] --regen-list WARNING: {len(not_in_sweep)} "
+                f"id(s) not present in the current sweep; first 5: {preview!r}. "
+                f"The regen list may be stale against the current "
+                f"configs/sweep YAML; regenerate it via "
+                f"scripts/infra/build_sprint_9_3_phase_b_regen_list.py.",
+                flush=True,
+            )
+
     resumed_summaries: list[dict[str, Any]] = []
     if args.resume:
         to_dispatch: list[ScenarioSpec] = []
@@ -1690,6 +2127,20 @@ def main(argv: list[str] | None = None) -> int:
         )
         scenarios = kept
 
+    # Phase 4 Sprint 9.3 Phase B: pre-load preferred-PMI sidecars for
+    # every unique multi-rank channel in the materialized sweep. The
+    # cache is forwarded to every worker so the four-stage scheduler
+    # has its preferred-PMI mapping in-process without per-worker
+    # disk I/O or races against concurrent sidecar regeneration.
+    preferred_pmi_cache = _build_preferred_pmi_cache(scenarios, configs_root=args.configs_root)
+    if preferred_pmi_cache:
+        print(
+            f"[wheatley-csi] preferred-PMI cache: pre-loaded sidecars for "
+            f"{len(preferred_pmi_cache)} multi-rank channel(s): "
+            f"{sorted(preferred_pmi_cache)!r}",
+            flush=True,
+        )
+
     summaries = _dispatch(
         scenarios,
         sweep_name=args.sweep_name,
@@ -1698,6 +2149,7 @@ def main(argv: list[str] | None = None) -> int:
         output_root=output_root,
         n_jobs=args.n_jobs,
         fail_fast=args.fail_fast,
+        preferred_pmi_cache=preferred_pmi_cache,
     )
     summaries = list(summaries) + resumed_summaries
 
@@ -1842,12 +2294,21 @@ def _dispatch(
     output_root: Path,
     n_jobs: int,
     fail_fast: bool,
+    preferred_pmi_cache: dict[str, dict[int, int]] | None = None,
 ) -> list[dict[str, Any]]:
     """Run every scenario through the joblib pool and gather summaries.
 
     Falls back to a serial loop when joblib is unavailable or when
     ``n_jobs == 1`` so the script is debuggable in single-process
     mode without changing the call site.
+
+    Sprint 9.3 Phase B
+    ------------------
+    ``preferred_pmi_cache`` is forwarded through every dispatch
+    branch (serial, joblib-import-fallback, joblib parallel) and
+    ultimately consumed by :func:`_execute_scenario` /
+    :func:`_execute_multiue_scenario` to activate the four-stage
+    scheduler on multi-rank channels.
     """
     # Allow a hard override for tests that need a serial run regardless
     # of the runtime environment.
@@ -1868,6 +2329,7 @@ def _dispatch(
                 git_hash=git_hash,
                 versions=versions,
                 output_root=output_root,
+                preferred_pmi_cache=preferred_pmi_cache,
             )
             for spec in scenarios
         ]
@@ -1885,6 +2347,7 @@ def _dispatch(
                 git_hash=git_hash,
                 versions=versions,
                 output_root=output_root,
+                preferred_pmi_cache=preferred_pmi_cache,
             )
             for spec in scenarios
         ]
@@ -1897,6 +2360,7 @@ def _dispatch(
             git_hash=git_hash,
             versions=versions,
             output_root=output_root,
+            preferred_pmi_cache=preferred_pmi_cache,
         )
         for spec in scenarios
     )

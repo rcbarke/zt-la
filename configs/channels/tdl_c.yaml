@@ -6,11 +6,42 @@
 # intrinsically single-link and the SRK CUDA emulator can apply the
 # resulting CIR to its SISO transport stack faithfully.
 #
+# Phase 4 Sprint 9.3 Phase A (rank-2 MIMO axis activation)
+# --------------------------------------------------------
+# TDL-C is upgraded from 1x1 SISO to 2x2 MIMO so the v1 sweep can
+# exercise the spatial-tampering family (ri_inflate, ri_deflate,
+# pmi_randomize) on a Tier-B channel that has full 5-seed coverage.
+# Until Sprint 9.3, only Tier-A's CDL-A could exercise rank > 1
+# (Sprint 8.3 closed the multi-rank harness gap there). The new
+# tier_b_mimo block in configs/sweep/v1.yaml materializes the
+# RI/PMI scenarios on this channel; the standard tier_b block
+# continues to exercise CSI-only attacks on the same channel YAML
+# and inherits rank=2 from this file. Existing v1.1 tier_b shards
+# on disk remain byte-equal under --resume (the rank seam fires
+# only on the new MIMO scenarios that are not yet materialized);
+# a deliberate regen would roll them forward to rank-2 and is
+# out of Phase A's scope.
+#
+# Phase A rank-2 declaration follows the cdl_a.yaml:55 template:
+# ``ue_rank: 2`` stamps onto :class:`harness.offline_runner.UEContext.rank`
+# and threads through the Sprint 9.2 four-stage scheduler (rank
+# selector -> precoder mismatch -> per-layer SINR -> controller).
+# Under rank_selection_policy="trust" (the Sprint 9.3+ default in
+# configs/sweep/v1.yaml), the scheduler trusts the reported RI
+# clipped at [1, max_rank], activating the displaced rank/precoder
+# threat surface that the paper Sec. III claims and that Sprint
+# 9.2's G7 calibration anchors against MILCOM 2025 Fig. 7 case 9.
+#
 # References
 # ----------
 # * src/channel/sionna_models.py :: TDLConfig
 # * src/harness/schema.py :: CHANNEL_REGISTRY[1] = "tdl_c"
+# * src/feedback/csi_report.py :: HonestCSIReport.report(rank=...)
+# * src/link_adaptation/rank_selector.py (Sprint 9.2 Stage 4a)
+# * src/link_adaptation/precoder.py (Sprint 9.2 Stage 4b)
+# * configs/channels/tdl_c.preferred_pmi.json (Sprint 9.2 sidecar)
 # * 3GPP TR 38.901 Sec. 7.7.2 -- TDL profile definitions.
+# * 3GPP TS 38.214 Sec. 5.2.2 -- Type-I single-panel codebook (2-port).
 # =============================================================================
 
 name: tdl_c
@@ -22,6 +53,29 @@ source_family: phy
 tier: B
 online_eligible: true
 
+# Phase 4 Sprint 9.3 Phase A multi-rank declaration. Read by
+# ``scripts/01_generate_wheatley_csi.py::_execute_scenario`` and
+# stamped onto ``UEContext.rank``. Mirrors cdl_a.yaml:55. With
+# ue_rank=2, RIInflateAttack at strength=1 maps honest.ri=2 ->
+# attacked.ri=min(ri_max=4, 2+1)=3; ri_deflate maps honest.ri=2 ->
+# attacked.ri=max(2-strength, 1), producing a non-degenerate
+# rank-drop perturbation. Acceptance gate (i) (Sprint 9.3 Phase A)
+# asserts the rank seam reaches the scheduler (scheduled_rank.max()
+# >= 2) on the new tier_b_mimo shards.
+ue_rank: 2
+
+# Phase 4 Sprint 9.2 -- explicit codebook declaration. Stamped onto
+# ``UEContext.codebook_name``. The type1_2port codebook covers the
+# 2-port BS / 2-port UE configuration declared in channel_config
+# below per 3GPP TS 38.214 Sec. 5.2.2.2.1; this is the smallest
+# codebook for which PMI tampering is non-trivial at rank 1 (4
+# entries) and rank 2 (1 entry, identity-equivalent). The
+# preferred-PMI sidecar at configs/channels/tdl_c.preferred_pmi.json
+# carries the codebook-restricted maximum-likelihood precoder per
+# RI for this geometry; the Sprint 9.2 four-stage scheduler reads
+# it at scenario-materialization time.
+codebook_name: type1_2port
+
 channel_config:
   _target_: channel.sionna_models.TDLConfig
   # NOTE: PyYAML safe_load parses "3.5e9" as a string under YAML 1.1
@@ -30,9 +84,20 @@ channel_config:
   # constructor. See configs/channels/awgn.yaml header comment.
   carrier_frequency: 3.5e+9
   num_ut: 1
-  num_ut_ant: 1
+  # Sprint 9.3 Phase A: 2-port UE (was 1). Matches the type1_2port
+  # PMI codebook above so PMI attacks have a non-trivial codebook
+  # at rank=1 and rank=2.
+  num_ut_ant: 2
   num_bs: 1
-  num_bs_ant: 1
+  # Sprint 9.3 Phase A: 2-port BS array (was 1). 2x2 is the minimum
+  # MIMO geometry that exercises spatial multiplexing on a Tier-B
+  # channel without crossing into the multi-antenna geometry that
+  # SRK's SISO CUDA emulator cannot reproduce online. Tier-B
+  # online-replay scenarios continue to use the standard tier_b
+  # block (CSI-only attacks) at rank=2; SRK SISO replay of a rank-2
+  # trace folds the per-layer SINR back to a scalar before the gNB
+  # scheduler consumes it (Phase 9 SRK bridge concern).
+  num_bs_ant: 2
   model: C
   # delay_spread = 100 ns. Written as 1.0e-7 (math-equivalent) to
   # dodge the same PyYAML scientific-notation issue described on

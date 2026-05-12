@@ -38,6 +38,24 @@ Gate registry
   commit is not currently checked out (i.e. when the
   preflight workflow has not yet repinned HEAD); this is the
   expected mode in CI before freeze.
+* ``(h)`` Scenario-id uniqueness -- every entry in
+  ``manifest["scenarios"]`` carries a unique ``scenario_id``
+  (Sprint 7-RCA-B2 regression anchor).
+* ``(i)`` MIMO rank coverage on tier_b_mimo shards (Sprint
+  9.3 Phase A) -- for each ``(tdl_c, tdl_d) x (ri_inflate,
+  ri_deflate, pmi_randomize)`` cell, at least one shard's
+  ``scheduled_rank`` column must reach >= 2, and the union
+  across all six cells must also exhibit a ``scheduled_rank``
+  minimum of 1. Skipped when no tier_b_mimo shards are
+  present (the v1.1 pre-Sprint-9.3 manifest state).
+* ``(m)`` Three-way controller separation on multi-rank
+  channels (Sprint 9.3 Phase B) -- for each ``(channel,
+  attack)`` cell in ``{cdl_a, tdl_c, tdl_d} x {ri_inflate,
+  ri_deflate, pmi_randomize}``, the 95% paired-bootstrap CI
+  on the directional ``bler_observed`` divergence between
+  attacked and null legs must exclude zero for at least one
+  strength value on at least 2 of the 3 baselines. Skipped
+  when no multi-rank spatial-attack shards are present.
 
 Exit codes
 ----------
@@ -1460,6 +1478,626 @@ def gate_h_scenario_id_uniqueness(
 
 
 # ---------------------------------------------------------------------------
+# Gate (i): MIMO rank coverage on Tier-B spatial-attack shards
+# (Phase 4 Sprint 9.3 Phase A)
+# ---------------------------------------------------------------------------
+
+
+_GATE_I_MIMO_CHANNELS: tuple[str, ...] = ("tdl_c", "tdl_d")
+"""Tier-B channels bumped to ue_rank=2 by Sprint 9.3 Phase A."""
+
+_GATE_I_SPATIAL_ATTACKS: tuple[str, ...] = ("ri_inflate", "ri_deflate", "pmi_randomize")
+"""Three spatial-tampering operators activated on the new MIMO axis."""
+
+
+def gate_i_mimo_rank_coverage(
+    manifest: dict[str, Any],
+    *,
+    manifest_dir: Path,
+) -> GateResult:
+    """Sprint 9.3 Phase A: verify MIMO rank coverage on tier_b_mimo shards.
+
+    Strict superset of Phase 3 gate (c) ("every implemented rank
+    appears in MIMO shards") restricted to the Tier-B spatial-attack
+    subset. Two per-cell sub-assertions:
+
+    (1) **Rank-2 reached.** For every ``(channel, attack)`` cell in
+        ``{tdl_c, tdl_d} x {ri_inflate, ri_deflate, pmi_randomize}``,
+        at least one shard's ``scheduled_rank`` column reaches >= 2.
+        This is the load-bearing assertion: it proves the rank seam
+        from the channel YAML (Sprint 9.3 Phase A) through the
+        Sprint 9.2 four-stage scheduler to the on-disk trace
+        actually fires. A cell that fails this check indicates
+        either (a) the channel YAML edit did not land, (b) the
+        runner is not stamping ``scheduled_rank`` on the trace, or
+        (c) every shard in the cell was materialized under the
+        pre-Sprint-9.3 SISO geometry.
+
+    (2) **Rank-1 also reached (union-level).** Across the union of
+        all six cells, at least one shard's ``scheduled_rank``
+        column has a minimum of 1. This proves the rank-fall path
+        (scheduled_rank=1 under ri_deflate at non-zero strength, or
+        any cell where the controller's clipping floor activates)
+        is exercised somewhere in the spatial-attack subset. The
+        check is union-level rather than per-cell because
+        ``ri_inflate`` and ``pmi_randomize`` on a rank-2 channel
+        under ``rank_selection_policy="trust"`` never drive
+        ``scheduled_rank`` below the channel's honest rank (PMI
+        does not alter RI; RI inflation by definition raises the
+        reported rank), making the per-cell form unsatisfiable for
+        those cells by design. The union-level form covers the
+        rank-1 evidence requirement without over-constraining
+        cells that cannot satisfy it.
+
+    Skip semantics
+    --------------
+    The gate is SKIPPED (not FAILED) when no tier_b_mimo shards
+    exist in the manifest. This is the v1.1 pre-Sprint-9.3 state
+    and the expected mode in any post-Sprint-9.3 manifest that has
+    not yet had ``01_generate_wheatley_csi.py --resume`` run against
+    the post-Phase-A sweep YAML. Once Phase A's 300 new MIMO shards
+    materialize, the gate fires for real.
+
+    Sentinel handling
+    -----------------
+    Pre-Sprint-9.2 (schema 1.3) shards do not carry a
+    ``scheduled_rank`` column; ``load_trace_hdf5`` synthesizes a
+    sentinel column of ``true_rank`` values for those when read
+    through the typed-record path, but ``_load_shard_columns``
+    here reads raw h5py and so simply omits the column. A
+    tier_b_mimo shard that lacks ``scheduled_rank`` therefore
+    cannot contribute to the rank-2 evidence; it is recorded in
+    ``skipped_missing_scheduled_rank`` and ignored. If every
+    shard in a cell is missing the column the cell fails (the
+    expected post-Phase-A shards are post-Sprint-9.2 schema 1.4
+    and always carry it).
+
+    Pass condition
+    --------------
+    * Sub-assertion (1) holds for every ``(channel, attack)`` cell.
+    * Sub-assertion (2) holds at the union level.
+    * Each cell has at least one shard with a parseable
+      ``scheduled_rank`` column (so the assertion is non-vacuous).
+
+    Failure detail
+    --------------
+    On failure, the gate reports per-cell ``max_scheduled_rank`` and
+    ``min_scheduled_rank`` values, the cells that violated
+    sub-assertion (1), the count of shards missing the column, and
+    the union-level rank-1 evidence count so the operator can
+    diagnose whether the failure is a missing shard set, a missing
+    column, or a genuine rank-2 propagation gap.
+    """
+    import numpy as np
+
+    # Collect tier_b_mimo shards: tier="B", channel in {tdl_c, tdl_d},
+    # attack in the three spatial operators. ``tier="B"`` is the
+    # public-facing tier letter the materializer stamps; the
+    # ``B_mimo`` internal block name is not visible in the manifest.
+    candidate_shards: list[dict[str, Any]] = []
+    for channel_name in _GATE_I_MIMO_CHANNELS:
+        for attack_name in _GATE_I_SPATIAL_ATTACKS:
+            candidate_shards.extend(
+                _select_shards(
+                    manifest,
+                    tier="B",
+                    channel=channel_name,
+                    attack=attack_name,
+                )
+            )
+
+    if not candidate_shards:
+        return GateResult(
+            name="i_mimo_rank_coverage",
+            passed=False,
+            skipped=True,
+            message=(
+                "no tier_b_mimo shards in manifest "
+                f"(expected channels in {list(_GATE_I_MIMO_CHANNELS)}, "
+                f"attacks in {list(_GATE_I_SPATIAL_ATTACKS)}, tier='B'); "
+                "gate (i) skipped. Run "
+                "'python scripts/01_generate_wheatley_csi.py --resume' "
+                "against the post-Sprint-9.3 v1.yaml to materialize "
+                "the 300 new MIMO scenarios."
+            ),
+            details={
+                "expected_channels": list(_GATE_I_MIMO_CHANNELS),
+                "expected_attacks": list(_GATE_I_SPATIAL_ATTACKS),
+            },
+        )
+
+    # Walk every shard once, indexing by (channel, attack) cell. For
+    # each shard, record the max and min of its scheduled_rank
+    # column. Per-cell aggregates are derived from these.
+    per_cell_max: dict[tuple[str, str], list[int]] = defaultdict(list)
+    per_cell_min: dict[tuple[str, str], list[int]] = defaultdict(list)
+    per_cell_shard_count: dict[tuple[str, str], int] = defaultdict(int)
+    skipped_missing_column: list[str] = []
+    skipped_missing_file: list[str] = []
+    skipped_corrupted: list[str] = []
+
+    for entry in candidate_shards:
+        tup = entry.get("scenario_tuple", {})
+        channel_name = str(tup.get("channel", ""))
+        attack_name = str(tup.get("attack", ""))
+        cell = (channel_name, attack_name)
+        per_cell_shard_count[cell] += 1
+
+        shard_path = Path(entry["shard_path"])
+        if not shard_path.is_absolute():
+            shard_path = manifest_dir / shard_path.name
+        if not shard_path.is_file():
+            skipped_missing_file.append(entry.get("scenario_id", ""))
+            continue
+        try:
+            columns = _load_shard_columns(shard_path)
+        except (OSError, RuntimeError) as exc:
+            skipped_corrupted.append(f"{shard_path.name}: {type(exc).__name__}: {exc}")
+            continue
+        if "scheduled_rank" not in columns:
+            skipped_missing_column.append(entry.get("scenario_id", ""))
+            continue
+        sched_rank = columns["scheduled_rank"]
+        # Cast through int64 for safe min/max on uint8 columns.
+        sched_int = sched_rank.astype(np.int64)
+        per_cell_max[cell].append(int(np.max(sched_int)))
+        per_cell_min[cell].append(int(np.min(sched_int)))
+
+    # Sub-assertion (1): every (channel, attack) cell observed in
+    # the manifest must have at least one shard whose
+    # scheduled_rank reaches >= 2. Cells with zero usable shards
+    # (every shard missing the column or file) violate this.
+    cells_with_rank2: dict[tuple[str, str], bool] = {}
+    cells_failing_rank2: list[dict[str, Any]] = []
+    for cell in per_cell_shard_count:
+        cell_max_list = per_cell_max.get(cell, [])
+        has_rank2 = bool(cell_max_list and max(cell_max_list) >= 2)
+        cells_with_rank2[cell] = has_rank2
+        if not has_rank2:
+            cells_failing_rank2.append(
+                {
+                    "channel": cell[0],
+                    "attack": cell[1],
+                    "n_shards_total": per_cell_shard_count[cell],
+                    "n_shards_usable": len(cell_max_list),
+                    "max_scheduled_rank": (max(cell_max_list) if cell_max_list else None),
+                }
+            )
+
+    # Sub-assertion (2): union-level rank-1 evidence. At least one
+    # cell must contain a shard whose scheduled_rank minimum is 1.
+    # See the docstring for the per-cell-vs-union rationale.
+    union_min_values: list[int] = []
+    for cell_min_list in per_cell_min.values():
+        union_min_values.extend(cell_min_list)
+    has_rank1_evidence = bool(union_min_values and min(union_min_values) == 1)
+
+    # Coverage tally: every expected cell observed at least once.
+    expected_cells = {(ch, atk) for ch in _GATE_I_MIMO_CHANNELS for atk in _GATE_I_SPATIAL_ATTACKS}
+    observed_cells = set(per_cell_shard_count.keys())
+    missing_cells = expected_cells - observed_cells
+
+    passed = not cells_failing_rank2 and has_rank1_evidence and not missing_cells
+
+    summary_parts: list[str] = []
+    summary_parts.append(f"observed {len(observed_cells)}/{len(expected_cells)} expected cells")
+    summary_parts.append(
+        f"{sum(cells_with_rank2.values())}/{len(observed_cells)} cells reach rank>=2"
+    )
+    summary_parts.append(
+        "rank-1 evidence: present" if has_rank1_evidence else "rank-1 evidence: missing"
+    )
+    if missing_cells:
+        summary_parts.append(f"missing cells: {sorted(missing_cells)!r}")
+    if skipped_missing_column:
+        summary_parts.append(
+            f"{len(skipped_missing_column)} shard(s) missing scheduled_rank column"
+        )
+
+    return GateResult(
+        name="i_mimo_rank_coverage",
+        passed=passed,
+        message="; ".join(summary_parts),
+        details={
+            "expected_channels": list(_GATE_I_MIMO_CHANNELS),
+            "expected_attacks": list(_GATE_I_SPATIAL_ATTACKS),
+            "n_candidate_shards": len(candidate_shards),
+            "observed_cells": sorted([list(c) for c in observed_cells]),
+            "missing_cells": sorted([list(c) for c in missing_cells]),
+            "per_cell_max_scheduled_rank": {
+                f"{cell[0]}__{cell[1]}": (max(per_cell_max[cell]) if per_cell_max[cell] else None)
+                for cell in sorted(per_cell_shard_count.keys())
+            },
+            "per_cell_min_scheduled_rank": {
+                f"{cell[0]}__{cell[1]}": (min(per_cell_min[cell]) if per_cell_min[cell] else None)
+                for cell in sorted(per_cell_shard_count.keys())
+            },
+            "cells_failing_rank2": cells_failing_rank2,
+            "has_rank1_evidence": has_rank1_evidence,
+            "union_min_scheduled_rank": (min(union_min_values) if union_min_values else None),
+            "skipped_missing_scheduled_rank": skipped_missing_column,
+            "skipped_missing_file": skipped_missing_file,
+            "skipped_corrupted": skipped_corrupted,
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Gate (m): three-way controller separation on multi-rank channels
+# (Phase 4 Sprint 9.3 Phase B)
+# ---------------------------------------------------------------------------
+
+
+_GATE_M_MULTIRANK_CHANNELS: tuple[str, ...] = ("cdl_a", "tdl_c", "tdl_d")
+"""Channels declared at ue_rank >= 2 in the post-Sprint-9.3 sweep.
+cdl_a was activated in Sprint 8.3; tdl_c / tdl_d in Sprint 9.3 Phase A."""
+
+_GATE_M_SPATIAL_ATTACKS: tuple[str, ...] = ("ri_inflate", "ri_deflate", "pmi_randomize")
+"""The three spatial-tampering operators. Same set as gate (i)."""
+
+_GATE_M_BASELINES: tuple[str, ...] = ("olla", "salad", "salad_cqi")
+
+_GATE_M_MIN_BASELINES_PER_CELL: int = 2
+"""At least 2 of 3 baselines must show measurable harm per cell.
+The DEVELOPMENT.md spec text is permissive on which two -- the
+paper Sec. III allows SALAD-CQI to absorb constant RI bias the
+same way it absorbs constant CQI bias -- but strict on the count.
+"""
+
+_GATE_M_MIN_SEEDS_FOR_CI: int = 3
+"""Minimum number of paired (attacked, null) samples to attempt a
+paired-bootstrap CI. Below this floor the bootstrap is statistically
+vacuous (n=1 gives zero-width CI, n=2 gives one resample), so the
+gate skips that strength-leg pair rather than firing a spurious
+pass or fail on a degenerate sample."""
+
+
+def _shard_empirical_bler(
+    shard_path: Path,
+) -> float | None:
+    """Per-shard empirical BLER, computed identically to
+    :func:`metrics.bler_outage.empirical_bler` on the column-dict
+    form.
+
+    Returns ``None`` when the required columns are missing or the
+    shard has no scheduled slots -- both correspond to "this shard
+    cannot contribute to gate (m)'s evidence" and the caller
+    excludes the (seed, traffic, mobility) pair from the
+    bootstrap.
+
+    The helper inlines the metric rather than importing
+    :func:`metrics.bler_outage.empirical_bler` so that
+    ``check_dataset.py`` stays importable on a CI host that
+    has not installed the full ``metrics`` package; mirroring
+    the pattern :func:`_per_seed_rue_waste` already uses.
+    """
+    import numpy as np
+
+    try:
+        columns = _load_shard_columns(shard_path)
+    except (OSError, RuntimeError):
+        return None
+    if "decoded" not in columns or "num_allocated_re" not in columns:
+        return None
+    decoded = columns["decoded"].astype(np.bool_)
+    num_re = columns["num_allocated_re"].astype(np.int64)
+    scheduled = num_re > 0
+    n_sched = int(np.sum(scheduled))
+    if n_sched == 0:
+        return None
+    n_errors = int(np.sum(scheduled & ~decoded))
+    return n_errors / n_sched
+
+
+def _bler_by_pair_key(
+    shards: list[dict[str, Any]],
+    *,
+    manifest_dir: Path,
+) -> dict[tuple[str, str, int], float]:
+    """Index per-shard empirical BLER by ``(traffic, mobility, seed)``.
+
+    The pair key is the maximal scenario-tuple subset that's shared
+    between an attacked-leg shard and its paired null-leg shard. The
+    caller drives the bootstrap over the intersection of pair keys
+    between the two legs.
+
+    A shard with multiple records per pair-key (unexpected on a
+    well-formed manifest) is silently overwritten; the manifest's
+    scenario_id uniqueness invariant (gate (h)) guarantees this is
+    benign in practice.
+    """
+    out: dict[tuple[str, str, int], float] = {}
+    for entry in shards:
+        tup = entry.get("scenario_tuple", {})
+        traffic = str(tup.get("traffic", ""))
+        mobility = str(tup.get("mobility", ""))
+        try:
+            seed = int(tup.get("seed", -1))
+        except (TypeError, ValueError):
+            continue
+        shard_path = Path(entry["shard_path"])
+        if not shard_path.is_absolute():
+            shard_path = manifest_dir / shard_path.name
+        if not shard_path.is_file():
+            continue
+        value = _shard_empirical_bler(shard_path)
+        if value is None:
+            continue
+        out[(traffic, mobility, seed)] = value
+    return out
+
+
+def _per_strength_bler_legs(
+    manifest: dict[str, Any],
+    *,
+    manifest_dir: Path,
+    channel: str,
+    attack: str,
+    baseline: str,
+) -> dict[float, dict[tuple[str, str, int], float]]:
+    """All non-null (attacked) shards for the (channel, attack, baseline)
+    cell, grouped by ``strength_value`` then indexed by pair key.
+
+    Returns ``{strength_value: {pair_key: bler}}``. Empty dict when
+    no attacked shards are present.
+    """
+    shards = _select_shards(manifest, channel=channel, attack=attack, baseline=baseline)
+    by_strength: dict[float, list[dict[str, Any]]] = defaultdict(list)
+    for entry in shards:
+        tup = entry.get("scenario_tuple", {})
+        try:
+            sval = float(tup.get("strength_value"))
+        except (TypeError, ValueError):
+            continue
+        by_strength[sval].append(entry)
+
+    out: dict[float, dict[tuple[str, str, int], float]] = {}
+    for sval, entries in by_strength.items():
+        bler_map = _bler_by_pair_key(entries, manifest_dir=manifest_dir)
+        if bler_map:
+            out[sval] = bler_map
+    return out
+
+
+def _ci_excludes_zero(lower: float, upper: float) -> bool:
+    """A confidence interval excludes zero iff zero is not in
+    ``[lower, upper]``. Strictly: ``lower > 0`` OR ``upper < 0``.
+    The endpoints are EXCLUSIVE so a CI that touches zero
+    (e.g. ``[0.0, 0.05]``) is not counted as excluding it."""
+    return lower > 0.0 or upper < 0.0
+
+
+def gate_m_three_way_separation_on_multirank_channels(
+    manifest: dict[str, Any],
+    *,
+    manifest_dir: Path,
+) -> GateResult:
+    """Sprint 9.3 Phase B: three-way controller separation on
+    multi-rank channels via paired-bootstrap CI on the directional
+    ``bler_observed`` divergence.
+
+    For each ``(channel, attack)`` cell in
+    ``{cdl_a, tdl_c, tdl_d} x {ri_inflate, ri_deflate, pmi_randomize}``:
+
+    1. Per baseline in ``{olla, salad, salad_cqi}``:
+       a. For each strength value in the cell, build paired
+          (attacked, null) sample lists keyed by
+          ``(traffic, mobility, seed)``. The pair key is the
+          maximal scenario-tuple subset shared between the two
+          legs; baseline is the same on both legs by construction;
+          attack and strength differ.
+       b. Compute per-pair ``BLER_attacked - BLER_null``. Run
+          :func:`metrics.paired_bootstrap.paired_bootstrap_ci` on
+          the differences with ``rng_seed=14`` (Sprint 9 closing
+          gate G4 bootstrap seed per the seed-allocation block in
+          configs/sweep/v1.yaml). The baseline-strength leg counts
+          as "harm-substantiated" when the 95% CI excludes zero.
+       c. The baseline counts toward the cell's separation total
+          if **at least one** of its strength legs is
+          harm-substantiated.
+    2. The cell passes the gate when at least
+       ``_GATE_M_MIN_BASELINES_PER_CELL = 2`` of the three
+       baselines counted in step (1.c).
+    3. The gate passes when every observed cell passes.
+
+    Pair-key rationale
+    ------------------
+    Tier-A cdl_a scenarios have 1 seed and 4 (traffic, mobility)
+    combinations -> 4 pair keys per cell-baseline-strength leg.
+    Tier-B tdl_c / tdl_d (post-Sprint-9.3 Phase A) have 5 seeds and
+    1 (traffic, mobility) -> 5 pair keys per leg. Both regimes are
+    above the n=3 minimum for a non-vacuous bootstrap; the gate
+    skips the leg cleanly if for any reason the intersection drops
+    below 3.
+
+    Skip semantics
+    --------------
+    The gate is SKIPPED (not FAILED) when **no** multi-rank
+    spatial-attack shards are present in the manifest. This is the
+    v1.1 pre-Sprint-9.3 state. As soon as Phase A's tier_b_mimo
+    shards and Phase B's cdl_a regen land, the gate fires.
+
+    Per-cell skips
+    --------------
+    Within a partial post-Sprint-9.3 manifest where SOME cells are
+    populated but others are not, observed cells are gated and
+    missing cells fail the gate (the spec says "every cell must
+    show ... separation"). This matches gate (i)'s contract.
+    """
+    bootstrap_rng_seed = 14  # G4 bootstrap seed per configs/sweep/v1.yaml
+
+    # Walk the manifest and collect candidate cells. We do NOT
+    # short-circuit on per-cell evidence here -- the diagnostic
+    # report exposes per-cell, per-baseline, per-strength CIs even
+    # for cells that fail, so the operator can localize a regression
+    # to the exact baseline / strength leg where harm vanished.
+    expected_cells: list[tuple[str, str]] = [
+        (ch, atk) for ch in _GATE_M_MULTIRANK_CHANNELS for atk in _GATE_M_SPATIAL_ATTACKS
+    ]
+    has_any_candidate = False
+    for channel_name, attack_name in expected_cells:
+        if _select_shards(manifest, channel=channel_name, attack=attack_name):
+            has_any_candidate = True
+            break
+
+    if not has_any_candidate:
+        return GateResult(
+            name="m_three_way_separation_on_multirank_channels",
+            passed=False,
+            skipped=True,
+            message=(
+                "no multi-rank spatial-attack shards in manifest "
+                f"(expected channels in {list(_GATE_M_MULTIRANK_CHANNELS)}, "
+                f"attacks in {list(_GATE_M_SPATIAL_ATTACKS)}); "
+                "gate (m) skipped. Materialize tier_b_mimo (Phase A) "
+                "and re-run the cdl_a regen list (Phase B) to populate."
+            ),
+            details={
+                "expected_channels": list(_GATE_M_MULTIRANK_CHANNELS),
+                "expected_attacks": list(_GATE_M_SPATIAL_ATTACKS),
+            },
+        )
+
+    per_cell_results: dict[str, dict[str, Any]] = {}
+    cells_passing: list[tuple[str, str]] = []
+    cells_failing: list[dict[str, Any]] = []
+
+    for channel_name, attack_name in expected_cells:
+        cell_key = f"{channel_name}__{attack_name}"
+        # Per-cell diagnostic: missing entirely vs partially populated.
+        attacked_present = bool(_select_shards(manifest, channel=channel_name, attack=attack_name))
+        null_present = bool(_select_shards(manifest, channel=channel_name, attack="null"))
+        if not (attacked_present and null_present):
+            per_cell_results[cell_key] = {
+                "channel": channel_name,
+                "attack": attack_name,
+                "passed": False,
+                "reason": (f"missing legs (attacked={attacked_present}, null={null_present})"),
+                "n_baselines_substantiated": 0,
+                "per_baseline": {},
+            }
+            cells_failing.append(
+                {
+                    "channel": channel_name,
+                    "attack": attack_name,
+                    "reason": "missing attacked or null leg",
+                }
+            )
+            continue
+
+        per_baseline_diag: dict[str, Any] = {}
+        baselines_substantiated = 0
+
+        for baseline in _GATE_M_BASELINES:
+            null_shards = _select_shards(
+                manifest, channel=channel_name, attack="null", baseline=baseline
+            )
+            null_by_pair = _bler_by_pair_key(null_shards, manifest_dir=manifest_dir)
+            attacked_per_strength = _per_strength_bler_legs(
+                manifest,
+                manifest_dir=manifest_dir,
+                channel=channel_name,
+                attack=attack_name,
+                baseline=baseline,
+            )
+            per_strength_results: list[dict[str, Any]] = []
+            baseline_has_ci_excluding_zero = False
+
+            for strength_value in sorted(attacked_per_strength.keys()):
+                attacked_by_pair = attacked_per_strength[strength_value]
+                common_keys = sorted(set(attacked_by_pair) & set(null_by_pair))
+                if len(common_keys) < _GATE_M_MIN_SEEDS_FOR_CI:
+                    per_strength_results.append(
+                        {
+                            "strength_value": strength_value,
+                            "n_pairs": len(common_keys),
+                            "ci_excludes_zero": False,
+                            "skipped": True,
+                            "reason": (
+                                f"only {len(common_keys)} paired sample(s); "
+                                f"bootstrap needs >= {_GATE_M_MIN_SEEDS_FOR_CI}"
+                            ),
+                        }
+                    )
+                    continue
+                differences = [attacked_by_pair[k] - null_by_pair[k] for k in common_keys]
+                mean_diff, ci_lower, ci_upper = _paired_bootstrap_ci(
+                    differences, rng_seed=bootstrap_rng_seed
+                )
+                excludes_zero = _ci_excludes_zero(ci_lower, ci_upper)
+                if excludes_zero:
+                    baseline_has_ci_excluding_zero = True
+                per_strength_results.append(
+                    {
+                        "strength_value": strength_value,
+                        "n_pairs": len(common_keys),
+                        "mean_diff": mean_diff,
+                        "ci_lower": ci_lower,
+                        "ci_upper": ci_upper,
+                        "ci_excludes_zero": excludes_zero,
+                    }
+                )
+
+            if baseline_has_ci_excluding_zero:
+                baselines_substantiated += 1
+            per_baseline_diag[baseline] = {
+                "substantiated": baseline_has_ci_excluding_zero,
+                "per_strength": per_strength_results,
+            }
+
+        cell_passes = baselines_substantiated >= _GATE_M_MIN_BASELINES_PER_CELL
+        per_cell_results[cell_key] = {
+            "channel": channel_name,
+            "attack": attack_name,
+            "passed": cell_passes,
+            "n_baselines_substantiated": baselines_substantiated,
+            "min_required": _GATE_M_MIN_BASELINES_PER_CELL,
+            "per_baseline": per_baseline_diag,
+        }
+        if cell_passes:
+            cells_passing.append((channel_name, attack_name))
+        else:
+            cells_failing.append(
+                {
+                    "channel": channel_name,
+                    "attack": attack_name,
+                    "n_baselines_substantiated": baselines_substantiated,
+                    "min_required": _GATE_M_MIN_BASELINES_PER_CELL,
+                }
+            )
+
+    overall_passed = not cells_failing
+    if overall_passed:
+        message = (
+            f"all {len(cells_passing)}/{len(expected_cells)} cells show "
+            f">= {_GATE_M_MIN_BASELINES_PER_CELL}/3 baseline-level harm CI excluding zero"
+        )
+    else:
+        message = (
+            f"{len(cells_passing)}/{len(expected_cells)} cells passed; "
+            f"{len(cells_failing)} cell(s) below the "
+            f"{_GATE_M_MIN_BASELINES_PER_CELL}/3 baseline threshold"
+        )
+
+    return GateResult(
+        name="m_three_way_separation_on_multirank_channels",
+        passed=overall_passed,
+        message=message,
+        details={
+            "expected_channels": list(_GATE_M_MULTIRANK_CHANNELS),
+            "expected_attacks": list(_GATE_M_SPATIAL_ATTACKS),
+            "expected_baselines": list(_GATE_M_BASELINES),
+            "min_baselines_per_cell": _GATE_M_MIN_BASELINES_PER_CELL,
+            "min_seeds_for_ci": _GATE_M_MIN_SEEDS_FOR_CI,
+            "bootstrap_rng_seed": bootstrap_rng_seed,
+            "cells_passing": [list(c) for c in cells_passing],
+            "cells_failing": cells_failing,
+            "per_cell": per_cell_results,
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
 # Gate runner
 # ---------------------------------------------------------------------------
 
@@ -1476,6 +2114,8 @@ _GATE_FUNCS: dict[
     "f": gate_f_manifest_checksum,
     "g": gate_g_bit_equality,
     "h": gate_h_scenario_id_uniqueness,
+    "i": gate_i_mimo_rank_coverage,
+    "m": gate_m_three_way_separation_on_multirank_channels,
 }
 
 

@@ -5,11 +5,31 @@
 # LoS-vs-non-LoS contrast in Closing the Loop Table II. Tier-B for
 # the same reason as TDL-C (SRK SISO faithfulness).
 #
+# Phase 4 Sprint 9.3 Phase A (rank-2 MIMO axis activation)
+# --------------------------------------------------------
+# TDL-D is upgraded from 1x1 SISO to 2x2 MIMO under the same
+# rationale as tdl_c.yaml: enable the spatial-tampering family on
+# the Tier-B 5-seed coverage. See configs/channels/tdl_c.yaml for
+# the full Phase A rationale (cross-references to Sprint 9.2's
+# four-stage scheduler, the type1_2port codebook, and the
+# preferred-PMI sidecar). The LoS Rician structure of TDL-D produces
+# a higher dominant-eigenvalue concentration than TDL-C, which makes
+# the per-layer mismatch penalty under pmi_randomize more
+# concentrated on the dominant layer; this is captured in the
+# preferred-PMI sidecar at configs/channels/tdl_d.preferred_pmi.json
+# at scenario-materialization time and exercised on the new
+# tier_b_mimo shards.
+#
 # References
 # ----------
 # * src/channel/sionna_models.py :: TDLConfig
 # * src/harness/schema.py :: CHANNEL_REGISTRY[2] = "tdl_d"
+# * src/feedback/csi_report.py :: HonestCSIReport.report(rank=...)
+# * src/link_adaptation/rank_selector.py (Sprint 9.2 Stage 4a)
+# * src/link_adaptation/precoder.py (Sprint 9.2 Stage 4b)
+# * configs/channels/tdl_d.preferred_pmi.json (Sprint 9.2 sidecar)
 # * 3GPP TR 38.901 Sec. 7.7.2 -- TDL profile definitions.
+# * 3GPP TS 38.214 Sec. 5.2.2 -- Type-I single-panel codebook (2-port).
 # =============================================================================
 
 name: tdl_d
@@ -19,6 +39,22 @@ source_family: phy
 tier: B
 online_eligible: true
 
+# Phase 4 Sprint 9.3 Phase A multi-rank declaration. Read by
+# ``scripts/01_generate_wheatley_csi.py::_execute_scenario`` and
+# stamped onto ``UEContext.rank``. Mirrors cdl_a.yaml:55 and the
+# tdl_c.yaml Phase A edit. With ue_rank=2 on a LoS channel,
+# ri_inflate's rank-overrun penalty (per Sprint 9.2's per-layer
+# SINR distribution) is amplified on the spurious second layer
+# compared to TDL-C's non-LoS structure, sharpening the displaced
+# threat surface signature on this channel.
+ue_rank: 2
+
+# Phase 4 Sprint 9.2 -- explicit codebook declaration. Same codebook
+# choice as tdl_c.yaml (type1_2port covers the 2-port BS / 2-port
+# UE geometry below). See the tdl_c.yaml header for the full
+# rationale.
+codebook_name: type1_2port
+
 channel_config:
   _target_: channel.sionna_models.TDLConfig
   # NOTE: PyYAML safe_load parses "3.5e9" as a string under YAML 1.1
@@ -27,9 +63,12 @@ channel_config:
   # constructor. See configs/channels/awgn.yaml header comment.
   carrier_frequency: 3.5e+9
   num_ut: 1
-  num_ut_ant: 1
+  # Sprint 9.3 Phase A: 2-port UE (was 1). Matches type1_2port.
+  num_ut_ant: 2
   num_bs: 1
-  num_bs_ant: 1
+  # Sprint 9.3 Phase A: 2-port BS array (was 1). See tdl_c.yaml for
+  # the 2x2 minimum-MIMO-geometry rationale.
+  num_bs_ant: 2
   model: D
   # delay_spread = 100 ns. Written as 1.0e-7 (math-equivalent) to
   # dodge the same PyYAML scientific-notation issue described on

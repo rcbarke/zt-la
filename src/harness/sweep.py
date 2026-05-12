@@ -294,7 +294,10 @@ def load_sweep_yaml(path: Path) -> dict[str, Any]:
     ``seeds_tier_b`` / ``mobility_profiles`` / ``tier_a`` / ``tier_b``
     keys. ``tier_a`` and ``tier_b`` may be empty (the smoke YAML
     leaves ``tier_a`` empty -- the materializer treats an empty
-    tier as "skip").
+    tier as "skip"). Sprint 8 adds the optional ``tier_a_multiue``
+    block. Sprint 9.3 Phase A adds the optional ``tier_b_mimo``
+    block; sweep YAMLs without it materialize byte-equivalent to
+    pre-Sprint-9.3.
     """
     if not path.is_file():
         raise SweepLoadError(f"sweep materializer: sweep YAML not found at {path}")
@@ -967,6 +970,13 @@ def materialize_sweep(
     # tier_a_multiue at all" contract working without forcing a
     # placeholder seed list.
     seeds_a_multiue = list(sweep_cfg.get("seeds_tier_a_multiue") or seeds_a)
+    # Sprint 9.3 Phase A: distinct seed list for the Tier-B MIMO
+    # block. Defaults to the single-UE Tier-B seeds if absent so a
+    # sweep YAML that adds a tier_b_mimo block without spelling out
+    # the seeds still materializes -- this preserves the smoke /
+    # dryrun YAML's "no tier_b_mimo at all" contract without
+    # forcing a placeholder seed list.
+    seeds_b_mimo = list(sweep_cfg.get("seeds_tier_b_mimo") or seeds_b)
 
     mobility_index = _validate_mobility_profiles(list(sweep_cfg.get("mobility_profiles") or []))
 
@@ -981,6 +991,17 @@ def materialize_sweep(
     tier_a_multiue = _build_tier_block(
         "A_multiue", sweep_cfg.get("tier_a_multiue"), seeds_a_multiue
     )
+    # Sprint 9.3 Phase A: a fourth tier block. Follows the same
+    # internal-suffix convention as ``A_multiue``: the internal name
+    # ``B_mimo`` carries the suffix; :func:`_materialize_tier`
+    # strips it via ``tier.name.split("_", 1)[0]`` so produced specs
+    # stamp ``tier="B"`` and ``num_ues=1`` (single-UE). The block
+    # exists to keep the new RI/PMI scenarios on TDL-C/TDL-D
+    # separable from the standard tier_b CSI-only scenarios without
+    # extending tier_b's attack list in place (which would silently
+    # change the existing tier_b scenario set under any future
+    # regen).
+    tier_b_mimo = _build_tier_block("B_mimo", sweep_cfg.get("tier_b_mimo"), seeds_b_mimo)
 
     scenarios: list[ScenarioSpec] = []
     scenarios.extend(
@@ -1006,6 +1027,16 @@ def materialize_sweep(
     scenarios.extend(
         _materialize_tier(
             tier_a_multiue,
+            configs_root=configs_root,
+            mobility_index=mobility_index,
+            n_slots=n_slots,
+            hdf5_compression=hdf5_compression,
+            output_root=output_root,
+        )
+    )
+    scenarios.extend(
+        _materialize_tier(
+            tier_b_mimo,
             configs_root=configs_root,
             mobility_index=mobility_index,
             n_slots=n_slots,

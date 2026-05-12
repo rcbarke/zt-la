@@ -1009,17 +1009,656 @@ class TestGateB:
 
 
 # ---------------------------------------------------------------------------
+# Gate (i) -- MIMO rank coverage on tier_b_mimo shards
+# (Phase 4 Sprint 9.3 Phase A)
+# ---------------------------------------------------------------------------
+
+
+def _write_synth_mimo_shard(
+    path: Path,
+    *,
+    n_slots: int = 20,
+    scheduled_rank_values: np.ndarray | None = None,
+    include_column: bool = True,
+) -> None:
+    """Minimal HDF5 shard carrying only the column gate (i) reads.
+
+    ``include_column=False`` writes a shard without the
+    ``scheduled_rank`` dataset (pre-Sprint-9.2 schema 1.3 shape)
+    so the gate's "missing column" branch is exercised.
+    """
+    cols: dict[str, np.ndarray] = {}
+    if include_column:
+        if scheduled_rank_values is None:
+            scheduled_rank_values = np.full(n_slots, 2, dtype=np.uint8)
+        cols["scheduled_rank"] = scheduled_rank_values.astype(np.uint8)
+    # A tiny "decoded" column gives the file at least one dataset so
+    # h5py.File can be opened even when scheduled_rank is omitted.
+    cols.setdefault("decoded", np.zeros(n_slots, dtype=np.uint8))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with h5py.File(path, "w") as f:
+        for name, arr in cols.items():
+            f.create_dataset(name, data=arr)
+
+
+def _mimo_manifest_entry(
+    *,
+    scenario_id: str,
+    shard_path: Path,
+    channel: str,
+    attack: str,
+    baseline: str = "olla",
+    seed: int = 0,
+    strength_value: int = 1,
+    strength_field: str = "strength",
+) -> dict[str, Any]:
+    """Tier-B MIMO synthetic manifest entry."""
+    return _manifest_entry(
+        scenario_id=scenario_id,
+        shard_path=shard_path,
+        tier="B",
+        channel=channel,
+        attack=attack,
+        baseline=baseline,
+        seed=seed,
+        strength_value=strength_value,
+        strength_field=strength_field,
+    )
+
+
+class TestGateI:
+    """Sprint 9.3 Phase A: tier_b_mimo rank-coverage gate.
+
+    Exercised against synthetic shards that materialize the six
+    expected cells (2 channels x 3 spatial attacks) with controllable
+    ``scheduled_rank`` columns. The gate's per-cell rank-2 assertion
+    and union-level rank-1 assertion are tested independently so a
+    regression in either branch is visible.
+    """
+
+    # Helper: produce the full 6-cell synthetic shard set with a
+    # configurable scheduled_rank pattern per cell.
+    @staticmethod
+    def _build_full_cell_set(
+        tmp_path: Path,
+        *,
+        sched_rank_by_cell: dict[tuple[str, str], np.ndarray],
+        n_slots: int = 20,
+    ) -> Path:
+        """Materialize one shard per (channel, attack) cell, write a
+        synthetic manifest, and return the manifest path."""
+        scenarios: list[dict[str, Any]] = []
+        for (ch, atk), sched in sched_rank_by_cell.items():
+            shard = tmp_path / f"{ch}__{atk}__seed0.h5"
+            _write_synth_mimo_shard(
+                shard,
+                n_slots=n_slots,
+                scheduled_rank_values=sched,
+            )
+            scenarios.append(
+                _mimo_manifest_entry(
+                    scenario_id=f"tierB__ch_{ch}__atk_{atk}__strength_1__bl_olla__seed_0",
+                    shard_path=shard,
+                    channel=ch,
+                    attack=atk,
+                )
+            )
+        return _write_manifest(tmp_path, sweep_name="synth", scenarios=scenarios)
+
+    def test_skips_when_no_tier_b_mimo_shards(self, tmp_path: Path) -> None:
+        """v1.1 pre-Sprint-9.3 state: the manifest has no tier_b_mimo
+        shards. Gate (i) is SKIPPED (not FAILED) so a v1.1 manifest
+        continues to pass the suite. This is the load-bearing skip
+        condition for backward compatibility."""
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_i_mimo_rank_coverage(manifest, manifest_dir=path.parent)
+        assert result.skipped
+        assert not result.passed  # skip semantics: passed=False, skipped=True
+        assert result.details["expected_channels"] == ["tdl_c", "tdl_d"]
+        assert result.details["expected_attacks"] == [
+            "ri_inflate",
+            "ri_deflate",
+            "pmi_randomize",
+        ]
+
+    def test_skip_ignores_non_mimo_tier_b_shards(self, tmp_path: Path) -> None:
+        """A manifest that only has the existing tier_b CSI-only
+        shards (no RI/PMI on tdl_c/tdl_d) still skips, not fails."""
+        shard = tmp_path / "tier_b_csi.h5"
+        _write_synth_mimo_shard(shard)
+        entry = _manifest_entry(
+            scenario_id="tierB__ch_tdl_c__atk_over_report__strength_3__bl_olla__seed_0",
+            shard_path=shard,
+            tier="B",
+            channel="tdl_c",
+            attack="over_report",
+            baseline="olla",
+            seed=0,
+        )
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_i_mimo_rank_coverage(manifest, manifest_dir=path.parent)
+        assert result.skipped
+
+    def test_passes_full_cell_set_with_rank_evidence(self, tmp_path: Path) -> None:
+        """Six cells, every cell has a shard reaching rank=2; one of
+        the cells (ri_deflate) also has a shard reaching rank=1.
+        Gate passes.
+
+        ri_inflate / pmi_randomize cells pin scheduled_rank at 2
+        (no rank-fall under POLICY_TRUST). The ri_deflate cells
+        carry a [2, 2, 1, 1, ...] pattern so the union-level
+        rank-1 evidence requirement fires."""
+        n = 20
+        rank2_only = np.full(n, 2, dtype=np.uint8)
+        rank2_then_rank1 = np.concatenate(
+            [np.full(n // 2, 2, dtype=np.uint8), np.full(n - n // 2, 1, dtype=np.uint8)]
+        )
+        sched_by_cell: dict[tuple[str, str], np.ndarray] = {
+            ("tdl_c", "ri_inflate"): rank2_only,
+            ("tdl_c", "ri_deflate"): rank2_then_rank1,
+            ("tdl_c", "pmi_randomize"): rank2_only,
+            ("tdl_d", "ri_inflate"): rank2_only,
+            ("tdl_d", "ri_deflate"): rank2_then_rank1,
+            ("tdl_d", "pmi_randomize"): rank2_only,
+        }
+        path = self._build_full_cell_set(tmp_path, sched_rank_by_cell=sched_by_cell)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_i_mimo_rank_coverage(manifest, manifest_dir=path.parent)
+        assert result.passed, result.message
+        assert not result.skipped
+        assert result.details["has_rank1_evidence"] is True
+        assert result.details["union_min_scheduled_rank"] == 1
+        # Every cell observed
+        assert not result.details["missing_cells"]
+        # Every cell reaches rank>=2
+        for cell_key, max_rank in result.details["per_cell_max_scheduled_rank"].items():
+            assert max_rank is not None
+            assert max_rank >= 2, f"cell {cell_key!r} did not reach rank>=2"
+
+    def test_fails_when_one_cell_misses_rank2(self, tmp_path: Path) -> None:
+        """Five cells reach rank 2; one cell (tdl_c, ri_inflate)
+        was materialized under a pre-Sprint-9.3 SISO geometry and
+        sits at rank=1 throughout. Gate fails on sub-assertion (1).
+        """
+        n = 20
+        rank2_only = np.full(n, 2, dtype=np.uint8)
+        rank1_only = np.full(n, 1, dtype=np.uint8)
+        rank2_then_rank1 = np.concatenate(
+            [np.full(n // 2, 2, dtype=np.uint8), np.full(n - n // 2, 1, dtype=np.uint8)]
+        )
+        sched_by_cell: dict[tuple[str, str], np.ndarray] = {
+            ("tdl_c", "ri_inflate"): rank1_only,  # the regression
+            ("tdl_c", "ri_deflate"): rank2_then_rank1,
+            ("tdl_c", "pmi_randomize"): rank2_only,
+            ("tdl_d", "ri_inflate"): rank2_only,
+            ("tdl_d", "ri_deflate"): rank2_then_rank1,
+            ("tdl_d", "pmi_randomize"): rank2_only,
+        }
+        path = self._build_full_cell_set(tmp_path, sched_rank_by_cell=sched_by_cell)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_i_mimo_rank_coverage(manifest, manifest_dir=path.parent)
+        assert not result.passed
+        assert not result.skipped
+        failing = result.details["cells_failing_rank2"]
+        assert len(failing) == 1
+        assert failing[0]["channel"] == "tdl_c"
+        assert failing[0]["attack"] == "ri_inflate"
+        assert failing[0]["max_scheduled_rank"] == 1
+
+    def test_fails_when_union_lacks_rank1_evidence(self, tmp_path: Path) -> None:
+        """Every cell reaches rank=2 but no shard exhibits rank=1.
+        Gate fails on sub-assertion (2) (union-level rank-1).
+
+        This pattern is implausible under realistic ri_deflate
+        runs but the gate must still catch it -- a regression in
+        ri_deflate's strength clamp that pinned attacked.ri at 2
+        regardless of strength would produce exactly this shape.
+        """
+        n = 20
+        rank2_only = np.full(n, 2, dtype=np.uint8)
+        sched_by_cell: dict[tuple[str, str], np.ndarray] = {
+            (ch, atk): rank2_only
+            for ch in ("tdl_c", "tdl_d")
+            for atk in ("ri_inflate", "ri_deflate", "pmi_randomize")
+        }
+        path = self._build_full_cell_set(tmp_path, sched_rank_by_cell=sched_by_cell)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_i_mimo_rank_coverage(manifest, manifest_dir=path.parent)
+        assert not result.passed
+        assert not result.skipped
+        assert result.details["has_rank1_evidence"] is False
+        # Every cell still hits rank>=2 individually -- the failure is
+        # union-level only.
+        assert not result.details["cells_failing_rank2"]
+
+    def test_fails_when_a_cell_is_completely_missing(self, tmp_path: Path) -> None:
+        """Materialize only five of the six expected cells (drop
+        (tdl_d, pmi_randomize)). The gate fires (not skipped) and
+        fails because the missing cell cannot have rank-2 evidence.
+        """
+        n = 20
+        rank2_only = np.full(n, 2, dtype=np.uint8)
+        rank2_then_rank1 = np.concatenate(
+            [np.full(n // 2, 2, dtype=np.uint8), np.full(n - n // 2, 1, dtype=np.uint8)]
+        )
+        sched_by_cell: dict[tuple[str, str], np.ndarray] = {
+            ("tdl_c", "ri_inflate"): rank2_only,
+            ("tdl_c", "ri_deflate"): rank2_then_rank1,
+            ("tdl_c", "pmi_randomize"): rank2_only,
+            ("tdl_d", "ri_inflate"): rank2_only,
+            ("tdl_d", "ri_deflate"): rank2_then_rank1,
+            # ("tdl_d", "pmi_randomize") deliberately omitted
+        }
+        path = self._build_full_cell_set(tmp_path, sched_rank_by_cell=sched_by_cell)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_i_mimo_rank_coverage(manifest, manifest_dir=path.parent)
+        assert not result.passed
+        assert not result.skipped
+        missing = [tuple(c) for c in result.details["missing_cells"]]
+        assert ("tdl_d", "pmi_randomize") in missing
+
+    def test_fails_when_scheduled_rank_column_missing(self, tmp_path: Path) -> None:
+        """Pre-Sprint-9.2 schema 1.3 shard (no ``scheduled_rank``
+        column) cannot contribute to the rank-2 evidence. With one
+        such shard per cell and no fallback shards, every cell
+        fails sub-assertion (1) and the count of skipped-due-to-
+        missing-column shards equals the number of expected cells.
+        """
+        scenarios: list[dict[str, Any]] = []
+        for ch in ("tdl_c", "tdl_d"):
+            for atk in ("ri_inflate", "ri_deflate", "pmi_randomize"):
+                shard = tmp_path / f"{ch}__{atk}__legacy.h5"
+                _write_synth_mimo_shard(shard, include_column=False)
+                scenarios.append(
+                    _mimo_manifest_entry(
+                        scenario_id=(f"tierB__ch_{ch}__atk_{atk}__strength_1__bl_olla__seed_0"),
+                        shard_path=shard,
+                        channel=ch,
+                        attack=atk,
+                    )
+                )
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=scenarios)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_i_mimo_rank_coverage(manifest, manifest_dir=path.parent)
+        assert not result.passed
+        assert not result.skipped
+        # All six shards landed in the missing-column bucket.
+        assert len(result.details["skipped_missing_scheduled_rank"]) == 6
+        # Every cell consequently has max=None and fails rank-2.
+        assert len(result.details["cells_failing_rank2"]) == 6
+
+
+# ---------------------------------------------------------------------------
+# Gate (m) -- three-way controller separation on multi-rank channels
+# (Phase 4 Sprint 9.3 Phase B)
+# ---------------------------------------------------------------------------
+
+
+def _write_synth_bler_shard(
+    path: Path,
+    *,
+    n_slots: int = 50,
+    decoded_fraction: float = 1.0,
+) -> None:
+    """Minimal HDF5 shard carrying ONLY the two columns gate (m)
+    reads (``decoded``, ``num_allocated_re``).
+
+    ``decoded_fraction`` controls the per-shard empirical BLER:
+    ``decoded_fraction=1.0`` -> BLER=0.0; ``0.0`` -> BLER=1.0;
+    intermediate values -> intermediate BLER.
+    """
+    n_decoded = round(n_slots * decoded_fraction)
+    decoded = np.zeros(n_slots, dtype=np.uint8)
+    decoded[:n_decoded] = 1
+    num_re = np.full(n_slots, 100, dtype=np.int64)  # every slot scheduled
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with h5py.File(path, "w") as f:
+        f.create_dataset("decoded", data=decoded)
+        f.create_dataset("num_allocated_re", data=num_re)
+
+
+def _make_gate_m_manifest(
+    tmp_path: Path,
+    *,
+    cells: dict[tuple[str, str, str, float], list[tuple[tuple[str, str, int], float]]],
+    include_null: bool = True,
+    null_bler: float = 0.05,
+    n_null_pairs: int = 4,
+) -> Path:
+    """Build a synthetic manifest for gate (m) testing.
+
+    Parameters
+    ----------
+    cells
+        ``{(channel, attack, baseline, strength_value):
+        [((traffic, mobility, seed), attacked_bler), ...]}``.
+        One attacked shard is materialized per pair-key entry.
+    include_null
+        When ``True`` (default), also materialize matched null-leg
+        shards at ``attack="null"`` with ``null_bler`` across
+        ``n_null_pairs`` synthetic pair keys (``traffic_X``,
+        ``mob_X``, seeds 0..N-1).
+    """
+    scenarios: list[dict[str, Any]] = []
+    shard_idx = 0
+
+    for (channel, attack, baseline, strength_value), pair_entries in cells.items():
+        for (traffic, mobility, seed), bler in pair_entries:
+            shard_idx += 1
+            shard = tmp_path / f"attacked_{shard_idx}.h5"
+            _write_synth_bler_shard(shard, decoded_fraction=1.0 - bler)
+            sid_strength = (
+                str(int(strength_value))
+                if float(strength_value).is_integer()
+                else str(strength_value)
+            )
+            scenarios.append(
+                _manifest_entry(
+                    scenario_id=(
+                        f"tierA__ch_{channel}__atk_{attack}__strength_{sid_strength}__"
+                        f"bl_{baseline}__tr_{traffic}__mob_{mobility}__seed_{seed}"
+                    ),
+                    shard_path=shard,
+                    tier="A",
+                    channel=channel,
+                    attack=attack,
+                    baseline=baseline,
+                    seed=seed,
+                    strength_value=strength_value,
+                    strength_field="strength",
+                    traffic=traffic,
+                    mobility=mobility,
+                    n_slots=50,
+                )
+            )
+
+    if include_null:
+        # Derive the set of (channel, baseline) combinations actually
+        # touched by the attacked-leg cells; emit one null-leg shard
+        # per combination per pair key.
+        ch_bl_pairs: set[tuple[str, str]] = {(ch, bl) for (ch, _atk, bl, _sv) in cells}
+        for channel, baseline in ch_bl_pairs:
+            for i in range(n_null_pairs):
+                shard_idx += 1
+                shard = tmp_path / f"null_{shard_idx}.h5"
+                _write_synth_bler_shard(shard, decoded_fraction=1.0 - null_bler)
+                scenarios.append(
+                    _manifest_entry(
+                        scenario_id=(
+                            f"tierA__ch_{channel}__atk_null__strength_0__bl_{baseline}__"
+                            f"tr_traffic_{i}__mob_mob_{i}__seed_{i}"
+                        ),
+                        shard_path=shard,
+                        tier="A",
+                        channel=channel,
+                        attack="null",
+                        baseline=baseline,
+                        seed=i,
+                        strength_value=0,
+                        strength_field="strength",
+                        traffic=f"traffic_{i}",
+                        mobility=f"mob_{i}",
+                        n_slots=50,
+                    )
+                )
+
+    return _write_manifest(tmp_path, sweep_name="synth", scenarios=scenarios)
+
+
+def _full_cell_set_with_uniform_harm(
+    tmp_path: Path,
+    *,
+    n_pairs: int = 4,
+    attacked_bler: float = 0.50,
+    null_bler: float = 0.05,
+    strength_value: int = 1,
+    baselines: tuple[str, ...] = ("olla", "salad", "salad_cqi"),
+) -> Path:
+    """Convenience: every (channel, attack) cell has every baseline
+    substantiated by a clear BLER gap, at one strength value, across
+    ``n_pairs`` pair keys."""
+    cells: dict[tuple[str, str, str, float], list[tuple[tuple[str, str, int], float]]] = {}
+    for channel in ("cdl_a", "tdl_c", "tdl_d"):
+        for attack in ("ri_inflate", "ri_deflate", "pmi_randomize"):
+            for baseline in baselines:
+                cells[(channel, attack, baseline, float(strength_value))] = [
+                    ((f"traffic_{i}", f"mob_{i}", i), attacked_bler) for i in range(n_pairs)
+                ]
+    return _make_gate_m_manifest(tmp_path, cells=cells, null_bler=null_bler, n_null_pairs=n_pairs)
+
+
+class TestGateM:
+    """Sprint 9.3 Phase B: three-way separation gate.
+
+    Synthetic fixtures inject controllable per-shard BLER values
+    via the ``decoded`` column. Every test pins the bootstrap
+    rng_seed=14 invariant (the seed-allocation block in
+    configs/sweep/v1.yaml claims seed 14 for G4)."""
+
+    def test_skips_when_no_spatial_attack_shards(self, tmp_path: Path) -> None:
+        """v1.1 pre-Sprint-9.3 state: no multi-rank spatial-attack
+        shards present. Gate skips (does not fail)."""
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_m_three_way_separation_on_multirank_channels(
+            manifest, manifest_dir=path.parent
+        )
+        assert result.skipped
+        assert not result.passed
+
+    def test_skip_ignores_csi_only_attacks(self, tmp_path: Path) -> None:
+        """A manifest with only CSI-only shards (over_report,
+        harq_tamper, etc.) still skips gate (m); the gate only
+        consumes spatial-family attacks."""
+        shard = tmp_path / "csi_shard.h5"
+        _write_synth_bler_shard(shard, decoded_fraction=0.5)
+        entry = _manifest_entry(
+            scenario_id="tierB__ch_tdl_c__atk_over_report__strength_6__bl_olla__seed_0",
+            shard_path=shard,
+            tier="B",
+            channel="tdl_c",
+            attack="over_report",
+            baseline="olla",
+            seed=0,
+            strength_value=6,
+            strength_field="strength_db",
+        )
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_m_three_way_separation_on_multirank_channels(
+            manifest, manifest_dir=path.parent
+        )
+        assert result.skipped
+
+    def test_passes_when_every_cell_has_3of3_baselines_substantiated(self, tmp_path: Path) -> None:
+        """Synthetic best case: every (channel, attack, baseline)
+        cell has 4 paired samples with a strong attacked-vs-null
+        BLER gap. Every cell passes with 3/3 baselines
+        substantiated."""
+        path = _full_cell_set_with_uniform_harm(tmp_path, attacked_bler=0.50, null_bler=0.05)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_m_three_way_separation_on_multirank_channels(
+            manifest, manifest_dir=path.parent
+        )
+        assert result.passed, result.message
+        assert not result.skipped
+        for cell_diag in result.details["per_cell"].values():
+            assert cell_diag["passed"]
+            assert cell_diag["n_baselines_substantiated"] == 3
+
+    def test_passes_when_every_cell_has_2of3_baselines(self, tmp_path: Path) -> None:
+        """Boundary: each cell shows harm on exactly 2 baselines
+        (olla, salad) and zero harm on salad_cqi (the paper's
+        permissive case for compensating baselines). Gate passes
+        with the per-cell threshold at the minimum."""
+        cells: dict[tuple[str, str, str, float], list[tuple[tuple[str, str, int], float]]] = {}
+        for channel in ("cdl_a", "tdl_c", "tdl_d"):
+            for attack in ("ri_inflate", "ri_deflate", "pmi_randomize"):
+                # olla and salad: BLER gap 0.50 vs null 0.05
+                for baseline, attacked_bler in (
+                    ("olla", 0.50),
+                    ("salad", 0.50),
+                    ("salad_cqi", 0.05),  # ~equal to null -> CI straddles zero
+                ):
+                    cells[(channel, attack, baseline, 1.0)] = [
+                        ((f"traffic_{i}", f"mob_{i}", i), attacked_bler) for i in range(4)
+                    ]
+        path = _make_gate_m_manifest(tmp_path, cells=cells, null_bler=0.05, n_null_pairs=4)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_m_three_way_separation_on_multirank_channels(
+            manifest, manifest_dir=path.parent
+        )
+        assert result.passed, result.message
+        for cell_diag in result.details["per_cell"].values():
+            assert cell_diag["n_baselines_substantiated"] == 2
+
+    def test_fails_when_one_cell_has_only_1of3_baselines(self, tmp_path: Path) -> None:
+        """Every cell has 3/3 substantiated except (cdl_a, ri_inflate)
+        which only has 1/3 -- below the 2/3 threshold. Gate fails
+        and reports the offending cell in cells_failing."""
+        cells: dict[tuple[str, str, str, float], list[tuple[tuple[str, str, int], float]]] = {}
+        for channel in ("cdl_a", "tdl_c", "tdl_d"):
+            for attack in ("ri_inflate", "ri_deflate", "pmi_randomize"):
+                for baseline in ("olla", "salad", "salad_cqi"):
+                    if (channel, attack) == ("cdl_a", "ri_inflate") and baseline != "olla":
+                        # Only OLLA shows harm in this cell.
+                        bler = 0.05
+                    else:
+                        bler = 0.50
+                    cells[(channel, attack, baseline, 1.0)] = [
+                        ((f"traffic_{i}", f"mob_{i}", i), bler) for i in range(4)
+                    ]
+        path = _make_gate_m_manifest(tmp_path, cells=cells, null_bler=0.05, n_null_pairs=4)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_m_three_way_separation_on_multirank_channels(
+            manifest, manifest_dir=path.parent
+        )
+        assert not result.passed
+        # The offending cell is in cells_failing.
+        failing_pairs = {
+            (entry["channel"], entry["attack"]) for entry in result.details["cells_failing"]
+        }
+        assert ("cdl_a", "ri_inflate") in failing_pairs
+
+    def test_fails_when_a_cell_is_completely_missing(self, tmp_path: Path) -> None:
+        """8 of 9 cells fully populated; one cell missing entirely.
+        Gate must report the missing cell as a failure (matches
+        gate (i)'s contract)."""
+        cells: dict[tuple[str, str, str, float], list[tuple[tuple[str, str, int], float]]] = {}
+        for channel in ("cdl_a", "tdl_c", "tdl_d"):
+            for attack in ("ri_inflate", "ri_deflate", "pmi_randomize"):
+                if (channel, attack) == ("tdl_d", "pmi_randomize"):
+                    continue  # deliberately drop one cell
+                for baseline in ("olla", "salad", "salad_cqi"):
+                    cells[(channel, attack, baseline, 1.0)] = [
+                        ((f"traffic_{i}", f"mob_{i}", i), 0.50) for i in range(4)
+                    ]
+        path = _make_gate_m_manifest(tmp_path, cells=cells, null_bler=0.05, n_null_pairs=4)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_m_three_way_separation_on_multirank_channels(
+            manifest, manifest_dir=path.parent
+        )
+        assert not result.passed
+        failing = {(entry["channel"], entry["attack"]) for entry in result.details["cells_failing"]}
+        assert ("tdl_d", "pmi_randomize") in failing
+
+    def test_skips_per_strength_leg_below_min_pair_count(self, tmp_path: Path) -> None:
+        """A strength leg with fewer than the bootstrap-minimum
+        paired samples (3) is per-strength SKIPPED. The baseline
+        does NOT count toward the cell threshold from that
+        skipped leg, but other strength legs of the same baseline
+        can still substantiate it."""
+        cells: dict[tuple[str, str, str, float], list[tuple[tuple[str, str, int], float]]] = {}
+        # Two strength legs per cell: strength=1 has 2 pairs (skipped),
+        # strength=2 has 4 pairs (counted). Every (channel, attack)
+        # ends up substantiated through the strength=2 leg only.
+        for channel in ("cdl_a", "tdl_c", "tdl_d"):
+            for attack in ("ri_inflate", "ri_deflate", "pmi_randomize"):
+                for baseline in ("olla", "salad", "salad_cqi"):
+                    # Strength=1, 2 pairs -> skipped below min
+                    cells[(channel, attack, baseline, 1.0)] = [
+                        ((f"traffic_{i}", f"mob_{i}", i), 0.50) for i in range(2)
+                    ]
+                    # Strength=2, 4 pairs -> counted
+                    cells[(channel, attack, baseline, 2.0)] = [
+                        ((f"traffic_{i}", f"mob_{i}", i), 0.50) for i in range(4)
+                    ]
+        path = _make_gate_m_manifest(tmp_path, cells=cells, null_bler=0.05, n_null_pairs=4)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_m_three_way_separation_on_multirank_channels(
+            manifest, manifest_dir=path.parent
+        )
+        assert result.passed, result.message
+        # Look at one cell -- find the strength=1 skip record.
+        cell_diag = result.details["per_cell"]["cdl_a__ri_inflate"]
+        olla_diag = cell_diag["per_baseline"]["olla"]
+        strength_1_record = next(r for r in olla_diag["per_strength"] if r["strength_value"] == 1.0)
+        assert strength_1_record.get("skipped") is True
+
+    def test_substantiation_uses_at_least_one_strength_leg(self, tmp_path: Path) -> None:
+        """A baseline counts as substantiated if AT LEAST ONE of
+        its strength legs has CI excluding zero. We construct a
+        case where strength=1 shows no harm but strength=2 does,
+        and assert the baseline is counted."""
+        cells: dict[tuple[str, str, str, float], list[tuple[tuple[str, str, int], float]]] = {}
+        for channel in ("cdl_a", "tdl_c", "tdl_d"):
+            for attack in ("ri_inflate", "ri_deflate", "pmi_randomize"):
+                for baseline in ("olla", "salad", "salad_cqi"):
+                    # Strength=1: no harm
+                    cells[(channel, attack, baseline, 1.0)] = [
+                        ((f"traffic_{i}", f"mob_{i}", i), 0.05) for i in range(4)
+                    ]
+                    # Strength=2: clear harm
+                    cells[(channel, attack, baseline, 2.0)] = [
+                        ((f"traffic_{i}", f"mob_{i}", i), 0.50) for i in range(4)
+                    ]
+        path = _make_gate_m_manifest(tmp_path, cells=cells, null_bler=0.05, n_null_pairs=4)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_m_three_way_separation_on_multirank_channels(
+            manifest, manifest_dir=path.parent
+        )
+        assert result.passed, result.message
+
+    def test_no_null_leg_fails_with_clear_reason(self, tmp_path: Path) -> None:
+        """Attacked shards present but no null leg means there's
+        nothing to pair against. The gate reports the missing-null
+        condition rather than crashing."""
+        cells: dict[tuple[str, str, str, float], list[tuple[tuple[str, str, int], float]]] = {}
+        for channel in ("cdl_a", "tdl_c", "tdl_d"):
+            for attack in ("ri_inflate", "ri_deflate", "pmi_randomize"):
+                cells[(channel, attack, "olla", 1.0)] = [
+                    (("t", "m", 0), 0.50),
+                    (("t", "m", 1), 0.50),
+                    (("t", "m", 2), 0.50),
+                    (("t", "m", 3), 0.50),
+                ]
+        path = _make_gate_m_manifest(tmp_path, cells=cells, include_null=False)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_m_three_way_separation_on_multirank_channels(
+            manifest, manifest_dir=path.parent
+        )
+        assert not result.passed
+        # Every cell should fail with reason mentioning missing legs.
+        for cell_diag in result.details["per_cell"].values():
+            assert "missing" in cell_diag.get("reason", ""), cell_diag
+
+
+# ---------------------------------------------------------------------------
 # CLI / runner
 # ---------------------------------------------------------------------------
 
 
 class TestRunAllGates:
-    def test_run_all_returns_eight_results(self, tmp_path: Path) -> None:
+    def test_run_all_returns_ten_results(self, tmp_path: Path) -> None:
         path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[])
         results, manifest = check_dataset.run_all_gates(path)
-        # 8 gates total: Phase-3 gates (a)-(g) plus Sprint 7-RCA-B2
-        # gate (h) scenario_id_uniqueness.
-        assert len(results) == 8
+        # 10 gates total: Phase-3 gates (a)-(g), Sprint 7-RCA-B2
+        # gate (h) scenario_id_uniqueness, Sprint 9.3 Phase A gate
+        # (i) mimo_rank_coverage, and Sprint 9.3 Phase B gate (m)
+        # three_way_separation_on_multirank_channels.
+        assert len(results) == 10
         assert manifest["sweep_name"] == "synth"
 
     def test_writes_report_with_summary(self, tmp_path: Path) -> None:
@@ -1030,13 +1669,15 @@ class TestRunAllGates:
         assert report_path.is_file()
         report = json.loads(report_path.read_text(encoding="utf-8"))
         # Sprint 8.3: gates (c), (d), (g) FAIL (rather than SKIP) on
-        # missing-data conditions. Sprint 7-RCA-B2: gate (h) is added
-        # to bring the total to 8. The pass+skip+fail sum is the
-        # right invariant -- every gate emits exactly one result.
+        # missing-data conditions. Sprint 7-RCA-B2: gate (h) added.
+        # Sprint 9.3 Phase A: gate (i) added. Sprint 9.3 Phase B:
+        # gate (m) added; total is now 10. The pass+skip+fail sum
+        # is the right invariant -- every gate emits exactly one
+        # result.
         total = (
             report["summary"]["passed"] + report["summary"]["skipped"] + report["summary"]["failed"]
         )
-        assert total == 8
+        assert total == 10
         assert "gates" in report
 
     def test_main_returns_one_when_required_data_missing(self, tmp_path: Path) -> None:

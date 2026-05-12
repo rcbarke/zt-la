@@ -391,3 +391,101 @@ tier_a_multiue:
 seeds_tier_a_multiue:
   - 0
   - 1
+
+
+# ---------------------------------------------------------------------
+# Tier B MIMO -- spatial-tampering family on rank-2 TDL channels
+# (Phase 4 Sprint 9.3 Phase A)
+# ---------------------------------------------------------------------
+# Sprint 9.3 Phase A activates the 2x2 MIMO axis on TDL-C and TDL-D
+# (see configs/channels/tdl_c.yaml and tdl_d.yaml). This block
+# materializes the spatial-tampering operators (ri_inflate,
+# ri_deflate, pmi_randomize) on those rank-2 channels with the
+# Tier-B 5-seed coverage, so the paper Sec. III rank/precoder
+# threat surface claim has substantiating evidence at Tier-B
+# (not just on Tier-A CDL-A's 1-seed coverage).
+#
+# Why a separate tier_b_mimo block rather than extending tier_b?
+# * tier_b's attack list deliberately excluded RI/PMI because the
+#   original SISO geometry made those attacks degenerate. Extending
+#   tier_b in place would silently re-materialize ALL existing
+#   tier_b TDL-C / TDL-D shards if the strength grid expansion
+#   changed; the separate block leaves the existing 90 tier_b
+#   TDL-C and 90 tier_b TDL-D scenarios untouched under --resume.
+# * The scenario_id formatter does not encode rank/codebook so a
+#   tier_b RI/PMI scenario_id collides with nothing in this block;
+#   the block-level separation makes the carve-out reviewable.
+# * Allocator axis is empty here (single-UE, like tier_b) -- the
+#   _multiue block remains the only place num_ues > 1 lives.
+#
+# The internal tier name is "B_mimo" (see src/harness/sweep.py
+# materialize_sweep); the materializer strips the "_mimo" suffix
+# so produced specs carry tier="B" (matching the existing two-letter
+# tier vocabulary). online_eligible falls out of the channel YAML's
+# online_eligible: true flag combined with urllc_low_rate_udp's
+# online_eligible flag; the rank-2 axis itself is not online-
+# eligible at SRK today (SRK SISO bridge), but the tier flag
+# remains "B" so a future SRK MIMO bridge can replay these without
+# manifest surgery.
+#
+# Cardinality
+# -----------
+# 2 ch x 10 (attack, strength) x 3 bl x 1 tr x 1 mob x 5 sd = 300
+#
+# The 10 (attack, strength) entries are:
+#   ri_inflate.strength_grid:  [0, 1, 2, 3] -> 4 entries
+#   ri_deflate.strength_grid:  [0, 1, 2, 3] -> 4 entries
+#   pmi_randomize.codebook_sweep: [type1_2port, type1_4port] -> 2
+#
+# Wall-clock estimate (i9-14900K + RTX 4090 reference workstation)
+# ----------------------------------------------------------------
+# Each tier_b_mimo scenario is single-UE 2x2 stochastic TDL, which
+# the Sprint 5 process-local cache covers in roughly the same per-
+# scenario time as the SISO tier_b scenarios (~1-4 s per scenario).
+# 300 scenarios at ~3 s mean / 8 GPU-bound parallel = ~2 minutes
+# worst-case. Total budget addition is negligible against the
+# overnight v1 budget; the post-Sprint-9.3 manifest re-freeze
+# happens in Sprint 9.6.
+tier_b_mimo:
+  # TDL-C and TDL-D are the two Sprint 9.3 Phase A rank-2 channels.
+  # AWGN stays out because rank-2 AWGN is information-equivalent to
+  # rank-1 AWGN up to a constant noise floor (spatial uncorrelation);
+  # adding AWGN MIMO would inflate the dataset without new info.
+  channels:
+    - tdl_c
+    - tdl_d
+  # Three spatial operators only. "null" is NOT included because the
+  # paired-leg analysis reuses the existing tier_b "null" shards
+  # (same channel YAML at rank=2 once those are regenerated, or
+  # rank=1 under the v1.1 --resume preservation contract -- the
+  # paired-leg directional analysis in metrics.paired_bootstrap
+  # handles the rank mismatch as a separate observable).
+  attacks:
+    - ri_inflate
+    - ri_deflate
+    - pmi_randomize
+  baselines:
+    - olla
+    - salad
+    - salad_cqi
+  # Same single-traffic / single-mobility profile as tier_b.
+  traffic:
+    - urllc_low_rate_udp
+  mobility:
+    - stationary
+
+
+# Sprint 9.3 Phase A seed list. Reuses the standard Tier-B 5-seed
+# coverage so the new MIMO shards pair seed-for-seed with the
+# existing tier_b null-leg shards in the paired-bootstrap analysis.
+# The fallback contract in src/harness/sweep.py::materialize_sweep
+# is: if this list is absent, the materializer reuses seeds_tier_b
+# above; we set the list explicitly here so the Sprint 9.3 Phase A
+# seed assignment is inspectable and a future v2 sweep can
+# override it without touching tier_b.
+seeds_tier_b_mimo:
+  - 0
+  - 1
+  - 2
+  - 3
+  - 4
