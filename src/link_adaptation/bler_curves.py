@@ -56,6 +56,7 @@ if TYPE_CHECKING:  # pragma: no cover - type-check-only imports
 __all__ = [
     "SALAD_BLER_TABLE_PATH",
     "SaladSigmoidParams",
+    "compute_per_layer_sinr_db",
     "get_salad_sigmoid_params",
     "load_salad_bler_table",
     "make_phy_abstraction",
@@ -395,6 +396,139 @@ def salad_known_reference_point() -> dict[str, Any]:
         "sigmoid_scale_db": scale,
         "waypoints": waypoints,
     }
+
+
+# ---------------------------------------------------------------------------
+# Per-layer SINR helper (Phase 4 Sprint 9.2 Stage 4c)
+# ---------------------------------------------------------------------------
+
+
+def compute_per_layer_sinr_db(
+    *,
+    total_sinr_db: float,
+    scheduled_rank: int,
+    true_rank: int,
+    per_layer_mismatch_db: np.ndarray,
+    singular_values_db: np.ndarray | None = None,
+    rank_overflow_penalty_db: float = -20.0,
+) -> tuple[np.ndarray, int]:
+    """Distribute a slot's total SINR across the scheduled layers.
+
+    Sprint 9.2 Stage 4c. The helper converts the slot's
+    channel-grounded total SINR (the scalar that the v1.1 runner
+    fed directly into ``controller.select_mcs(sinr_eff_db_reported=...)``)
+    into a per-layer SINR vector that respects the scheduled rank,
+    the channel's true rank, and the codebook-mismatch penalty
+    returned by :func:`link_adaptation.precoder.compute_precoder_mismatch_db`.
+
+    Three regimes are handled:
+
+    1. ``scheduled_rank <= true_rank``: distribute ``total_sinr_db``
+       evenly across the ``scheduled_rank`` layers and apply the
+       per-layer mismatch penalty. Per-layer SINR =
+       ``total_sinr_db - 10*log10(scheduled_rank) + mismatch[k]``.
+
+    2. ``scheduled_rank > true_rank``: the channel cannot supply
+       eigenvectors to align the spurious ``scheduled_rank - true_rank``
+       layers. Layers ``0..true_rank-1`` get the rank-1 SINR-per-layer
+       split with the codebook-mismatch penalty; spurious layers
+       ``true_rank..scheduled_rank-1`` receive
+       ``rank_overflow_penalty_db`` as their per-layer SINR penalty
+       (in addition to the SINR-per-layer split). The returned
+       ``n_useful_layers`` is ``true_rank``; the caller's BLER
+       aggregation should still use ``scheduled_rank`` layers to
+       account for the spurious-layer block-error contribution.
+
+    3. Degenerate (``scheduled_rank == 0`` or ``true_rank == 0``):
+       returns a single-element SISO fallback array.
+
+    Parameters
+    ----------
+    total_sinr_db
+        The slot's channel-grounded total SINR (dB). This is the
+        ``sinr_true_db`` value the runner sampled from the
+        :class:`SinrSource`.
+    scheduled_rank
+        Output of Stage 4a (the rank the scheduler actually applies).
+    true_rank
+        Channel ground-truth rank for this UE this slot.
+    per_layer_mismatch_db
+        Output of Stage 4b-mismatch -- the per-layer codebook
+        mismatch penalty in dB. Length must equal ``scheduled_rank``;
+        the helper enforces this with a defensive shape check.
+    singular_values_db
+        Optional channel-singular-value vector (dB). When supplied,
+        the helper uses the singular values to weight the per-layer
+        signal-power distribution. ``None`` distributes evenly.
+    rank_overflow_penalty_db
+        Penalty applied to spurious layers in the
+        ``scheduled_rank > true_rank`` regime. Default -20 dB
+        matches the
+        :data:`link_adaptation.precoder.MAX_RANK_OVERFLOW_PENALTY_DB`
+        convention.
+
+    Returns
+    -------
+    tuple[numpy.ndarray, int]
+        ``(per_layer_sinr_db, n_useful_layers)`` where
+        ``per_layer_sinr_db`` has shape ``(scheduled_rank,)`` and
+        ``n_useful_layers`` is ``min(scheduled_rank, true_rank)``.
+
+    Notes
+    -----
+    The function is pure (no state, no RNG). The Sprint 9.2 v1.1
+    byte-equality contract under ``rank_selection_policy="ignore_report"``
+    requires this helper to return ``([total_sinr_db], 1)`` on every
+    SISO scenario when ``per_layer_mismatch_db == [0.0]``.
+    """
+    scheduled_rank = int(scheduled_rank)
+    true_rank = int(true_rank)
+    total = float(total_sinr_db)
+    per_layer_mismatch_db = np.asarray(per_layer_mismatch_db, dtype=np.float64).reshape(-1)
+
+    # Degenerate fallback -- SISO sentinel. The v1.1 SISO runner
+    # collapsed to (rank=1, total_sinr_db) and this branch preserves
+    # that. We also use this branch when scheduled_rank == 0
+    # (somehow) so the per-layer arithmetic does not divide by zero.
+    if scheduled_rank <= 0 or true_rank <= 0:
+        return (np.asarray([total], dtype=np.float64), 1)
+
+    if per_layer_mismatch_db.shape != (scheduled_rank,):
+        raise ValueError(
+            f"compute_per_layer_sinr_db: per_layer_mismatch_db shape "
+            f"{per_layer_mismatch_db.shape} does not match "
+            f"scheduled_rank={scheduled_rank}"
+        )
+
+    # Even split across scheduled layers. The 10*log10(rank) term is
+    # the standard rank-aware SINR division: total channel power is
+    # split among the scheduled layers, each carrying 1/rank of the
+    # signal power.
+    per_layer_split_db = total - 10.0 * np.log10(float(scheduled_rank))
+    per_layer = np.full((scheduled_rank,), per_layer_split_db, dtype=np.float64)
+
+    # Apply codebook-mismatch penalty per layer.
+    per_layer = per_layer + per_layer_mismatch_db
+
+    # Singular-value weighting (relative-to-top so the dominant
+    # eigenmode is the reference point). Only applied to the layers
+    # the channel can support (0..true_rank-1).
+    if singular_values_db is not None and len(singular_values_db) >= 1:
+        sv = np.asarray(singular_values_db, dtype=np.float64).reshape(-1)
+        if sv.size > 0:
+            top = float(sv.max())
+            rel = sv - top
+            for k in range(min(scheduled_rank, sv.size, true_rank)):
+                per_layer[k] = per_layer[k] + float(rel[k])
+
+    # Rank-overflow regime: spurious layers receive the rank-overflow
+    # penalty stacked on top of the codebook-mismatch + split.
+    n_useful = min(scheduled_rank, true_rank)
+    if scheduled_rank > true_rank:
+        for k in range(true_rank, scheduled_rank):
+            per_layer[k] = per_layer[k] + float(rank_overflow_penalty_db)
+
+    return (per_layer.astype(np.float64), int(n_useful))
 
 
 # ---------------------------------------------------------------------------

@@ -169,6 +169,19 @@ The following table mirrors Table I in the paper.
 | Targeted-tail | Rare strategic lies near critical events | Deadline-sensitive mis-scheduling | Stealthy URLLC denial of service |
 | HARQ tampering | ACK/NACK probabilistically flipped on the gNB-internal feedback path | OLLA offset / SALAD SINR drift in wrong direction | Non-convergence on the SALAD-reachable threat surface |
 
+### 6.1 Scheduler-side propagation (Phase 4 Sprint 9.2)
+
+The five attack classes above describe *what the adversary injects into the report*. Sprint 9.2's four-stage scheduler layer is *how the gNB scheduler converts those reports into resource-allocation decisions*; the layer is the bridge between Sections 5.1-5.5 and the scheduler-visible metrics in `docs/metrics.md`.
+
+Specifically:
+
+- **§5.1 over-reporting and §5.2 under-reporting** propagate through Stage 4d (the controller-input SINR) and Stage 5 (per-layer BLER aggregation). On a SISO channel these collapse to v1.1 behavior; on a multi-layer channel the per-layer SINR split changes the effective margin the controller sees.
+- **RI tampering (§5.1 and §5.2 inflate/deflate variants)** propagate through Stage 4a (`select_transmission_rank`), Stage 4c (per-layer SINR split + rank-overflow penalty), and the new `scheduled_rank` / `n_useful_layers` trace columns. Under `POLICY_TRUST` (the Sprint 9.3+ default) the attacker's reported RI drives `scheduled_rank` directly.
+- **PMI tampering** propagates through Stage 4b (`compute_precoder_mismatch_db`), the channel-preferred PMI sidecar, and the new `precoder_mismatch_db` trace column.
+- **§5.5 HARQ tampering** is unchanged by Sprint 9.2; it operates on the gNB-internal feedback path, downstream of the scheduler layer (Stage 6b: `injector.attack.apply_harq`).
+
+The `rank_selection_policy` field on `UEContext` controls how aggressively Stage 4a consumes the attacker-perturbed RI. The three policies map onto the threat-model framing of §5 as follows: `"trust"` realizes the modeled threat surface for RI tampering; `"clip_to_true"` is the counterfactual ablation; `"ignore_report"` is the v1.1 baseline that decouples the scheduler from the report. See `docs/architecture.md` §9 for the full pipeline and `tests/integration/test_sprint_9_2_g7.py` for the acceptance gate.
+
 ---
 
 ## 7. Non-Goals

@@ -105,6 +105,16 @@ scene_preset: urban_street_canyon
 tier: A
 online_eligible: false
 
+# Phase 4 Sprint 9.2 -- explicit codebook declaration. The RT
+# variant currently materializes as rank-1 (the
+# ``urban_street_canyon_preset`` hardcodes ``num_ut_ant=1``), so
+# the codebook lookups collapse to the rank-1 entries of
+# ``type1_4port``. A future v1.yaml that opts CDL-A onto the RT
+# family alongside a parameterized preset would consume the rank-2
+# entries of the same codebook. Declared explicitly so the runner
+# does not have to infer the codebook from the antenna geometry.
+codebook_name: type1_4port
+
 # Sprint 8.3 note: ``ue_rank`` is intentionally absent here.
 # Adding ``ue_rank: 2`` without a corresponding code change to
 # ``urban_street_canyon_preset`` would create physically inconsistent

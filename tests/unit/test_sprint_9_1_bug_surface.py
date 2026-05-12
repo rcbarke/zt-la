@@ -205,6 +205,17 @@ class TestGapCBlerModelRankAgnostic:
             "regression contract should be moved per G7."
         )
 
+    @pytest.mark.xfail(
+        reason=(
+            "Sprint 9.2 closed Gap C: compute_per_layer_sinr_db now "
+            "exists in link_adaptation.bler_curves. This assertion is "
+            "preserved as a historical record of the v1.1 bug surface; "
+            "the post-fix archive lives in "
+            "tests/integration/test_v11_byte_equality_under_ignore_report.py"
+            "::TestSprint91BugSurfacePostFix."
+        ),
+        strict=True,
+    )
     def test_no_per_layer_sinr_helper_exists(self) -> None:
         import link_adaptation.bler_curves as bler_curves
 
@@ -237,10 +248,32 @@ class TestGapDNoPrecoderModel:
     nor the precoder helper exists.
     """
 
+    @pytest.mark.xfail(
+        reason=(
+            "Sprint 9.2 closed Gap D: link_adaptation.precoder is now "
+            "importable. This assertion is preserved as a historical "
+            "record of the v1.1 bug surface; the post-fix archive "
+            "lives in tests/integration/"
+            "test_v11_byte_equality_under_ignore_report.py"
+            "::TestSprint91BugSurfacePostFix."
+        ),
+        strict=True,
+    )
     def test_no_precoder_module_exists(self) -> None:
         with pytest.raises(ImportError):
             import link_adaptation.precoder  # noqa: F401
 
+    @pytest.mark.xfail(
+        reason=(
+            "Sprint 9.2 closed Gap D: link_adaptation.codebook is now "
+            "importable. This assertion is preserved as a historical "
+            "record of the v1.1 bug surface; the post-fix archive "
+            "lives in tests/integration/"
+            "test_v11_byte_equality_under_ignore_report.py"
+            "::TestSprint91BugSurfacePostFix."
+        ),
+        strict=True,
+    )
     def test_no_codebook_module_exists(self) -> None:
         # Sprint 9.2's 3GPP-faithful scope introduces a separate
         # codebook module (W matrix construction from TS 38.214).

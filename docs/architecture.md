@@ -190,9 +190,102 @@ The architecture maps directly onto the repository layout:
 | Reported state `x̂_t` | `src/feedback/` | ✅ Honest CQI/RI/PMI/LI; UCI bit packing reserved for Phase 9 |
 | Adversarial perturbation operators | `src/attacks/` | ✅ 9 operators across 4 threat families (CQI bias, oscillatory, targeted-tail, spatial/HARQ) + composite |
 | Inner-loop, OLLA, vanilla SALAD, SALAD-CQI | `src/link_adaptation/` | ✅ Three baselines wired; `hard_guard.py` reserved for Phase 7 |
+| **Four-stage scheduler layer (Sprint 9.2)** | `src/link_adaptation/{rank_selector,codebook,precoder}.py`, `src/channel/preferred_precoder.py`, `compute_per_layer_sinr_db` in `bler_curves.py` | ✅ Phase 4 Sprint 9.2 |
 | Verifier `V` | `src/verifier/` | ⏳ Phase 5 (designed in §IV; module surface stubbed) |
 | PPO controller `π` | `src/ppo_zt_la/` | ⏳ Phase 7 (designed in §IV.5.2; module surface stubbed) |
 | Trust threshold + guard policy | `src/ppo_zt_la/policy_runtime.py` | ⏳ Phase 7 |
 | Telemetry pipeline | `src/metrics/` | ✅ BLER / outage / deadline / RUE / stability / fairness; detection + timing reserved for Phase 5/7 |
 | Offline / online orchestration | `src/harness/` | ✅ Offline runner (single-UE + multi-UE); SRK runner reserved for Phase 9 |
 | SRK MAC injection + CUDA channel | `src/srk_integration/` | ⏳ Phase 9 |
+
+---
+
+## 9. Four-Stage Scheduler Layer (Phase 4 Sprint 9.2)
+
+Sprint 9.1's flat-cell attestation classified 24 cells as
+`controller_rank_invariant`: every paired `(ri_inflate or ri_deflate,
+cdl_a, baseline, strength)` cell produced byte-equal scheduler-visible
+columns against its null leg even though `ri_attacked` was correctly
+perturbed. The diagnosis was four orthogonal gaps in the v1.1 runner
+that collectively blocked the attacker's reported RI/PMI from
+reaching scheduler-visible metrics. Sprint 9.2 closes those gaps with
+a four-stage scheduler layer that runs between the attack injector
+and the controller.
+
+```
+[Stage 1] sinr_source.sinr_db(t)        ->  sinr_true_db
+[Stage 2] reporter.report(...)          ->  honest CSIReport (ri, pmi, cqi)
+[Stage 3] injector(...)                 ->  attacked CSIReport
+[Stage 4a] select_transmission_rank(    ->  scheduled_rank
+            reported_ri=attacked.ri,
+            true_rank=ue.rank,
+            max_rank=ue.num_bs_ant,
+            policy=ue.rank_selection_policy)
+[Stage 4b] compute_precoder_mismatch_db( ->  per_layer_mismatch_db
+            reported_pmi=attacked.pmi,
+            preferred_pmi_per_ri=ue.preferred_pmi_per_ri,
+            scheduled_rank, true_rank,
+            num_bs_ant, codebook_name,
+            singular_values_db)
+[Stage 4c] compute_per_layer_sinr_db(   ->  per_layer_sinr_db,
+            total_sinr_db=sinr_true_db,      n_useful_layers
+            scheduled_rank, true_rank,
+            per_layer_mismatch_db,
+            singular_values_db)
+[Stage 4d] controller.select_mcs(       ->  mcs_int
+            sinr_eff_db_reported=mean(per_layer_sinr_db[:n_useful]),
+            rank=scheduled_rank)
+[Stage 5]  aggregate BLER:               ->  bler_predicted
+           1 - prod(1 - per_layer_BLER)
+[Stage 6]  HARQ Bernoulli draw           ->  decoded, harq_feedback
+[Stage 6b] attack.apply_harq(...)        ->  next_harq, next_harq_tampered
+```
+
+### Rank-selection policies (Stage 4a)
+
+Three policies control how the scheduler consumes the
+attacker-perturbed `ri_attacked`:
+
+* `POLICY_TRUST` — the paper's modeled threat surface; scheduler
+  trusts the reported RI, clipped at `[1, max_rank]`. Sprint 9.3+
+  default.
+* `POLICY_CLIP_TO_TRUE` — counterfactual ablation; caps at
+  channel's true rank.
+* `POLICY_IGNORE_REPORT` — v1.1 byte-equality regression contract;
+  scheduler uses `true_rank` and ignores the report entirely.
+
+### Preferred-PMI sidecars (Stage 4b)
+
+Every Tier-A and Tier-B channel ships with a
+`configs/channels/<name>.preferred_pmi.json` sidecar that records
+the codebook-restricted maximum-likelihood PMI per RI. The sidecar
+is regenerated automatically by the runner if its
+`channel_yaml_sha256` or `codebook_sha256` provenance fields go
+stale. The fingerprint seal (`fingerprint_sha256`) makes the
+sidecar tamper-evident.
+
+### Schema 1.4 record fields
+
+Each `WheatleyCSIRecord` now carries five additional columns:
+
+* `scheduled_rank` — Stage 4a output.
+* `precoder_mismatch_db` — mean of Stage 4b per-layer penalty.
+* `per_layer_sinr_db_str` — Stage 4c per-layer SINR vector,
+  serialized as a comma-separated string for HDF5 compatibility.
+* `n_useful_layers` — `min(scheduled_rank, true_rank)`.
+* `rank_selection_policy_id` — index into
+  `RANK_SELECTION_POLICY_REGISTRY`.
+
+Legacy v1.3 shards read under schema 1.4 see these columns
+synthesized to their sentinel values (`scheduled_rank=1`,
+`precoder_mismatch_db=0.0`, `per_layer_sinr_db_str="0.0"`,
+`n_useful_layers=1`, `rank_selection_policy_id=0`), so legacy
+readers round-trip cleanly.
+
+### Acceptance gate (G7)
+
+The Sprint 9.2 G7 acceptance gate is the conjunction of five
+sub-assertions wired into
+`tests/integration/test_sprint_9_2_g7.py::TestG7AcceptanceGate`.
+See that module for the formal contract and DEVELOPMENT.md Sprint
+9.2 for the spec.

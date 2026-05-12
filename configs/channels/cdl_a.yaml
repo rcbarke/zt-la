@@ -54,6 +54,15 @@ online_eligible: false
 # clamped by the runner so honest.ri <= min(num_ut_ant, num_bs_ant).
 ue_rank: 2
 
+# Phase 4 Sprint 9.2 -- explicit codebook declaration. Stamped onto
+# ``UEContext.codebook_name``. Previously implicit through the PMI
+# attack YAML's ``codebook_sizes`` block; Sprint 9.2 makes it
+# first-class so the four-stage scheduler can resolve the
+# preferred-PMI sidecar at scenario-materialization time. See
+# ``configs/channels/cdl_a.preferred_pmi.json`` for the sidecar
+# this name resolves against.
+codebook_name: type1_4port
+
 channel_config:
   _target_: channel.sionna_models.CDLConfig
   # NOTE: PyYAML safe_load parses "3.5e9" as a string under YAML 1.1

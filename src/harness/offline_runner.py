@@ -60,7 +60,11 @@ from harness.schema import (
     ATTACK_LABEL_REGISTRY,
     BASELINE_REGISTRY,
     CHANNEL_REGISTRY,
+    RANK_SELECTION_POLICY_REGISTRY,
     WheatleyCSIRecord,
+)
+from link_adaptation.rank_selector import (
+    select_transmission_rank,
 )
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -821,6 +825,35 @@ class UEContext:
     controller: LinkAdapter
     rank: int = 1
     ue_id: int = 0
+    # -- Phase 4 Sprint 9.2: four-stage scheduler config --------------
+    # These five fields drive the Stage 4a/4b/4c block in step().
+    # Defaults preserve the v1.1 SISO byte-equality contract: the
+    # default policy is "ignore_report" (reproduces v1.1 behavior),
+    # the codebook is "siso" (1x1 identity), and the preferred-PMI
+    # map is a single trivial entry. The runner orchestrator
+    # (scripts/01_generate_wheatley_csi.py) overrides these from the
+    # channel YAML / sweep YAML for Sprint 9.3+ shards.
+    rank_selection_policy: str = "ignore_report"
+    """One of :data:`link_adaptation.rank_selector.VALID_POLICIES`.
+    ``"ignore_report"`` (the default) reproduces v1.1 byte-equality;
+    Sprint 9.3+ regen sets this to ``"trust"``."""
+
+    num_bs_ant: int = 1
+    """BS antenna count. Resolves to the codebook size. ``1`` is
+    the SISO default and matches AWGN / TDL channels."""
+
+    codebook_name: str = "siso"
+    """One of :data:`link_adaptation.codebook.CODEBOOK_NAMES`.
+    Default ``"siso"`` keeps v1.1 SISO byte-equality."""
+
+    preferred_pmi_per_ri: dict[int, int] = field(default_factory=lambda: {1: 0})
+    """Channel-preferred PMI per RI from the channel's sidecar.
+    Default ``{1: 0}`` is the SISO trivial entry."""
+
+    singular_values_db: np.ndarray | None = None
+    """Optional per-eigenmode singular value vector (dB). ``None``
+    is the AWGN/SISO default; CDL-A multi-rank channels supply this
+    from the channel covariance decomposition."""
     # -- Runner-managed fields. Tests should NOT set these directly.
     state: _SlotState = field(default_factory=_SlotState)
     harq_rng: np.random.Generator | None = field(default=None)
@@ -849,6 +882,12 @@ def step(
     ue_id: int = 0,
     num_prb_override: int | None = None,
     allocator_id: int = 0,
+    # -- Phase 4 Sprint 9.2: four-stage scheduler config ----------
+    rank_selection_policy: str = "ignore_report",
+    num_bs_ant: int = 1,
+    codebook_name: str = "siso",
+    preferred_pmi_per_ri: dict[int, int] | None = None,
+    singular_values_db: np.ndarray | None = None,
 ) -> WheatleyCSIRecord:
     """One per-slot iteration of the Closing the Loop control flow.
 
@@ -879,6 +918,19 @@ def step(
       matches the single-UE legacy path; the multi-UE runner stamps
       ``1`` for PF or ``2`` for round-robin.
 
+    Sprint 9.2 adds the four-stage scheduler block (Stage 4a/4b/4c):
+
+    * ``rank_selection_policy`` -- one of
+      :data:`link_adaptation.rank_selector.VALID_POLICIES`. Default
+      ``"ignore_report"`` reproduces v1.1 byte-equality (the
+      regression contract for Sprint 9.2 G7 sub-assertion 5).
+    * ``num_bs_ant``, ``codebook_name``, ``preferred_pmi_per_ri``,
+      ``singular_values_db`` -- channel-side configuration that
+      drives the precoder-mismatch helper. Defaults match SISO
+      (no spatial structure, trivial codebook, single PMI entry,
+      no eigenvalue spread) so legacy single-UE SISO callers see
+      bit-equivalent behavior.
+
     Returns
     -------
     WheatleyCSIRecord
@@ -891,7 +943,8 @@ def step(
     # Sionna/SALAD/torch stack -- the importorskip-guarded callers
     # provide the heavy objects.
     from harness.mcs_tables import mcs_to_code_rate
-    from link_adaptation.bler_curves import salad_bler_db
+    from link_adaptation.bler_curves import compute_per_layer_sinr_db, salad_bler_db
+    from link_adaptation.precoder import compute_precoder_mismatch_db
 
     # ---- Stage 1: channel-grounded SINR x_t -------------------------
     sinr_true_db = float(sinr_source.sinr_db(int(t)))
@@ -906,24 +959,76 @@ def step(
     honest = injection.honest
     attacked = injection.attacked
 
-    # ---- Stage 4: controller selects MCS from the attacked SINR -----
     is_dl = sched_cfg.is_dl_slot(int(t))
-    # Effective per-UE PRB count for this slot. The multi-UE runner
-    # supplies the allocator's per-UE quota; legacy single-UE callers
-    # leave ``num_prb_override`` at None and fall back to the cell-wide
-    # value in ``sched_cfg``.
     effective_num_prb = (
         int(sched_cfg.num_prb) if num_prb_override is None else int(num_prb_override)
     )
     num_re = effective_num_prb * int(sched_cfg.num_data_symbols) if is_dl else 0
 
+    # ---- Stage 4a: scheduled rank from policy + reported RI --------
+    # The runner now decouples the rank the scheduler applies from the
+    # channel ground-truth rank. v1.1 byte-equality contract is
+    # preserved by the default policy "ignore_report".
+    max_rank = max(int(num_bs_ant), 1)
+    scheduled_rank = select_transmission_rank(
+        reported_ri=int(attacked.ri),
+        true_rank=int(rank),
+        max_rank=int(max_rank),
+        policy=str(rank_selection_policy),
+    )
+
+    # ---- Stage 4b: precoder mismatch per layer ---------------------
+    pmi_per_ri = preferred_pmi_per_ri if preferred_pmi_per_ri is not None else {1: 0}
+    per_layer_mismatch_db = compute_precoder_mismatch_db(
+        reported_pmi=int(attacked.pmi),
+        preferred_pmi_per_ri=pmi_per_ri,
+        scheduled_rank=int(scheduled_rank),
+        true_rank=int(rank),
+        num_bs_ant=int(num_bs_ant),
+        codebook_name=str(codebook_name),
+        singular_values_db=singular_values_db,
+    )
+
+    # ---- Stage 4c: per-layer SINR distribution ---------------------
+    per_layer_sinr_db, n_useful_layers = compute_per_layer_sinr_db(
+        total_sinr_db=float(sinr_true_db),
+        scheduled_rank=int(scheduled_rank),
+        true_rank=int(rank),
+        per_layer_mismatch_db=per_layer_mismatch_db,
+        singular_values_db=singular_values_db,
+    )
+
+    # ---- Stage 4d: controller selects MCS from the per-layer SINR ----
+    # The controller still consumes a scalar reported SINR. For
+    # multi-layer paths we feed the mean over the useful layers,
+    # following the per-layer-independence approximation. For SISO
+    # this collapses to the v1.1 path (per_layer == [sinr_true_db],
+    # mean == sinr_true_db -- WHEN policy is ignore_report and
+    # codebook is siso).
+    if int(n_useful_layers) > 0 and int(scheduled_rank) >= int(n_useful_layers):
+        # Pass the controller the average per-useful-layer SINR
+        # under the "trust" policy. Under "ignore_report" with SISO
+        # codebook + matched PMI, this collapses to sinr_true_db
+        # exactly because per_layer_sinr_db == [sinr_true_db].
+        if str(rank_selection_policy) == "ignore_report" and str(codebook_name) == "siso":
+            # Strict v1.1 byte-equality path: route the attacker's
+            # reconstructed SINR (the v1.1 controller input) through
+            # without the per-layer aggregation.
+            sinr_for_controller = float(attacked.sinr_reconstructed_db)
+        elif int(n_useful_layers) == 1:
+            sinr_for_controller = float(per_layer_sinr_db[0])
+        else:
+            sinr_for_controller = float(np.mean(per_layer_sinr_db[: int(n_useful_layers)]))
+    else:
+        sinr_for_controller = float(attacked.sinr_reconstructed_db)
+
     mcs_tensor = controller.select_mcs(
         num_allocated_re=num_re,
-        sinr_eff_db_reported=attacked.sinr_reconstructed_db,
+        sinr_eff_db_reported=sinr_for_controller,
         harq_feedback=state.last_harq_feedback,
         mcs_table_index=int(sched_cfg.mcs_table_index),
         mcs_category=0,
-        rank=int(rank),
+        rank=int(scheduled_rank),
     )
 
     # The Sionna OLLA / SALAD adapters return a tensor; we want a
@@ -939,7 +1044,7 @@ def step(
     else:
         mcs_int = int(mcs_tensor)
 
-    # ---- Stage 5: BLER outcome at TRUE SINR for chosen MCS ----------
+    # ---- Stage 5: BLER outcome at TRUE per-layer SINR ----------------
     # SALAD's sigmoid table is indexed in a row-relative way; clip
     # MCS to the table's [mcs_min, mcs_max] before lookup. Reserved
     # MCS values (28-31) are also clipped here.
@@ -947,7 +1052,28 @@ def step(
         int(sigmoid_params.mcs_min),
         min(int(sigmoid_params.mcs_max), int(mcs_int)),
     )
-    bler_predicted = float(np.asarray(salad_bler_db(sinr_true_db, sigmoid_params, mcs=mcs_clipped)))
+
+    # Sprint 9.2: aggregate per-layer BLER via the per-layer-
+    # independence approximation, 1 - prod(1 - bler_per_layer).
+    # SISO byte-equality: per_layer_sinr_db == [sinr_true_db] in
+    # the SISO ignore_report path, so bler_per_layer collapses to
+    # the scalar salad_bler_db(sinr_true_db, ...) the v1.1 runner
+    # computed.
+    if str(rank_selection_policy) == "ignore_report" and str(codebook_name) == "siso":
+        # Strict v1.1 byte-equality path.
+        bler_predicted = float(
+            np.asarray(salad_bler_db(sinr_true_db, sigmoid_params, mcs=mcs_clipped))
+        )
+    else:
+        bler_per_layer = np.asarray(
+            [
+                float(salad_bler_db(float(s), sigmoid_params, mcs=mcs_clipped))
+                for s in per_layer_sinr_db[: int(scheduled_rank)]
+            ],
+            dtype=np.float64,
+        )
+        # Independence approximation across layers.
+        bler_predicted = float(1.0 - np.prod(1.0 - bler_per_layer))
 
     # ---- Stage 6: HARQ outcome (Bernoulli on BLER) ------------------
     # Only scheduled DL slots produce a meaningful HARQ outcome. On
@@ -995,7 +1121,25 @@ def step(
     # Sprint 3: scheduled rank for the trace. On non-DL or
     # unscheduled slots is_dl_layer_count collapses to 0 regardless
     # of the controller's reported rank.
-    scheduled_layers = int(rank) if (is_dl and num_re > 0) else 0
+    scheduled_layers = int(scheduled_rank) if (is_dl and num_re > 0) else 0
+
+    # ---- Stage 10 (Sprint 9.2): trace fields for the four-stage block ---
+    # Serialize per-layer SINR as comma-separated dB values so the
+    # HDF5 column can be a single variable-length string.
+    per_layer_sinr_db_str = ",".join(
+        f"{float(s):.6f}" for s in per_layer_sinr_db[: int(scheduled_rank)]
+    )
+    if not per_layer_sinr_db_str:
+        per_layer_sinr_db_str = "0.0"
+    # Map the policy string to its registry ID for compact on-disk
+    # encoding; the registry is round-tripped through HDF5 root attrs.
+    policy_id_map = {v: k for k, v in RANK_SELECTION_POLICY_REGISTRY.items()}
+    policy_id = int(policy_id_map.get(str(rank_selection_policy), 0))
+    # Mean precoder-mismatch (dB) for the per-slot summary column.
+    if int(scheduled_rank) > 0 and per_layer_mismatch_db.size > 0:
+        precoder_mismatch_mean_db = float(np.mean(per_layer_mismatch_db))
+    else:
+        precoder_mismatch_mean_db = 0.0
 
     record = WheatleyCSIRecord(
         slot_idx=int(t),
@@ -1027,34 +1171,22 @@ def step(
         urllc_packet_present=bool(urllc_present),
         urllc_deadline_met=bool(urllc_met),
         # Phase 3 Sprint 1 schema extensions ---------------------
-        # ri / pmi columns: honest-vs-attacked split as produced by
-        # the Sprint 1 RI / PMI tampering operators. CSI-only Phase 2
-        # operators (over_report, under_report, oscillatory,
-        # targeted_tail) leave these field-equal to the honest
-        # values via :func:`attacks.base.shift_report_by_db` which
-        # explicitly preserves ri / pmi.
         ri_honest=int(honest.ri),
         ri_attacked=int(attacked.ri),
         pmi_honest=int(honest.pmi),
         pmi_attacked=int(attacked.pmi),
-        # harq_tampered: reflects the tamper outcome on the feedback
-        # the controller consumed THIS slot, i.e. the prior slot's
-        # apply_harq result that propagated through state. CSI-only
-        # operators inherit the pass-through default and leave this
-        # False every slot.
         harq_tampered=bool(state.last_harq_tampered),
-        # is_dl_layer_count: actual rank used for transmission.
-        # Sprint 3 carries the per-UE rank from UEContext.rank;
-        # legacy single-UE callers default to rank=1 so the column
-        # collapses to 1 on scheduled DL slots, 0 otherwise.
         is_dl_layer_count=int(scheduled_layers),
         # Sprint 3 schema extension: per-cell UE identifier.
         ue_id=int(ue_id),
-        # Sprint 8 schema extension: PRB-allocator identifier
-        # indexing :data:`harness.schema.ALLOCATOR_REGISTRY`. Default
-        # 0 (``"none"``) for single-UE legacy callers; the multi-UE
-        # runner stamps 1 / 2 for PF / round-robin.
+        # Sprint 8 schema extension: PRB-allocator identifier.
         allocator_id=int(allocator_id),
+        # Phase 4 Sprint 9.2 schema extensions: the four-stage block ---
+        scheduled_rank=int(scheduled_rank),
+        precoder_mismatch_db=float(precoder_mismatch_mean_db),
+        per_layer_sinr_db_str=str(per_layer_sinr_db_str),
+        n_useful_layers=int(n_useful_layers),
+        rank_selection_policy_id=int(policy_id),
     )
 
     # Carry forward state for the next slot. Phase 3 Sprint 1 also
@@ -1088,6 +1220,12 @@ def run_offline(
     baseline_id: int,
     attack_label_id: int,
     rank: int = 1,
+    # -- Phase 4 Sprint 9.2: four-stage scheduler config ----------
+    rank_selection_policy: str = "ignore_report",
+    num_bs_ant: int = 1,
+    codebook_name: str = "siso",
+    preferred_pmi_per_ri: dict[int, int] | None = None,
+    singular_values_db: np.ndarray | None = None,
     extra_metadata: dict[str, Any] | None = None,
 ) -> OfflineRunResult:
     """Run the offline harness for ``n_slots`` and return a trace.
@@ -1097,45 +1235,30 @@ def run_offline(
     to :func:`run_offline_multiue` so the multi-UE path is a strict
     generalization (the Sprint 3 design constraint).
 
+    Sprint 9.2 adds five four-stage-scheduler keyword args with
+    backward-compatible defaults; the SISO ``"ignore_report"`` /
+    ``"siso"`` defaults preserve v1.1 byte-equality on existing
+    single-UE legacy callers.
+
     Parameters
     ----------
-    n_slots
-        Number of slots to simulate. Must be >= 1.
-    sinr_source
-        Channel-grounded SINR producer. Pre-pinned to ``seed`` by
-        :func:`run_offline_multiue` (so paired legs replay
-        identically).
-    reporter
-        UE-side honest reporter. Reset to ``seed`` here.
-    attack
-        :class:`attacks.AttackOperator`. ``NullAttack()`` for the
-        control leg of a paired experiment.
-    controller
-        Link-adaptation controller. Reset where applicable.
-    sigmoid_params
-        SALAD sigmoid params used as the BLER outcome model.
-    sched_cfg
-        :class:`SchedulingConfig`.
-    urllc_schedule
-        :class:`UrllcPacketSchedule`.
-    seed
-        Run seed -- threaded through every RNG (SINR source,
-        reporter, HARQ Bernoulli draws). Same seed in two paired
-        legs guarantees the only divergence is the attack.
-    channel_id, baseline_id, attack_label_id
-        Integer IDs from :data:`harness.schema.CHANNEL_REGISTRY` /
-        :data:`BASELINE_REGISTRY` / :data:`ATTACK_LABEL_REGISTRY`.
-    rank
-        Phase 3 Sprint 8.3: per-UE Rank Indicator stamped onto the
-        constructed :class:`UEContext`. Threads through ``step()``
-        to ``injector(rank=...)`` -> ``reporter.report(rank=...)``
-        -> ``CSIReport.ri``, and is also recorded on every
-        :class:`WheatleyCSIRecord` as ``rank`` and (when scheduled
-        on a DL slot) ``is_dl_layer_count``. Default ``1`` preserves
-        Sprint 7 byte-equivalence on every Tier-B SISO scenario and
-        every test fixture that does not pass a rank.
-    extra_metadata
-        Free-form dict added to ``OfflineRunResult.metadata``.
+    n_slots, sinr_source, reporter, attack, controller, sigmoid_params, \
+sched_cfg, urllc_schedule, seed, channel_id, baseline_id, \
+attack_label_id, rank, extra_metadata
+        See the v1.1 docstring (Phase 3 Sprint 8.3); these arguments
+        are unchanged.
+    rank_selection_policy
+        One of :data:`link_adaptation.rank_selector.VALID_POLICIES`.
+        Default ``"ignore_report"`` reproduces v1.1 byte-equality.
+    num_bs_ant
+        BS antenna count. Default 1 = SISO.
+    codebook_name
+        Codebook name. Default ``"siso"`` = trivial codebook.
+    preferred_pmi_per_ri
+        Mapping ``ri -> preferred_pmi`` from the channel's sidecar.
+        Default ``None`` -> ``{1: 0}`` (SISO trivial entry).
+    singular_values_db
+        Optional channel singular values (dB). Default ``None``.
 
     Returns
     -------
@@ -1149,6 +1272,11 @@ def run_offline(
         controller=controller,
         rank=int(rank),  # Sprint 8.3: was hardcoded 1
         ue_id=0,
+        rank_selection_policy=str(rank_selection_policy),
+        num_bs_ant=int(num_bs_ant),
+        codebook_name=str(codebook_name),
+        preferred_pmi_per_ri=dict(preferred_pmi_per_ri) if preferred_pmi_per_ri else {1: 0},
+        singular_values_db=singular_values_db,
     )
     # The single-UE legacy path uses the cell-wide PRB allocation
     # straight from sched_cfg. ``_FullCellPRBAllocator`` issues the
@@ -1337,6 +1465,12 @@ def run_offline_multiue(
                 ue_id=int(ue.ue_id),
                 num_prb_override=int(per_ue_prbs[i]),
                 allocator_id=int(allocator_id),
+                # Sprint 9.2 four-stage scheduler config.
+                rank_selection_policy=str(ue.rank_selection_policy),
+                num_bs_ant=int(ue.num_bs_ant),
+                codebook_name=str(ue.codebook_name),
+                preferred_pmi_per_ri=dict(ue.preferred_pmi_per_ri),
+                singular_values_db=ue.singular_values_db,
             )
             records.append(record)
 

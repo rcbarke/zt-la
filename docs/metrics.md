@@ -324,6 +324,16 @@ These are enforced by `tests/integration/test_flat_cell_attestation.py`:
 
 A Phase 4 pre-regen step in `scripts/infra/validate_v1.sh` will run the CLI in `--summary` mode and tee the histogram into the validation log; this is a downstream step and is tracked under Sprint 9.5.
 
+### 6.1 Post-Sprint-9.2 verdict-class drift
+
+Sprint 9.2 closes the four gaps Sprint 9.1 pinned (Stage 4a-d, four-stage scheduler block). Two consequences for the verdict taxonomy:
+
+- **`controller_rank_invariant` collapses on Tier-A/B multi-rank channels under `POLICY_TRUST`.** Sprint 9.1's flat-cell attestation classified every paired `(ri_inflate, cdl_a, baseline, strength)` cell as `controller_rank_invariant` because the scheduler ignored `ri_attacked`. Post-Sprint-9.2, the new default `rank_selection_policy: "trust"` (in `configs/sweep/v1.yaml`) wires `ri_attacked` through to `scheduled_rank`; the harness propagates the attack to per-layer SINR, per-layer BLER, and the aggregate BLER column. Sprint 9.3+ regenerated shards will surface these cells as three-way responses in `per_attack_metrics` and `three_way_separation`.
+
+- **`controller_rank_invariant` remains valid for the v1.1 byte-equality archive shard** generated under `rank_selection_policy: "ignore_report"` (the G7 sub-assertion 5 anchor). When the legacy policy is in effect, the verdict-class behavior is unchanged from Sprint 9.1.
+
+The attestation CLI (`tools/attest_flat_cells.py`) is policy-aware: pre-Sprint-9.3 shards stamped with `rank_selection_policy_id=0` retain Sprint 9.1's verdict semantics; new shards stamped with `rank_selection_policy_id=1` (the `"trust"` default) are expected to show `controller_rank_invariant` cells drop to zero on Tier-A/B multi-rank channels.
+
 ---
 
 ## 7. Per-Research-Question Metric Map
@@ -340,7 +350,7 @@ A Phase 4 pre-regen step in `scripts/infra/validate_v1.sh` will run the CLI in `
 
 ## 8. Implementation Notes
 
-- All metric implementations live in `src/metrics/` and operate on the Wheatley-CSI trace schema (currently v1.3). They are reusable across the Sionna offline harness (`src/harness/offline_runner.py`) and the future SRK online harness (`src/harness/srk_runner.py`).
+- All metric implementations live in `src/metrics/` and operate on the Wheatley-CSI trace schema (currently v1.4 after Sprint 9.2; previous v1.3 from Sprint 8). They are reusable across the Sionna offline harness (`src/harness/offline_runner.py`) and the future SRK online harness (`src/harness/srk_runner.py`).
 - The RUE family lives in `src/metrics/rue.py` and exposes `rue_sched(window)`, `rue_good(window)`, `rue_waste(window)`, and `delta_rue_good(honest_window, test_window)`. `RUEParams.boccuzzi_example()` recovers the published ~ 47% 5G downlink RUE baseline; this is the regression input to gate (a) of `scripts/infra/check_dataset.py`.
 - Per-UE Jain fairness (`src/metrics/fairness.py`, Sprint 8) is computed over delivered bits in PF/null multi-UE Tier-A shards and is the empirical input to gate (e). Current 4-UE urban-canyon Tier-A scenarios use a **lockstep tampering convention** (every UE in a multi-UE shard carries the same attack operator) -- this models a coordinated cell-wide compromise; the per-UE differentiated tampering axis is reserved for Phase 4+ heterogeneous sweeps.
 - Detection metrics (`src/metrics/detection.py`) are a Phase 5 stub. They will integrate with `src/verifier/calibrate.py` for threshold sweeps and report ROC/PR/calibration error per channel x mobility x traffic x unseen-attack-intensity stratum.

@@ -60,12 +60,14 @@ __all__ = [
     "BASELINE_REGISTRY",
     "CHANNEL_REGISTRY",
     "DTYPE_MAP",
+    "RANK_SELECTION_POLICY_REGISTRY",
     "SCHEMA_VERSION",
     "WheatleyCSIRecord",
     "default_allocator_registry",
     "default_attack_label_registry",
     "default_baseline_registry",
     "default_channel_registry",
+    "default_rank_selection_policy_registry",
     "load_trace_hdf5",
     "record_to_dict",
     "records_from_columns",
@@ -98,7 +100,20 @@ __all__ = [
 #: :data:`BASELINE_REGISTRY` so per-UE inner-controller traces can
 #: still record an OLLA / SALAD baseline_id while a sibling
 #: allocator_id captures the multi-UE allocation policy.
-SCHEMA_VERSION: str = "1.3"
+#: ``1.4`` -- Phase 4 Sprint 9.2 extension. Adds five strictly
+#: additive optional columns supporting the 3GPP-faithful precoder
+#: pipeline: ``scheduled_rank`` (Stage 4a output), ``precoder_mismatch_db``
+#: (mean of Stage 4b output across layers, for trace inspection),
+#: ``per_layer_sinr_db_str`` (the per-layer SINR vector serialized
+#: as a comma-separated string because HDF5 does not cleanly
+#: support variable-length numeric arrays in PandasHDFStore),
+#: ``n_useful_layers`` (Stage 4c output), and ``rank_selection_policy_id``
+#: (which of the three Sprint 9.2 policies the runner applied).
+#: Legacy v1.1 readers see the new datasets but ignore them; the
+#: byte-equality contract under ``rank_selection_policy="ignore_report"``
+#: requires that on a SISO scenario the five new columns collapse to
+#: sentinel values (rank=1, 0.0 dB, "0.0", 1, 2 respectively).
+SCHEMA_VERSION: str = "1.4"
 
 
 #: Default attack-label integer enum. Mirrors :mod:`attacks` and the
@@ -215,6 +230,27 @@ ALLOCATOR_REGISTRY: dict[int, str] = {
     0: "none",
     1: "pf",
     2: "round_robin",
+}
+
+
+#: Rank-selection policy registry (Phase 4 Sprint 9.2). The four-
+#: stage scheduler layer's Stage 4a chooses one of these policies
+#: based on ``UEContext.rank_selection_policy``; the integer ID is
+#: stamped onto every per-slot record so downstream analysis can
+#: stratify by policy without re-reading the sweep YAML.
+#:
+#: * ``0: ignore_report`` -- v1.1 regression contract. Scheduler
+#:   uses ``true_rank``; the attacker's reported RI is ignored.
+#:   Sprint 9.2 G7 sub-assertion (5) anchors against this policy.
+#: * ``1: trust``         -- the paper's modeled threat surface and
+#:   the Sprint 9.3+ default for new shards. The scheduler trusts
+#:   the attacker-reported RI (clipped at ``[1, max_rank]``).
+#: * ``2: clip_to_true``  -- counterfactual ablation. Scheduler
+#:   trusts the report but caps at the channel's true rank.
+RANK_SELECTION_POLICY_REGISTRY: dict[int, str] = {
+    0: "ignore_report",
+    1: "trust",
+    2: "clip_to_true",
 }
 
 
@@ -444,6 +480,52 @@ class WheatleyCSIRecord:
     ``uint8`` on disk; the registry's three slots (and any near-
     term extension to PF variants) fit comfortably."""
 
+    # -- Block 9: Phase 4 Sprint 9.2 extensions (four-stage scheduler) ----
+    # The five fields below carry the new Stage 4a/4b/4c outputs.
+    # They are placed at the end of the dataclass with sentinel
+    # defaults so v1.1 reader code paths instantiating records via
+    # column-array round-trip remain byte-equal on legacy shards:
+    # the load_trace_hdf5 helper synthesizes the sentinel column on
+    # any pre-1.4 shard that omits the dataset.
+
+    scheduled_rank: int = 1
+    """Output of Stage 4a (the rank the scheduler actually applies).
+    Default ``1`` matches the SISO Phase 2 contract; legacy v1.1
+    shards loaded under schema 1.4 see this column as a vector of
+    ``true_rank`` values (the v1.1 effective behavior under
+    ``rank_selection_policy="ignore_report"``)."""
+
+    precoder_mismatch_db: float = 0.0
+    """Mean of the Stage 4b-mismatch per-layer penalty (dB),
+    averaged across the scheduled layers. Stored as a scalar
+    summary for fast slot-level inspection; the full per-layer
+    vector is in ``per_layer_sinr_db_str`` below. ``0.0`` is the
+    matched-PMI / SISO-bypass sentinel."""
+
+    per_layer_sinr_db_str: str = "0.0"
+    """Per-layer SINR vector (dB), serialized as a comma-separated
+    string because HDF5 / PandasHDFStore does not cleanly support
+    variable-length numeric arrays. The post-Sprint-9.2 reader
+    splits this and parses each element into a NumPy array. SISO
+    sentinel is ``"0.0"`` (one element, no mismatch)."""
+
+    n_useful_layers: int = 1
+    """Output of Stage 4c. Number of channel-supported layers in
+    the scheduled-rank allocation; equals ``min(scheduled_rank,
+    true_rank)``. The aggregate BLER is computed across all
+    ``scheduled_rank`` layers (the spurious layers contribute via
+    the rank-overflow penalty), but ``n_useful_layers`` is the
+    count that downstream goodput-RUE flavors use to compute
+    effective spectral efficiency."""
+
+    rank_selection_policy_id: int = 0
+    """Index into :data:`RANK_SELECTION_POLICY_REGISTRY` (Sprint
+    9.2). Default ``0`` (``"ignore_report"``) is the v1.1 byte-
+    equality regression contract; new Sprint 9.3+ shards stamp
+    ``1`` (``"trust"``). Records the actual policy the runner
+    applied so downstream analysis can stratify the three-way
+    paired-bootstrap CI by policy."""
+
 
 # ---------------------------------------------------------------------------
 # Field dtype catalog
@@ -504,6 +586,21 @@ DTYPE_MAP: dict[str, np.dtype] = {
     # allocator_id indexes ALLOCATOR_REGISTRY. Single-UE traces use
     # 0 (the "none" sentinel); multi-UE PF/RR traces use 1/2.
     "allocator_id": np.dtype(np.uint8),
+    # -- Phase 4 Sprint 9.2 extension --------------------------------
+    # The five Sprint 9.2 fields. ``scheduled_rank`` and
+    # ``n_useful_layers`` are bounded by max_rank (<= 8 in 5G NR) so
+    # uint8 is sufficient; ``rank_selection_policy_id`` indexes the
+    # 3-slot RANK_SELECTION_POLICY_REGISTRY. ``precoder_mismatch_db``
+    # is float64 for trace-inspection consistency with the other
+    # per-slot dB fields. ``per_layer_sinr_db_str`` is a variable-
+    # length string -- the on-disk column uses h5py's special_dtype
+    # for variable-length strings; the reader splits the comma-
+    # separated payload.
+    "scheduled_rank": np.dtype(np.uint8),
+    "precoder_mismatch_db": np.dtype(np.float64),
+    "per_layer_sinr_db_str": np.dtype(object),
+    "n_useful_layers": np.dtype(np.uint8),
+    "rank_selection_policy_id": np.dtype(np.uint8),
 }
 
 
@@ -566,6 +663,16 @@ def records_from_columns(
             dtype = DTYPE_MAP[name]
             if dtype == np.bool_:
                 kwargs[name] = bool(val)
+            elif dtype.kind == "O":
+                # Phase 4 Sprint 9.2: variable-length string column
+                # (currently only ``per_layer_sinr_db_str``). HDF5
+                # round-trip surfaces bytes when h5py uses
+                # ``special_dtype(vlen=bytes)``; coerce to ``str``
+                # so the dataclass invariant holds.
+                if isinstance(val, bytes):
+                    kwargs[name] = val.decode("utf-8")
+                else:
+                    kwargs[name] = str(val)
             elif np.issubdtype(dtype, np.integer):
                 kwargs[name] = int(val)
             else:
@@ -644,8 +751,24 @@ allocator_registry
         # One dataset per field. Compression is per-dataset; gzip
         # gives ~5x on AWGN runs and ~2x on TDL/CDL (empirical on
         # the Sprint 5 smoke fixtures).
+        #
+        # Sprint 9.2: object-dtype columns (currently only the
+        # variable-length string ``per_layer_sinr_db_str``) cannot
+        # be written with NumPy's bare ``dtype('O')`` because h5py
+        # requires an explicit variable-length-string special dtype.
+        # Wrap them here so the writer is uniform across columns.
+        vlen_str_dtype = h5py.special_dtype(vlen=str)
         for name, arr in columns.items():
             kwargs: dict[str, Any] = {"data": arr}
+            if DTYPE_MAP[name].kind == "O":
+                # Coerce every entry to a Python str up front so h5py
+                # does not have to guess at element types.
+                str_arr = np.array(
+                    [str(x) if not isinstance(x, str) else x for x in arr.tolist()],
+                    dtype=object,
+                )
+                kwargs["data"] = str_arr
+                kwargs["dtype"] = vlen_str_dtype
             if compression is not None and len(arr) > 0:
                 kwargs["compression"] = compression
             f.create_dataset(name, **kwargs)
@@ -691,20 +814,50 @@ def load_trace_hdf5(
         columns: dict[str, np.ndarray] = {}
         for name in DTYPE_MAP:
             if name not in f:
+                # Synthesize a sentinel column for any field added
+                # in a later schema version than the on-disk shard.
+                # Helps preserve the contract that a v1.X reader can
+                # round-trip any v1.Y (Y <= X) shard byte-equivalent
+                # to its original contents.
+                #
                 # Sprint 8: ``allocator_id`` is new in schema 1.3.
-                # Older shards (schema 1.2 and earlier) do not carry
-                # the column; synthesize a zero-filled column so
-                # ``records_from_columns`` does not raise. The
-                # zero-fill is the ``"none"`` allocator sentinel,
+                # Synthesize zeros (the ``"none"`` allocator sentinel,
                 # which is the correct semantic for any single-UE
-                # legacy shard the reader is being asked to consume.
-                if name == "allocator_id":
+                # legacy shard the reader is being asked to consume).
+                #
+                # Sprint 9.2: five new fields in schema 1.4. The
+                # sentinel defaults below reproduce the v1.1 / v1.3
+                # effective behavior under
+                # ``rank_selection_policy="ignore_report"``:
+                #   scheduled_rank=1 (SISO rank);
+                #   precoder_mismatch_db=0.0 (matched-PMI sentinel);
+                #   per_layer_sinr_db_str="0.0" (single-layer
+                #       sentinel matching one element of magnitude 0);
+                #   n_useful_layers=1; rank_selection_policy_id=0
+                #       (``"ignore_report"``).
+                synth_v1_4 = {
+                    "scheduled_rank": 1,
+                    "precoder_mismatch_db": 0.0,
+                    "per_layer_sinr_db_str": "0.0",
+                    "n_useful_layers": 1,
+                    "rank_selection_policy_id": 0,
+                }
+                if name in synth_v1_4 or name == "allocator_id":
                     n_rows = (
                         int(np.asarray(next(iter(columns.values()))).shape[0])
                         if columns
                         else int(f.attrs.get("n_records", 0))
                     )
-                    columns[name] = np.zeros(n_rows, dtype=DTYPE_MAP[name])
+                    if name == "allocator_id":
+                        columns[name] = np.zeros(n_rows, dtype=DTYPE_MAP[name])
+                    elif name == "per_layer_sinr_db_str":
+                        columns[name] = np.array([synth_v1_4[name]] * n_rows, dtype=object)
+                    else:
+                        columns[name] = np.full(
+                            n_rows,
+                            synth_v1_4[name],
+                            dtype=DTYPE_MAP[name],
+                        )
                     continue
                 raise KeyError(f"load_trace_hdf5: required dataset '{name}' missing from {path}")
             # Phase 3 Sprint 7 housekeeping: force heap-owned
@@ -811,3 +964,15 @@ def default_allocator_registry() -> dict[int, str]:
     safe to consult from single-UE code paths.
     """
     return dict(ALLOCATOR_REGISTRY)
+
+
+def default_rank_selection_policy_registry() -> dict[int, str]:
+    """Return a fresh copy of :data:`RANK_SELECTION_POLICY_REGISTRY`
+    (Phase 4 Sprint 9.2).
+
+    The rank-selection policy registry is consumed by the Sprint 9.2
+    Stage 4a runner refactor to stamp every record with the policy
+    the scheduler applied. Defensive copy so test fixtures cannot
+    pollute the module-level state.
+    """
+    return dict(RANK_SELECTION_POLICY_REGISTRY)

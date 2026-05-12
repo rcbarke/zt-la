@@ -88,9 +88,19 @@ def _import_csi_report() -> tuple[Any, Any]:
 
 
 class TestSchemaSprint8:
-    def test_schema_version_is_1_3(self) -> None:
-        # Sprint 8 bumps the schema to 1.3 (the allocator_id column).
-        assert SCHEMA_VERSION == "1.3"
+    def test_schema_version_is_at_or_above_1_3(self) -> None:
+        # Sprint 8 bumped the schema to 1.3 (the ``allocator_id``
+        # column). Sprint 9.2 bumped to 1.4 (the five four-stage
+        # scheduler columns). This assertion pins the *floor*: any
+        # version at or above 1.3 keeps the allocator_id contract
+        # this dispatch test was originally written to anchor. A
+        # future sprint that breaks the floor (e.g. removes
+        # allocator_id) should fail loudly here.
+        major, minor = SCHEMA_VERSION.split(".")
+        assert int(major) == 1 and int(minor) >= 3, (
+            f"schema_version {SCHEMA_VERSION!r} below the Sprint 8 floor "
+            f"(expected major=1, minor>=3)"
+        )
 
     def test_allocator_registry_layout(self) -> None:
         # 0=none, 1=pf, 2=round_robin per the Sprint 8 spec.

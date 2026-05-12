@@ -69,6 +69,11 @@ MODE_OVERRIDE=""
 SKIP_TESTS=0
 DRY_RUN=0
 SKIP_FREEZE=0
+# Sprint 9.2: G7 acceptance gate is run before any regeneration step.
+# Operators can opt out with --accept-without-g7 in an emergency
+# (e.g. when a Sprint 9.4+ calibration relaxation is being staged).
+# Default 0 means "run G7 as a mandatory pre-build gate".
+ACCEPT_WITHOUT_G7=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -86,6 +91,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --skip-freeze)
             SKIP_FREEZE=1
+            shift
+            ;;
+        --accept-without-g7)
+            ACCEPT_WITHOUT_G7=1
             shift
             ;;
         --dry-run)
@@ -206,6 +215,35 @@ if [[ "$SKIP_TESTS" -eq 0 ]]; then
     log "Step 1 PASS"
 else
     log "Step 1/8 -- SKIPPED via --skip-tests"
+fi
+
+# =============================================================================
+# Step 1b -- G7 acceptance gate (Phase 4 Sprint 9.2)
+# =============================================================================
+# G7 is the conjunction of five sub-assertions covering the
+# Sprint 9.2 four-stage scheduler layer (rank propagation, MILCOM
+# Fig.7 case 9 calibration, v1.1 byte-equality regression). It is
+# the gate that distinguishes a v1.1-faithful build from a
+# Sprint-9.3+ regen on the Sprint 9.2 fixes. Runs before any
+# regeneration step so a regression here aborts the pipeline
+# before expensive shard regen.
+#
+# --accept-without-g7 opts out; reserved for Sprint 9.4+ when the
+# calibration window may legitimately shift. Build-mode default is
+# strict (run G7); accept-mode default is also strict so a v1.1
+# acceptance pass cannot land on a broken four-stage scheduler.
+if [[ "$ACCEPT_WITHOUT_G7" -eq 0 && "$SKIP_TESTS" -eq 0 ]]; then
+    log "Step 1b/8 -- G7 acceptance gate (Sprint 9.2)"
+    run python -m pytest -q \
+        tests/integration/test_sprint_9_2_g7.py::TestG7AcceptanceGate::test_g7_conjunction_holds \
+        || {
+            log "Step 1b FAILED: G7 conjunction did not hold"
+            log "Hint: re-run with --accept-without-g7 to bypass (NOT RECOMMENDED)"
+            exit 1
+        }
+    log "Step 1b PASS"
+else
+    log "Step 1b/8 -- SKIPPED (--accept-without-g7 or --skip-tests)"
 fi
 
 # =============================================================================

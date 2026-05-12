@@ -134,6 +134,37 @@ hdf5_compression: gzip
 seeds_tier_a: [0]
 seeds_tier_b: [0, 1, 2, 3, 4]
 
+# =============================================================================
+# Phase 4 Sprint 9.2 -- rank-selection policy and seed allocation
+# =============================================================================
+# rank_selection_policy controls which scheduler-side policy the
+# Sprint 9.2 four-stage block applies. Three values supported:
+#   * "ignore_report"  -- v1.1 regression contract (legacy default).
+#                         The scheduler uses true_rank; the
+#                         attacker-reported RI is ignored entirely.
+#                         Sprint 9.2 G7 sub-assertion (5) anchors
+#                         against this value.
+#   * "trust"          -- Sprint 9.3+ default. The scheduler trusts
+#                         the attacker-reported RI clipped at
+#                         [1, max_rank]. Activates the threat
+#                         surface for new shards.
+#   * "clip_to_true"   -- Counterfactual ablation. Scheduler caps
+#                         at the channel's true rank.
+# The Sprint 9.2 source-only sprint defaults to "trust" so the
+# Sprint 9.3+ shard regeneration produces threat-surface-active
+# data without per-shard YAML edits. The Sprint 9.2 G7
+# byte-equality regression suite explicitly overrides this to
+# "ignore_report" for the single v1.1 anchor shard.
+rank_selection_policy: "trust"
+
+# Seed allocation for Sprint 9.2 follow-on calibration runs. Seeds
+# 0..8 are claimed through Sprints 1..5; seed 16 is dedicated to
+# the Sprint 9.2 MILCOM 2025 Fig. 7 case 9 calibration test (the
+# preferred-PMI sidecar surrogate also uses seed 16 so calibration
+# and sidecar generation share one reproducibility anchor).
+seed_allocation:
+  sprint_9_2_milcom_calibration: 16
+
 # Mobility profiles. Inline because there are only two and they
 # materialize as overrides on the channel YAMLs' ``min_speed`` /
 # ``max_speed`` fields (the channel YAML is the source of truth
