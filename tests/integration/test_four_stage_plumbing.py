@@ -109,6 +109,7 @@ class _SyntheticSpec:
     baseline_cfg: dict[str, Any] = field(default_factory=dict)
     traffic_cfg: dict[str, Any] = field(default_factory=dict)
     mobility_cfg: dict[str, Any] = field(default_factory=dict)
+    hdf5_compression: str | None = "gzip"
 
 
 def _multirank_spec_cdl_a() -> _SyntheticSpec:
@@ -343,18 +344,100 @@ class TestExecuteScenarioPlumbsFourStageArgs:
         assert kwargs["preferred_pmi_per_ri"] is None
         assert kwargs["singular_values_db"] is None
 
-    def test_multirank_cdl_a_stamps_provenance_metadata(self, generator: types.ModuleType) -> None:
-        """The four-stage args must also appear in extra_metadata so
-        a stale shard is identifiable from provenance alone without
-        re-reading the HDF5 trace."""
+    def test_multirank_cdl_a_stamps_run_metadata_in_hdf5_path(
+        self, generator: types.ModuleType, tmp_path: Path
+    ) -> None:
+        """Four-stage axes must reach the HDF5 ``run_metadata`` so
+        downstream consumers (smoke gate, check_dataset gates,
+        paper-figure aggregators) can stratify by ue_rank /
+        num_bs_ant / codebook without re-reading the HDF5 trace.
+
+        Mocks ``save_trace_hdf5`` (and the surrounding I/O that
+        _run_one_scenario performs) and captures the ``run_metadata``
+        kwarg the runner sent to disk.
+        """
         spec = _multirank_spec_cdl_a()
         cache = {"cdl_a": {1: 3, 2: 2, 3: 2, 4: 0}}
-        kwargs = self._capture_kwargs(generator, spec, cache=cache)
-        meta = kwargs["extra_metadata"]
-        assert meta["ue_rank"] == 2
-        assert meta["rank_selection_policy"] == "trust"
-        assert meta["num_bs_ant"] == 4
-        assert meta["codebook_name"] == "type1_4port"
+        captured: dict[str, Any] = {}
+
+        def _fake_save(_path: Any, _records: Any, **kwargs: Any) -> None:
+            captured.update(kwargs)
+
+        # Stub _execute_scenario so we do not invoke Sionna / the
+        # SALAD BLER table; the contract under test is purely the
+        # run_meta dict _run_one_scenario hands to save_trace_hdf5.
+        with (
+            patch.object(generator, "_execute_scenario", return_value=[]),
+            patch.object(generator, "save_trace_hdf5", side_effect=_fake_save),
+            patch.object(
+                generator,
+                "_build_provenance",
+                return_value={"scenario_id": spec.scenario_id},
+            ),
+            patch.object(generator, "_write_provenance"),
+            patch.object(generator, "_sha256_of_file", return_value="0" * 64),
+        ):
+            generator._run_one_scenario(
+                spec,
+                sweep_name="test_sweep",
+                git_hash="0" * 40,
+                versions={"python": "3.11.10"},
+                output_root=tmp_path,
+                preferred_pmi_cache=cache,
+            )
+
+        run_meta = captured["run_metadata"]
+        # The four-stage axes must all land in run_metadata.
+        assert run_meta["ue_rank"] == 2
+        assert run_meta["rank_selection_policy"] == "trust"
+        assert run_meta["num_bs_ant"] == 4
+        assert run_meta["codebook_name"] == "type1_4port"
+        # The Sprint 7 baseline keys must still be present (byte-
+        # equality with v1.1 for the non-Sprint-9.3 fields).
+        assert run_meta["scenario_id"] == spec.scenario_id
+        assert run_meta["channel_name"] == "cdl_a"
+
+    def test_siso_awgn_omits_four_stage_axes_in_run_metadata(
+        self, generator: types.ModuleType, tmp_path: Path
+    ) -> None:
+        """SISO channels (ue_rank < 2) MUST NOT carry the four-stage
+        axes in run_metadata. This preserves v1.1 byte-equality on
+        AWGN shards: the HDF5's ``run_metadata`` JSON is bit-
+        identical to v1.1's, which is what gate (g) verifies.
+        """
+        spec = _siso_spec_awgn()
+        captured: dict[str, Any] = {}
+
+        def _fake_save(_path: Any, _records: Any, **kwargs: Any) -> None:
+            captured.update(kwargs)
+
+        with (
+            patch.object(generator, "_execute_scenario", return_value=[]),
+            patch.object(generator, "save_trace_hdf5", side_effect=_fake_save),
+            patch.object(
+                generator,
+                "_build_provenance",
+                return_value={"scenario_id": spec.scenario_id},
+            ),
+            patch.object(generator, "_write_provenance"),
+            patch.object(generator, "_sha256_of_file", return_value="0" * 64),
+        ):
+            generator._run_one_scenario(
+                spec,
+                sweep_name="test_sweep",
+                git_hash="0" * 40,
+                versions={"python": "3.11.10"},
+                output_root=tmp_path,
+                preferred_pmi_cache=None,
+            )
+
+        run_meta = captured["run_metadata"]
+        for key in ("ue_rank", "rank_selection_policy", "num_bs_ant", "codebook_name"):
+            assert key not in run_meta, (
+                f"SISO shard's run_metadata must not carry {key!r}; "
+                f"v1.1 byte-equality on AWGN depends on the absence of these "
+                f"fields. Observed run_metadata={run_meta!r}"
+            )
 
 
 # ---------------------------------------------------------------------------

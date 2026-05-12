@@ -116,7 +116,7 @@ _REAL_V1_RELEASE = (
     / "manifests"
     / "v1"
     / "release"
-    / "wheatley_csi_v1__1b3778971f57.json"
+    / "wheatley_csi_v1__2f8279448834.json"
 )
 
 
@@ -304,7 +304,7 @@ class TestFrozenReleaseLoader:
         release_dir.mkdir()
         pointer_path = release_dir / "wheatley_csi_v1__deadbeefcafe.json"
         pointer_path.write_text(
-            "version https://git-lfs.github.com/spec/v1\n" "oid sha256:abc123\n" "size 1234\n",
+            "version https://git-lfs.github.com/spec/v1\noid sha256:abc123\nsize 1234\n",
             encoding="utf-8",
         )
         with pytest.raises(FrozenReleaseLFSPointerError, match="git-lfs pointer stub"):
@@ -589,9 +589,7 @@ class TestSmokeReplayReproducesPhase3Gates:
             manifest=_REAL_V1_RELEASE,
             output=out,
         )
-        assert rc == 0, (
-            f"real-v1 smoke run exited with {rc}\n" f"stdout:\n{stdout}\nstderr:\n{stderr}"
-        )
+        assert rc == 0, f"real-v1 smoke run exited with {rc}\nstdout:\n{stdout}\nstderr:\n{stderr}"
 
         summary = json.loads((out / "smoke_summary.json").read_text(encoding="utf-8"))
         gate_a = summary["gates"]["a_boccuzzi_rue"]
@@ -611,9 +609,9 @@ class TestSmokeReplayReproducesPhase3Gates:
         # TDL-C, TDL-D); each must be present and not skipped.
         for ch in ("awgn", "tdl_c", "tdl_d"):
             assert ch in per_channel, f"channel {ch} missing from gate (b)"
-            assert not per_channel[ch].get("skipped", False), (
-                f"channel {ch} was unexpectedly skipped: " f"{per_channel[ch].get('reason')}"
-            )
+            assert not per_channel[ch].get(
+                "skipped", False
+            ), f"channel {ch} was unexpectedly skipped: {per_channel[ch].get('reason')}"
 
         # Wall-clock budget: the spec says "under 60 s on the
         # reference workstation". The bootstrap on 5 seeds is fast
@@ -934,10 +932,9 @@ class TestEmitDispatch:
             check=False,
             timeout=300,
         )
-        assert proc.returncode == 0, (
-            f"figure pipeline rc={proc.returncode} "
-            f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
-        )
+        assert (
+            proc.returncode == 0
+        ), f"figure pipeline rc={proc.returncode} stdout={proc.stdout!r} stderr={proc.stderr!r}"
         # All six figure formats plus the metadata sidecar exist.
         for relpath in (
             "fig_3a.svg",

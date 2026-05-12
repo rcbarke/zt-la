@@ -821,6 +821,21 @@ def _run_one_scenario(
         "seed": int(spec.seed),
         "online_eligible": spec.online_eligible,
     }
+    # Phase 4 Sprint 9.3 Phase B: stamp the four-stage scheduler axes
+    # ONLY on multi-rank channels (ue_rank >= 2). SISO channels (awgn
+    # and any other rank-1 YAML) omit these fields so their run_meta
+    # is byte-identical to v1.1; this preserves the v1.1 byte-equality
+    # contracts that gate (g) and the paired-leg HDF5 reproductions
+    # rely on. Multi-rank channels carry the four axes so downstream
+    # consumers (smoke gate, check_dataset gates, paper-figure
+    # aggregators) can stratify without reopening the HDF5 trace.
+    ue_rank_meta = int(spec.channel_cfg.get("ue_rank", 1))
+    if ue_rank_meta >= 2:
+        channel_config_meta = dict(spec.channel_cfg.get("channel_config") or {})
+        run_meta["ue_rank"] = ue_rank_meta
+        run_meta["rank_selection_policy"] = "trust"
+        run_meta["num_bs_ant"] = int(channel_config_meta.get("num_bs_ant", 1))
+        run_meta["codebook_name"] = str(spec.channel_cfg.get("codebook_name", "siso"))
     if int(spec.num_ues) > 1:
         run_meta["multiue"] = {
             "num_ues": int(spec.num_ues),
@@ -1083,13 +1098,6 @@ def _execute_scenario(
         extra_metadata={
             "tier": spec.tier,
             "online_eligible": spec.online_eligible,
-            # Surface every Sprint 9.3 plumbing axis in run-level
-            # metadata so a stale SISO shard is identifiable from
-            # provenance alone without re-reading the HDF5 trace.
-            "ue_rank": four_stage.rank,
-            "rank_selection_policy": four_stage.rank_selection_policy,
-            "num_bs_ant": four_stage.num_bs_ant,
-            "codebook_name": four_stage.codebook_name,
         },
     )
     _ = (np, fire_in_window, never_fires)
@@ -1274,13 +1282,6 @@ def _execute_multiue_scenario(
             "online_eligible": spec.online_eligible,
             "num_ues": int(spec.num_ues),
             "allocator": spec.allocator,
-            # Phase 3 Sprint 8.3 / Phase 4 Sprint 9.3 Phase B: surface
-            # the four-stage args at run-metadata level for
-            # post-hoc stratification without reopening the shard.
-            "ue_rank": four_stage.rank,
-            "rank_selection_policy": four_stage.rank_selection_policy,
-            "num_bs_ant": four_stage.num_bs_ant,
-            "codebook_name": four_stage.codebook_name,
         },
     )
     _ = np  # silence unused-import warning

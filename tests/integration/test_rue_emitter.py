@@ -111,7 +111,7 @@ _REAL_V1_RELEASE = (
     / "manifests"
     / "v1"
     / "release"
-    / "wheatley_csi_v1__1b3778971f57.json"
+    / "wheatley_csi_v1__2f8279448834.json"
 )
 
 
@@ -725,9 +725,9 @@ class TestRueEmitterMatchesGateAOnSyntheticTierB:
             f"per-seed lists differ: gate_a={gate.details['per_seed_rue_sched']}, "
             f"rue_emitter={cell['rue_sched_per_seed']}"
         )
-        assert gate.details["mean"] == cell["rue_sched_mean"], (
-            f"means differ: gate_a={gate.details['mean']}, " f"rue_emitter={cell['rue_sched_mean']}"
-        )
+        assert (
+            gate.details["mean"] == cell["rue_sched_mean"]
+        ), f"means differ: gate_a={gate.details['mean']}, rue_emitter={cell['rue_sched_mean']}"
         assert gate.details["ci_lower"] == cell["rue_sched_ci_lower"], (
             f"CI95 lower differs: gate_a={gate.details['ci_lower']}, "
             f"rue_emitter={cell['rue_sched_ci_lower']}"
@@ -882,9 +882,9 @@ class TestGateAReproduction:
         cell = candidates[0]
 
         # The gate-(a) anchor: 0.4091 / [0.4056, 0.4130] to 4 decimals.
-        assert round(float(cell["rue_sched_mean"]), 4) == 0.4091, (
-            f"rue_sched mean did not match gate (a) anchor 0.4091; " f"got {cell['rue_sched_mean']}"
-        )
+        assert (
+            round(float(cell["rue_sched_mean"]), 4) == 0.4091
+        ), f"rue_sched mean did not match gate (a) anchor 0.4091; got {cell['rue_sched_mean']}"
         assert round(float(cell["rue_sched_ci_lower"]), 4) == 0.4056, (
             f"rue_sched CI95 lower did not match gate (a) anchor 0.4056; "
             f"got {cell['rue_sched_ci_lower']}"

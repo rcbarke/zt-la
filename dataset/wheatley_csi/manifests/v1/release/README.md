@@ -35,20 +35,27 @@ The release archives form a strictly ordered sequence:
   four-gap bug surface). Kept on disk for byte-equality regression
   anchoring; not used by current figure generation.
 
-* `wheatley_csi_v1__1b3778971f57.json` -- **post-RCA, current
-  Phase-4 anchor**. The Sprint 7-RCA-B2 freeze that retired the
-  scenario-id collision pattern. This is the manifest the v1.1
-  paper figures (Fig. 3a, Fig. 3d) are built against and the
-  Sprint 4+ attack-impact pipeline currently replays from. 3,381
-  scenarios.
+* `wheatley_csi_v1__1b3778971f57.json` -- **post-RCA, pre-Sprint-9.3
+  Phase-4 anchor (historical)**. The Sprint 7-RCA-B2 freeze that
+  retired the scenario-id collision pattern. This was the manifest
+  the v1.1 paper figures (Fig. 3a, Fig. 3d) were built against. 3,381
+  scenarios. Kept on disk for lineage but no longer the current
+  test anchor (the disk state no longer matches its manifest SHA --
+  Phase A + Phase B regen advanced the lineage to the entry below).
 
-* `wheatley_csi_v1__<post_sprint_9_3>.json` -- **post-Sprint-9.3**
-  (this archive is materialized at the end of Sprint 9.6 freeze
-  step; the SHA prefix is computed at freeze time, not pinned in
-  advance). Includes the Phase A tier_b_mimo extension and the
-  Phase B cdl_a regen. The Sprint 9 closing-gate G5 audit trail
-  records the v1.1-vs-post-Sprint-9.3 `shard_sha256` pairs for
-  the carved-out shards so the diff is reviewable.
+* `wheatley_csi_v1__2f8279448834.json` -- **post-Sprint-9.3,
+  current Phase-4 anchor**. Materialized at the close of the
+  Phase B harness-fix regen run on 2026-05-12. Includes the Phase
+  A tier_b_mimo extension (300 new tdl_c / tdl_d rank-2 scenarios)
+  and the Phase B fixed-harness regen (420 carved-out shards re-
+  materialized under the post-Sprint-9.2 four-stage scheduler).
+  3,681 scenarios. This is the manifest the Sprint 4+ attack-impact
+  pipeline and the v1 frozen-release tests now load from. The
+  ``_REAL_V1_RELEASE`` test constants in
+  ``tests/integration/test_attack_impact_replay.py``,
+  ``tests/integration/test_rue_emitter.py``, and
+  ``tests/integration/test_three_way_separation.py`` point at this
+  archive.
 
 ## Sprint 9.3 carve-out
 
