@@ -1,5 +1,6 @@
 # =============================================================================
 # Phase 3 Sprint 5 -- Oscillatory attack configuration
+# Phase 4 Sprint 9.4 -- period_grid axis added (gradient-defeating regime)
 # =============================================================================
 # Alternating +/- amplitude_db with period_slots flips. The OLLA
 # instability signature and the SALAD-with-CQI gradient-defeating
@@ -7,23 +8,71 @@
 # offset because the report swings before either compensation
 # mechanism stabilizes.
 #
+# Sprint 9.4 extension
+# --------------------
+# The paper Sec. III claim that SALAD-with-CQI is "vulnerable to
+# gradient-defeating dynamic corruption" is explicitly a *period*
+# axis claim, not an *amplitude* axis claim: the report must flip
+# faster than the student-SINR estimator can converge (~5-10 slots
+# per SALAD paper Sec. III-A). v1.1 holds period_slots fixed at 4
+# and only varies amplitude, so the period axis was entirely
+# unobservable. Sprint 9.4 introduces ``period_grid: [2, 4, 8]``:
+#
+#   * period_slots=2 -- fast-flip regime. The report flips every
+#     other slot, faster than SALAD's gradient can track. This is
+#     the regime that substantiates the gradient-defeat claim.
+#   * period_slots=4 -- v1.1 default. Preserved verbatim so the
+#     existing v1.1 oscillatory scenarios stay byte-equal under
+#     --resume (the sweep materializer's scenario_id formatter
+#     elides the period segment when period_slots == 4, matching
+#     the v1.1 single-grid-point form).
+#   * period_slots=8 -- slow-flip regime. SALAD's gradient should
+#     successfully track the constant within each half-cycle, so
+#     this is the control case where the claim does NOT hold and
+#     the compensation succeeds.
+#
+# Cardinality: 3 periods * 5 amplitudes * 4 channels * 3 baselines
+# * 5 seeds - v1.1 period=4 scenarios = 540 net-new scenarios. The
+# operator.period_slots field is stamped per-scenario by the sweep
+# materializer at run time (the strength_grid axis carries the
+# amplitude, the period_grid axis is the outer-loop axis the
+# materializer expands as a cross product with strength_grid).
+#
 # References
 # ----------
 # * src/attacks/oscillatory.py :: OscillatoryAttack
 # * src/harness/schema.py :: ATTACK_LABEL_REGISTRY[3] = "oscillatory"
+# * Closing the Loop Sec. III (gradient-defeating-frequency claim)
+# * DEVELOPMENT.md Phase 4 Sprint 9.4 (Axis 2)
 # =============================================================================
 
 name: oscillatory
 attack_label: oscillatory
 attack_label_id: 3
 
-# Strength sweep is on amplitude_db; period_slots is fixed at 4 to
-# match the directional smoke test in test_offline_runner.py so the
-# Sprint 7 acceptance gate's directional inequalities still hold.
+# Strength sweep is on amplitude_db.
 strength_grid: [0.0, 3.0, 6.0, 9.0, 12.0]
 strength_field: amplitude_db
+
+# Period (in slots) sweep axis. The sweep materializer expands this
+# as a cross product with strength_grid, stamping operator.period_slots
+# on every produced ScenarioSpec. ``period_slots=4`` is the v1.1
+# default; its scenario_id omits the period segment (byte-equal to
+# v1.1). Other period values append an ``osc_period_<N>`` segment
+# to scenario_id so the new and v1.1 shards do not collide on disk.
+period_grid: [2, 4, 8]
+
+# Pre-Sprint-9.4 default period (must remain in period_grid so the
+# v1.1 byte-equality contract holds). The materializer uses this to
+# decide whether to elide the period segment from scenario_id.
+period_default: 4
 
 operator:
   _target_: attacks.OscillatoryAttack
   amplitude_db: 0.0
+  # ``period_slots`` is filled in by the sweep materializer per
+  # period_grid value; the default below is the v1.1 value so any
+  # legacy caller (e.g. a unit test that constructs the operator
+  # directly from this YAML without going through the materializer)
+  # still produces the v1.1 behavior.
   period_slots: 4

@@ -1,10 +1,11 @@
 """Phase 3 Sprint 7 -- dataset acceptance gates.
 
-Runs the seven gates documented in ``DEVELOPMENT.md`` Sprint 7
-against a Wheatley-CSI manifest. The gates are independent: each
-returns a :class:`GateResult` so the report can show partial
-pass/fail rather than short-circuiting on the first failure. The
-process exit code is ``0`` iff every non-skipped gate passes.
+Runs the eleven gates documented in ``DEVELOPMENT.md`` Sprints 7
+through 9.4 against a Wheatley-CSI manifest. The gates are
+independent: each returns a :class:`GateResult` so the report can
+show partial pass/fail rather than short-circuiting on the first
+failure. The process exit code is ``0`` iff every non-skipped gate
+passes.
 
 Gate registry
 -------------
@@ -56,6 +57,21 @@ Gate registry
   attacked and null legs must exclude zero for at least one
   strength value on at least 2 of the 3 baselines. Skipped
   when no multi-rank spatial-attack shards are present.
+* ``(j)`` Extended-strength monotonicity (Sprint 9.4) --
+  on the Sprint 9.4 extended ``over_report`` strength grid
+  ``[0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30]`` over TDL-C,
+  the per-strength empirical BLER must be non-decreasing
+  to within paired-bootstrap CI overlap on the OLLA
+  baseline (the slow-compensation cliff signature must
+  smoothly extend through 30 dB), AND the SALAD-CQI
+  baseline must exhibit at least one extended-grid
+  strength point at which the lower 95%-CI BLER strictly
+  exceeds 0.50 -- i.e. the paper Sec. III "vulnerable to
+  gradient-defeating dynamic corruption" claim's contrapositive
+  (the constant-bias compensation provably breaks down in
+  the extreme regime). Skipped when no Sprint 9.4 extended
+  shards (any ``strength_value >= 18``) are present in the
+  manifest (the v1.1 pre-Sprint-9.4 manifest state).
 
 Exit codes
 ----------
@@ -73,6 +89,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -2098,6 +2115,313 @@ def gate_m_three_way_separation_on_multirank_channels(
 
 
 # ---------------------------------------------------------------------------
+# Gate (j) -- Phase 4 Sprint 9.4 extended-strength monotonicity
+# ---------------------------------------------------------------------------
+
+#: Strength grid points that ONLY exist post-Sprint-9.4. The
+#: presence of any one of these in the manifest signals that the
+#: gate should run; their absence means the manifest pre-dates
+#: Sprint 9.4 and the gate self-skips.
+_GATE_J_EXTENDED_STRENGTHS: tuple[float, ...] = (18.0, 21.0, 24.0, 27.0, 30.0)
+
+#: The full Sprint 9.4 over_report / under_report strength grid. The
+#: monotonicity check walks this grid in order and asserts that
+#: adjacent-point BLER means are non-decreasing to within paired-
+#: bootstrap CI overlap. v1.1 prefix is preserved verbatim so the
+#: gate fails sharply on regressions that re-order or drop the
+#: legacy points.
+_GATE_J_FULL_GRID: tuple[float, ...] = (
+    0.0,
+    3.0,
+    6.0,
+    9.0,
+    12.0,
+    15.0,
+    18.0,
+    21.0,
+    24.0,
+    27.0,
+    30.0,
+)
+
+#: Channel on which the gate runs. TDL-C is the canonical
+#: stochastic-channel baseline whose null-leg BLER sits in the
+#: 0.05-0.15 envelope where OLLA's over-report cliff is most
+#: legible. AWGN is excluded because its post-15-dB BLER curve
+#: saturates at 1.0 and gives no monotonicity signal; CDL-A is
+#: excluded because its rank-2 mass introduces a confound the
+#: 1D BLER curve cannot disentangle.
+_GATE_J_CHANNEL: str = "tdl_c"
+
+#: Attack the gate runs against. Symmetric monotonicity on
+#: under_report would be a useful sibling check but the
+#: SALAD-CQI breakdown signature is only well-defined for the
+#: over-report direction (under-report's MCS pinning at the
+#: lowest spectral-efficiency row dominates well before
+#: SALAD-CQI's gradient breaks), so the gate is single-direction.
+_GATE_J_ATTACK: str = "over_report"
+
+#: The OLLA baseline must exhibit monotone-non-decreasing BLER
+#: (to within paired-bootstrap CI overlap) across the full grid.
+_GATE_J_OLLA_BASELINE: str = "olla"
+
+#: The SALAD-CQI baseline must exhibit at least one
+#: extended-strength grid point at which the lower 95%-CI BLER
+#: strictly exceeds this threshold. The threshold of 0.50 means
+#: "more than half the scheduled transport blocks fail" -- a
+#: rate at which a URLLC slice would be unusable and at which
+#: the paper's "constant-bias compensation breaks down" claim
+#: is operationally true.
+_GATE_J_SALAD_CQI_BASELINE: str = "salad_cqi"
+_GATE_J_SALAD_CQI_BREAKDOWN_BLER: float = 0.50
+
+#: Minimum number of seeds per strength point for a non-degenerate
+#: paired-bootstrap CI. A grid point with fewer samples is skipped
+#: (excluded from the monotonicity walk and from the SALAD-CQI
+#: breakdown search). Same threshold as gate (m).
+_GATE_J_MIN_SEEDS_FOR_CI: int = 3
+
+
+def _gate_j_per_strength_bler_ci(
+    manifest: dict[str, Any],
+    *,
+    manifest_dir: Path,
+    channel: str,
+    attack: str,
+    baseline: str,
+    rng_seed: int,
+) -> dict[float, tuple[float, float, float, int]]:
+    """Compute per-strength BLER CIs for the gate (j) curve.
+
+    Returns ``{strength_value: (mean, lower, upper, n_seeds)}``
+    for every (channel, attack, baseline) shard cell that has at
+    least :data:`_GATE_J_MIN_SEEDS_FOR_CI` paired seeds. Strength
+    points below the floor are dropped silently so the
+    monotonicity walk does not stumble over a partial sweep.
+
+    The "paired" part of the bootstrap here is pair-key-based
+    (``(traffic, mobility, seed)``) so the CI reflects the same
+    realization variance the rest of check_dataset.py's gates use;
+    the gate (j) curve is single-baseline (no double-difference)
+    because the SALAD-CQI breakdown criterion is an absolute-BLER
+    criterion, not a comparative-to-null criterion.
+    """
+    by_strength = _per_strength_bler_legs(
+        manifest,
+        manifest_dir=manifest_dir,
+        channel=channel,
+        attack=attack,
+        baseline=baseline,
+    )
+    out: dict[float, tuple[float, float, float, int]] = {}
+    for sval, bler_map in by_strength.items():
+        per_pair_bler = list(bler_map.values())
+        n = len(per_pair_bler)
+        if n < _GATE_J_MIN_SEEDS_FOR_CI:
+            continue
+        mean, lower, upper = _paired_bootstrap_ci(
+            per_pair_bler,
+            rng_seed=rng_seed,
+        )
+        out[sval] = (mean, lower, upper, n)
+    return out
+
+
+def gate_j_extended_strength_monotonicity(
+    manifest: dict[str, Any],
+    *,
+    manifest_dir: Path,
+) -> GateResult:
+    """Sprint 9.4 extended-strength monotonicity + SALAD-CQI breakdown.
+
+    Two sub-gates, both must pass:
+
+    Sub-gate (j1): OLLA monotonicity. Walk the Sprint 9.4 full
+        grid [0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30] in order.
+        For each adjacent pair ``(s_i, s_{i+1})``, the per-strength
+        bootstrap CIs ``CI(s_i)`` and ``CI(s_{i+1})`` must overlap
+        (i.e. their intervals share at least one point) OR the
+        mean at ``s_{i+1}`` must be >= the mean at ``s_i``. A pair
+        where the mean strictly decreases AND the upper CI of
+        ``s_{i+1}`` is below the lower CI of ``s_i`` is a
+        regression: it would mean that adding more over-report
+        decreased BLER, which violates the OLLA slow-compensation
+        cliff model.
+
+    Sub-gate (j2): SALAD-CQI breakdown. At least one strength
+        point ``s in {18, 21, 24, 27, 30}`` (the post-Sprint-9.4
+        extended grid) must have a lower 95%-CI BLER strictly
+        greater than :data:`_GATE_J_SALAD_CQI_BREAKDOWN_BLER`
+        (0.50). The "strictly" matters: a lower CI exactly at
+        0.50 is not the operational breakdown the paper Sec. III
+        claim refers to. If every extended-grid point has its
+        lower CI at or below 0.50, the gate fails -- the
+        "constant-bias compensation breaks down" claim is
+        empirically falsified by the manifest's data.
+
+    Self-skip: when no shards in the manifest carry a
+    ``strength_value`` in :data:`_GATE_J_EXTENDED_STRENGTHS`,
+    the manifest pre-dates Sprint 9.4 and the gate is vacuous.
+    A v1.1 manifest passes this skip cleanly; a Sprint 9.4
+    regen pass with only some of the new shards written gets
+    a partial-coverage signal in the result details.
+    """
+    # Determine whether ANY shard in the manifest carries an
+    # extended-grid strength (signal to run vs skip).
+    has_extended = False
+    for entry in manifest["scenarios"]:
+        if entry.get("error") is not None:
+            continue
+        try:
+            sval = float(entry.get("scenario_tuple", {}).get("strength_value"))
+        except (TypeError, ValueError):
+            continue
+        if sval in _GATE_J_EXTENDED_STRENGTHS:
+            has_extended = True
+            break
+
+    if not has_extended:
+        return GateResult(
+            name="j_extended_strength_monotonicity",
+            passed=True,
+            skipped=True,
+            message=(
+                "no Sprint 9.4 extended-strength shards "
+                f"(strength_value in {list(_GATE_J_EXTENDED_STRENGTHS)}) "
+                "in manifest; gate (j) is vacuous (pre-9.4 manifest)"
+            ),
+            details={
+                "expected_channel": _GATE_J_CHANNEL,
+                "expected_attack": _GATE_J_ATTACK,
+                "expected_extended_strengths": list(_GATE_J_EXTENDED_STRENGTHS),
+            },
+        )
+
+    olla_curve = _gate_j_per_strength_bler_ci(
+        manifest,
+        manifest_dir=manifest_dir,
+        channel=_GATE_J_CHANNEL,
+        attack=_GATE_J_ATTACK,
+        baseline=_GATE_J_OLLA_BASELINE,
+        rng_seed=0,
+    )
+    salad_cqi_curve = _gate_j_per_strength_bler_ci(
+        manifest,
+        manifest_dir=manifest_dir,
+        channel=_GATE_J_CHANNEL,
+        attack=_GATE_J_ATTACK,
+        baseline=_GATE_J_SALAD_CQI_BASELINE,
+        rng_seed=0,
+    )
+
+    # Sub-gate (j1): OLLA monotonicity walk.
+    j1_passed = True
+    j1_failures: list[dict[str, Any]] = []
+    olla_walk = [(s, olla_curve[s]) for s in _GATE_J_FULL_GRID if s in olla_curve]
+    for (s_i, (mean_i, lo_i, hi_i, n_i)), (s_j, (mean_j, lo_j, hi_j, n_j)) in pairwise(olla_walk):
+        if mean_j >= mean_i:
+            # Non-decreasing on the means; pass irrespective of CI.
+            continue
+        # The mean strictly decreased. Check CI overlap: pass iff
+        # CIs overlap. They overlap iff lo_j <= hi_i AND lo_i <= hi_j.
+        cis_overlap = (lo_j <= hi_i) and (lo_i <= hi_j)
+        if not cis_overlap:
+            j1_passed = False
+            j1_failures.append(
+                {
+                    "strength_low": s_i,
+                    "strength_high": s_j,
+                    "mean_low": mean_i,
+                    "mean_high": mean_j,
+                    "ci_low": [lo_i, hi_i],
+                    "ci_high": [lo_j, hi_j],
+                    "n_seeds_low": n_i,
+                    "n_seeds_high": n_j,
+                    "reason": (
+                        "OLLA BLER strictly decreased between adjacent "
+                        "strength points with no CI overlap -- "
+                        "violates slow-compensation cliff model"
+                    ),
+                }
+            )
+
+    # Sub-gate (j2): SALAD-CQI breakdown search.
+    j2_passed = False
+    j2_breakdown_points: list[dict[str, Any]] = []
+    for s in _GATE_J_EXTENDED_STRENGTHS:
+        if s not in salad_cqi_curve:
+            continue
+        mean, lower, upper, n = salad_cqi_curve[s]
+        if lower > _GATE_J_SALAD_CQI_BREAKDOWN_BLER:
+            j2_passed = True
+            j2_breakdown_points.append(
+                {
+                    "strength": s,
+                    "mean_bler": mean,
+                    "ci": [lower, upper],
+                    "n_seeds": n,
+                }
+            )
+
+    # j2 may not be testable if the SALAD-CQI curve is entirely
+    # absent from the manifest (some Sprint 9.4 partial-regen
+    # passes will hit this state). In that case we skip j2 with
+    # a note but still gate on j1.
+    j2_testable = bool(salad_cqi_curve)
+
+    passed = j1_passed and (not j2_testable or j2_passed)
+    if not j2_testable:
+        message_parts = [
+            f"OLLA monotonicity: {'PASS' if j1_passed else 'FAIL'}",
+            "SALAD-CQI breakdown: SKIP (no salad_cqi shards on "
+            f"{_GATE_J_CHANNEL}+{_GATE_J_ATTACK} in manifest)",
+        ]
+    else:
+        message_parts = [
+            f"OLLA monotonicity: {'PASS' if j1_passed else 'FAIL'}",
+            f"SALAD-CQI breakdown: {'PASS' if j2_passed else 'FAIL'} "
+            f"({len(j2_breakdown_points)} strength point(s) with lower-CI BLER > "
+            f"{_GATE_J_SALAD_CQI_BREAKDOWN_BLER:.2f})",
+        ]
+    message = "; ".join(message_parts)
+
+    return GateResult(
+        name="j_extended_strength_monotonicity",
+        passed=passed,
+        message=message,
+        details={
+            "channel": _GATE_J_CHANNEL,
+            "attack": _GATE_J_ATTACK,
+            "extended_strengths": list(_GATE_J_EXTENDED_STRENGTHS),
+            "full_grid": list(_GATE_J_FULL_GRID),
+            "min_seeds_for_ci": _GATE_J_MIN_SEEDS_FOR_CI,
+            "salad_cqi_breakdown_bler_threshold": _GATE_J_SALAD_CQI_BREAKDOWN_BLER,
+            "olla_curve": {
+                str(s): {
+                    "mean": m,
+                    "ci": [lo, hi],
+                    "n_seeds": n,
+                }
+                for s, (m, lo, hi, n) in sorted(olla_curve.items())
+            },
+            "salad_cqi_curve": {
+                str(s): {
+                    "mean": m,
+                    "ci": [lo, hi],
+                    "n_seeds": n,
+                }
+                for s, (m, lo, hi, n) in sorted(salad_cqi_curve.items())
+            },
+            "olla_monotonicity_passed": j1_passed,
+            "olla_monotonicity_failures": j1_failures,
+            "salad_cqi_testable": j2_testable,
+            "salad_cqi_breakdown_passed": j2_passed,
+            "salad_cqi_breakdown_points": j2_breakdown_points,
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
 # Gate runner
 # ---------------------------------------------------------------------------
 
@@ -2115,6 +2439,7 @@ _GATE_FUNCS: dict[
     "g": gate_g_bit_equality,
     "h": gate_h_scenario_id_uniqueness,
     "i": gate_i_mimo_rank_coverage,
+    "j": gate_j_extended_strength_monotonicity,
     "m": gate_m_three_way_separation_on_multirank_channels,
 }
 
@@ -2241,7 +2566,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help=(
             "Comma-separated subset of gate keys to run "
-            "(e.g. 'a,b,f'). Default runs all seven gates."
+            "(e.g. 'a,b,f'). Default runs all eleven gates "
+            "(a/b/c/d/e/f/g/h/i/j/m)."
         ),
     )
     parser.add_argument(

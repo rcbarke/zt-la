@@ -1,5 +1,6 @@
 # =============================================================================
 # Phase 3 Sprint 5 (rev. post-smoke) -- HARQ tamper attack configuration
+# Phase 4 Sprint 9.4 -- strength_grid extended into the near-random regime
 # =============================================================================
 # Bernoulli ACK<->NACK flip on the HARQ feedback that the
 # controller consumes. Strength sweep is on flip probability
@@ -54,7 +55,37 @@ attack_label_id: 5
 # +1 Tier-B scenario per (channel x baseline x seed) cell = +45
 # Tier-B. Total +93 scenarios on the v1 sweep, ~30 s additional
 # Tier-B wall-clock parallel.
-strength_grid: [0.0, 0.05, 0.10, 0.15, 0.25, 0.50]
+#
+# Sprint 9.4 extension: p_flip in {0.65, 0.80, 0.95}
+# --------------------------------------------------
+# The v1.1 grid topped out at p=0.50, where the ACK/NACK signal
+# is at maximum entropy but the gradient is still informative
+# on the half of slots whose feedback survives the flip. The
+# Sprint 8 audit found that harq_tamper still produced measurable
+# signal at p=0.5 on every (channel, baseline) pair, so the
+# near-random regime (p > 0.5) was unobservable on v1.1. p=0.95
+# is the regime where SALAD's gradient is driven essentially off
+# the predicted-BLER manifold; this substantiates the paper Sec.
+# III "HARQ-coupled threat surface for vanilla SALAD" claim
+# concretely.
+#
+# Formatter round-trip verification (Sprint 7-RCA-B2 contract).
+# The new values must each render distinctly under
+# ``_format_strength_value`` so the post-RCA scenario_id collision
+# detector stays green. By inspection:
+#   p_flip=0.65 -> "0.65" (0.6 does not round-trip at .1f)
+#   p_flip=0.80 -> "0.8"  (round-trips at .1f, same form as 0.50)
+#   p_flip=0.95 -> "0.95" (0.9 does not round-trip at .1f)
+# None of these collide with any v1.1 grid point or with each
+# other. The unit test
+# ``tests/unit/test_scenario_id_format.py::TestSprint94HarqGrid``
+# pins this property so a future formatter change cannot drift it.
+# Cost: 3 grid points * 4 channels * 3 baselines * 5 seeds = 180
+# Tier-B scenarios; Tier-A multi-UE block inherits the same grid
+# extension only via the existing tier_a_multiue harq_tamper
+# attack entry, +3 grid points * 1 channel * 3 baselines * 2
+# allocators * 2 seeds = +36 multi-UE scenarios.
+strength_grid: [0.0, 0.05, 0.10, 0.15, 0.25, 0.50, 0.65, 0.80, 0.95]
 strength_field: p_flip
 
 operator:

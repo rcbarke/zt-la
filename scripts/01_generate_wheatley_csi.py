@@ -488,6 +488,12 @@ def _summary_from_existing_artifacts(
         "seed": int(spec.seed),
         "num_ues": int(spec.num_ues),
         "allocator": spec.allocator,
+        # Sprint 9.4 axes. ``None`` on every non-oscillatory /
+        # non-targeted-tail scenario (default sentinel preserves
+        # legacy reader compatibility); int on the activating
+        # attack so downstream replay can stratify by period / k.
+        "oscillatory_period_slots": spec.oscillatory_period_slots,
+        "targeted_tail_predicate_k": spec.targeted_tail_predicate_k,
     }
     return {
         "scenario_id": spec.scenario_id,
@@ -798,6 +804,10 @@ def _run_one_scenario(
                 "seed": int(spec.seed),
                 "num_ues": int(spec.num_ues),
                 "allocator": spec.allocator,
+                # Sprint 9.4 axes (see success-path scenario_tuple
+                # for documentation).
+                "oscillatory_period_slots": spec.oscillatory_period_slots,
+                "targeted_tail_predicate_k": spec.targeted_tail_predicate_k,
             },
             "error": f"{type(exc).__name__}: {exc}",
         }
@@ -947,6 +957,12 @@ def _run_one_scenario(
         "seed": int(spec.seed),
         "num_ues": int(spec.num_ues),
         "allocator": spec.allocator,
+        # Sprint 9.4 axes. ``None`` on every non-oscillatory /
+        # non-targeted-tail scenario (default sentinel preserves
+        # legacy reader compatibility); int on the activating
+        # attack so downstream replay can stratify by period / k.
+        "oscillatory_period_slots": spec.oscillatory_period_slots,
+        "targeted_tail_predicate_k": spec.targeted_tail_predicate_k,
     }
 
     return {

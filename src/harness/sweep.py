@@ -167,6 +167,35 @@ class ScenarioSpec:
         ``scenario_tuple`` and contributes to ``scenario_id`` only
         when ``num_ues > 1`` so single-UE scenario IDs do not
         change.
+    oscillatory_period_slots
+        Phase 4 Sprint 9.4 axis. ``None`` for any attack that is
+        not ``oscillatory`` (the default; preserves byte-equality
+        with v1.1 for every non-oscillatory spec). Set to the
+        ``period_grid`` value when the materializer expands an
+        oscillatory attack along the period axis. ``4`` is the
+        v1.1 default; the materializer elides the period segment
+        from ``scenario_id`` when the value equals the YAML's
+        ``period_default`` (4), so v1.1 oscillatory scenarios stay
+        byte-equal under ``--resume``. Stamped into
+        ``operator.period_slots`` on the per-scenario attack_cfg
+        copy and into the manifest's ``scenario_tuple`` so
+        downstream replay (Phase 4 figure rebuild, Phase 5/7
+        training) can stratify by period without re-reading the
+        operator config.
+    targeted_tail_predicate_k
+        Phase 4 Sprint 9.4 axis. ``None`` for any attack that is
+        not ``targeted_tail`` (the default; preserves byte-equality
+        with v1.1 for every non-targeted-tail spec). Set to the
+        ``predicate_k_grid`` value when the materializer expands a
+        targeted-tail attack along the predicate-k axis. ``3`` is
+        the v1.1 default; the materializer elides the predicate-k
+        segment from ``scenario_id`` when the value equals the
+        YAML's ``predicate_k_default`` (3), so v1.1 targeted-tail
+        scenarios stay byte-equal under ``--resume``. Stamped into
+        ``predicate.k`` on the per-scenario attack_cfg copy and
+        into the manifest's ``scenario_tuple`` so downstream
+        replay can stratify by predicate-k without re-reading the
+        operator config.
     """
 
     tier: str
@@ -188,6 +217,13 @@ class ScenarioSpec:
     output_root: str
     num_ues: int = 1
     allocator: str | None = None
+    # Phase 4 Sprint 9.4 axes. Default ``None`` is the byte-
+    # equivalent sentinel for every non-oscillatory / non-
+    # targeted-tail attack -- the materializer leaves these unset
+    # for every other attack family, and the scenario_id formatter
+    # elides their segments when ``None`` (matching v1.1 form).
+    oscillatory_period_slots: int | None = None
+    targeted_tail_predicate_k: int | None = None
 
     @property
     def scenario_id(self) -> str:
@@ -203,6 +239,15 @@ class ScenarioSpec:
         ``alloc_<name>`` segments so multi-UE scenarios cannot
         collide with each other or with their single-UE
         counterparts.
+
+        Sprint 9.4 contract: when the two new axes (
+        ``oscillatory_period_slots``, ``targeted_tail_predicate_k``)
+        are ``None`` or equal to their YAML-documented defaults
+        (4 and 3 respectively), the ID is byte-identical to the
+        pre-Sprint-9.4 form (since v1.1 only materialized those
+        defaults). Non-default values append ``osc_period_<N>`` /
+        ``tt_k_<N>`` segments so the new and v1.1 shards do not
+        collide on disk.
         """
         return scenario_id(
             tier=self.tier,
@@ -216,6 +261,8 @@ class ScenarioSpec:
             seed=self.seed,
             num_ues=self.num_ues,
             allocator=self.allocator,
+            oscillatory_period_slots=self.oscillatory_period_slots,
+            targeted_tail_predicate_k=self.targeted_tail_predicate_k,
         )
 
     @property
@@ -379,6 +426,19 @@ def _format_strength_value(strength_value: float | int) -> str:
     return f"{v:.6g}"
 
 
+#: v1.1 defaults for the two Sprint 9.4 cross-product axes. When
+#: ``oscillatory_period_slots`` equals ``_OSC_PERIOD_DEFAULT`` or
+#: ``targeted_tail_predicate_k`` equals ``_TT_PREDICATE_K_DEFAULT``,
+#: :func:`scenario_id` elides the corresponding segment so the
+#: scenario ID is byte-identical to its pre-Sprint-9.4 form. These
+#: defaults MUST match ``configs/attacks/oscillatory.yaml::period_default``
+#: and ``configs/attacks/targeted_tail.yaml::predicate_k_default``;
+#: the unit test ``test_sweep_materializer.py::TestSprint94Axes::
+#: test_yaml_defaults_match_constants`` pins this.
+_OSC_PERIOD_DEFAULT: int = 4
+_TT_PREDICATE_K_DEFAULT: int = 3
+
+
 def scenario_id(
     *,
     tier: str,
@@ -392,6 +452,8 @@ def scenario_id(
     seed: int,
     num_ues: int = 1,
     allocator: str | None = None,
+    oscillatory_period_slots: int | None = None,
+    targeted_tail_predicate_k: int | None = None,
 ) -> str:
     """Build the canonical scenario-ID string.
 
@@ -407,6 +469,19 @@ def scenario_id(
     when ``num_ues > 1`` so every Sprint 7 single-UE scenario_id
     stays byte-identical to its pre-Sprint-8 form (the bit-equality
     anchor in gate (g) is preserved).
+
+    Sprint 9.4 adds two more optional axes for the
+    oscillatory-period and targeted-tail-predicate-k cross
+    products. The ``osc_period_<N>`` segment is appended only
+    when ``oscillatory_period_slots is not None`` and not equal
+    to ``_OSC_PERIOD_DEFAULT`` (4). The ``tt_k_<N>`` segment is
+    appended only when ``targeted_tail_predicate_k is not None``
+    and not equal to ``_TT_PREDICATE_K_DEFAULT`` (3). This
+    preserves byte-equality for every v1.1 oscillatory and
+    targeted-tail scenario (which always materialized at the
+    default value), and the new non-default scenarios get
+    disambiguator segments that cannot collide with any v1.1
+    scenario_id.
     """
     sval = _format_strength_value(strength_value)
     parts = [
@@ -428,6 +503,20 @@ def scenario_id(
         parts.append(f"nues_{int(num_ues)}")
         if allocator is not None:
             parts.append(f"alloc_{allocator}")
+    # Sprint 9.4: only append the new axis segments when the value
+    # is set AND non-default. ``None`` and "default value" both
+    # mean "v1.1 form" -- this is the byte-equality anchor for
+    # gate (g) and for the --resume manifest enumeration.
+    if (
+        oscillatory_period_slots is not None
+        and int(oscillatory_period_slots) != _OSC_PERIOD_DEFAULT
+    ):
+        parts.append(f"osc_period_{int(oscillatory_period_slots)}")
+    if (
+        targeted_tail_predicate_k is not None
+        and int(targeted_tail_predicate_k) != _TT_PREDICATE_K_DEFAULT
+    ):
+        parts.append(f"tt_k_{int(targeted_tail_predicate_k)}")
     raw = "__".join(parts)
     return _sanitize_id(raw)
 
@@ -582,6 +671,198 @@ def _stamp_baseline(baseline_cfg: dict[str, Any], seed: int) -> dict[str, Any]:
     if "seed" in baseline_cfg:
         new_cfg["seed"] = int(seed)
     return new_cfg
+
+
+# ---------------------------------------------------------------------------
+# Sprint 9.4 cross-product axes (oscillatory period, targeted-tail predicate)
+# ---------------------------------------------------------------------------
+
+
+def _oscillatory_period_axis(
+    attack_name: str, attack_cfg: dict[str, Any]
+) -> tuple[list[int | None], int | None]:
+    """Resolve the ``period_grid`` axis for an attack.
+
+    Returns ``(grid, default)`` where ``grid`` is the list of
+    period values to iterate (one element ``[None]`` when the
+    axis is inapplicable, so the outer caller's ``for``-loop runs
+    once with the v1.1-equivalent ``None`` sentinel) and
+    ``default`` is the v1.1-default period value (also ``None``
+    when inapplicable).
+
+    Sprint 9.4 contract
+    -------------------
+    Only ``attack_name == "oscillatory"`` activates the axis. For
+    any other attack the function returns ``([None], None)`` so
+    ``_expand_strength_axis``'s outer loop produces exactly one
+    iteration with no period segment in the resulting
+    ``scenario_id`` -- byte-equivalent to the pre-Sprint-9.4 path.
+
+    A YAML that names ``oscillatory`` but lacks ``period_grid``
+    (e.g. a smoke override or a partial v1.1 carry-forward) is
+    treated as a single-grid-point axis at ``period_default`` (4)
+    so a sweep YAML that does NOT enable the Sprint 9.4 extension
+    still materializes byte-equivalent to v1.1.
+    """
+    if attack_name != "oscillatory":
+        return [None], None
+    grid_raw = attack_cfg.get("period_grid")
+    default_raw = attack_cfg.get("period_default", _OSC_PERIOD_DEFAULT)
+    try:
+        default_val = int(default_raw)
+    except (TypeError, ValueError) as exc:
+        raise SweepLoadError(
+            f"sweep materializer: oscillatory period_default must be int, "
+            f"got {default_raw!r}: {exc}"
+        ) from exc
+    if grid_raw is None:
+        # v1.1-equivalent fallback: single-grid-point at the
+        # YAML's documented default. The materializer still emits
+        # a stamped ``operator.period_slots`` so the runner gets a
+        # concrete int; the scenario_id elides the segment because
+        # the value equals the default.
+        return [default_val], default_val
+    try:
+        grid = [int(v) for v in grid_raw]
+    except (TypeError, ValueError) as exc:
+        raise SweepLoadError(
+            f"sweep materializer: oscillatory period_grid must be a list of ints, "
+            f"got {grid_raw!r}: {exc}"
+        ) from exc
+    if not grid:
+        raise SweepLoadError(
+            f"sweep materializer: oscillatory period_grid is empty "
+            f"(attack_cfg name={attack_cfg.get('name')!r})"
+        )
+    if default_val not in grid:
+        raise SweepLoadError(
+            f"sweep materializer: oscillatory period_default={default_val} "
+            f"must appear in period_grid={grid!r} so the v1.1 byte-equality "
+            f"contract holds (scenario_id elision requires the default to "
+            f"be a materialized grid point)"
+        )
+    return grid, default_val
+
+
+def _targeted_tail_predicate_k_axis(
+    attack_name: str, attack_cfg: dict[str, Any]
+) -> tuple[list[int | None], int | None]:
+    """Resolve the ``predicate_k_grid`` axis for an attack.
+
+    Mirrors :func:`_oscillatory_period_axis`. The single-element
+    ``[None]`` fallback for non-targeted-tail attacks keeps the
+    outer-loop iteration count at 1 and the scenario_id formatter
+    elides the segment.
+    """
+    if attack_name != "targeted_tail":
+        return [None], None
+    grid_raw = attack_cfg.get("predicate_k_grid")
+    default_raw = attack_cfg.get("predicate_k_default", _TT_PREDICATE_K_DEFAULT)
+    try:
+        default_val = int(default_raw)
+    except (TypeError, ValueError) as exc:
+        raise SweepLoadError(
+            f"sweep materializer: targeted_tail predicate_k_default must be int, "
+            f"got {default_raw!r}: {exc}"
+        ) from exc
+    if grid_raw is None:
+        return [default_val], default_val
+    try:
+        grid = [int(v) for v in grid_raw]
+    except (TypeError, ValueError) as exc:
+        raise SweepLoadError(
+            f"sweep materializer: targeted_tail predicate_k_grid must be a list of ints, "
+            f"got {grid_raw!r}: {exc}"
+        ) from exc
+    if not grid:
+        raise SweepLoadError(
+            f"sweep materializer: targeted_tail predicate_k_grid is empty "
+            f"(attack_cfg name={attack_cfg.get('name')!r})"
+        )
+    if default_val not in grid:
+        raise SweepLoadError(
+            f"sweep materializer: targeted_tail predicate_k_default={default_val} "
+            f"must appear in predicate_k_grid={grid!r} so the v1.1 byte-equality "
+            f"contract holds"
+        )
+    return grid, default_val
+
+
+def _stamp_period_slots(attack_cfg: dict[str, Any], value: int) -> dict[str, Any]:
+    """Return a shallow copy of ``attack_cfg`` with
+    ``operator.period_slots`` stamped to ``value``.
+
+    Only used by :func:`_expand_strength_axis` for the
+    ``oscillatory`` attack. For every other attack the caller
+    skips this helper, preserving byte-equivalence with the
+    pre-Sprint-9.4 path.
+    """
+    new_cfg = dict(attack_cfg)
+    operator = dict(attack_cfg.get("operator", {}))
+    operator["period_slots"] = int(value)
+    new_cfg["operator"] = operator
+    return new_cfg
+
+
+def _stamp_predicate_k(attack_cfg: dict[str, Any], value: int) -> dict[str, Any]:
+    """Return a shallow copy of ``attack_cfg`` with ``predicate.k``
+    stamped to ``value``.
+
+    Only used by :func:`_expand_strength_axis` for the
+    ``targeted_tail`` attack. The materializer cannot construct
+    the predicate callable here (Hydra cannot instantiate
+    callables); ``scripts/01_generate_wheatley_csi.py::_build_attack``
+    reads the stamped ``predicate.k`` and calls
+    ``attacks.fire_every_k_slots(k)`` at runtime.
+    """
+    new_cfg = dict(attack_cfg)
+    # The ``predicate`` block sits at the top level of the attack
+    # YAML (sibling to ``operator``), so we copy it explicitly.
+    predicate = dict(attack_cfg.get("predicate", {}))
+    predicate["k"] = int(value)
+    new_cfg["predicate"] = predicate
+    return new_cfg
+
+
+#: Sweep-level axis directives that the Sprint 9.4 attack YAMLs
+#: declare at the top level. The sweep materializer consumes these
+#: to build the cross product but they MUST NOT propagate into the
+#: per-scenario ``attack_cfg`` that ends up in ``provenance.json``,
+#: because that dict is the gate (g) byte-equality anchor against
+#: v1.1: v1.1 attack YAMLs did not carry these keys, so leaking
+#: them post-Sprint-9.4 would break byte-equality on every
+#: oscillatory and targeted_tail scenario.
+#:
+#: The strip happens once at the top of :func:`_expand_strength_axis`,
+#: so every per-scenario stamp ladder downstream operates on a
+#: dict whose serialized form is byte-equivalent to v1.1 for the
+#: intersection scenarios (oscillatory at ``period_slots == 4``,
+#: targeted_tail at ``predicate.k == 3``).
+_SWEEP_AXIS_DIRECTIVES: tuple[str, ...] = (
+    "period_grid",
+    "period_default",
+    "predicate_k_grid",
+    "predicate_k_default",
+)
+
+
+def _strip_sweep_axis_directives(attack_cfg: dict[str, Any]) -> dict[str, Any]:
+    """Return a shallow copy of ``attack_cfg`` with the Sprint 9.4
+    sweep-axis directives removed.
+
+    These keys are consumed by :func:`_oscillatory_period_axis` and
+    :func:`_targeted_tail_predicate_k_axis` (which receive the
+    *unstripped* ``attack_cfg`` so they can read them); the stripped
+    copy is what flows into per-scenario ``attack_cfg`` stamps and
+    therefore into ``provenance.json``. This split is what preserves
+    gate (g) byte-equality on every v1.1-intersection scenario.
+
+    If the input dict carries none of the directive keys (every
+    non-oscillatory / non-targeted_tail YAML), the function returns
+    a shallow copy whose serialized form is identical to the input
+    -- the strip is a no-op on those attacks.
+    """
+    return {k: v for k, v in attack_cfg.items() if k not in _SWEEP_AXIS_DIRECTIVES}
 
 
 def _maybe_overlay_mobility(
@@ -844,6 +1125,36 @@ def _expand_strength_axis(
     Sprint 8 forwards the new ``num_ues`` and ``allocator`` fields
     onto every produced :class:`ScenarioSpec` without otherwise
     affecting the strength-grid expansion logic.
+
+    Sprint 9.4 adds two attack-specific outer-loop axes:
+
+    * ``oscillatory_period_slots`` (active when
+      ``attack_name == "oscillatory"`` and the YAML carries a
+      ``period_grid`` list). Iterates the period axis as the
+      outer loop and the strength_grid as the inner loop. For
+      every other attack the axis collapses to a single
+      ``None`` iteration with no scenario_id segment.
+    * ``targeted_tail_predicate_k`` (active when
+      ``attack_name == "targeted_tail"`` and the YAML carries a
+      ``predicate_k_grid`` list). Same pattern: outer loop on
+      predicate-k, inner loop on strength_grid.
+
+    Iteration order. For oscillatory, the loop is
+    ``for period in period_grid: for strength in strength_grid:``;
+    for targeted_tail it is
+    ``for k in predicate_k_grid: for strength in strength_grid:``.
+    The v1.1 oscillatory grid had a single implicit
+    ``period_slots=4`` and the v1.1 targeted_tail grid had a
+    single implicit ``predicate_k=3``, so the materializer's
+    output enumeration enumerates each v1.1 scenario at the same
+    relative position it occupied pre-Sprint-9.4 plus extra
+    scenarios at non-default axis values. The
+    ``--resume`` discipline + the scenario_id elision at
+    default axis values together guarantee that v1.1 shards
+    stay byte-equal.
+
+    PMI branch (codebook_sweep) is untouched -- the Sprint 9.4
+    axes are not relevant to spatial-attack operators.
     """
     strength_field = str(attack_cfg.get("strength_field", "strength_db"))
 
@@ -889,36 +1200,96 @@ def _expand_strength_axis(
             )
         return out
 
+    # Sprint 9.4 cross-product axes. For every non-oscillatory
+    # / non-targeted-tail attack these collapse to ``[None]`` and
+    # the loop body runs exactly once with the v1.1-equivalent
+    # ``None`` sentinel stamped onto the spec. The axes are
+    # resolved from the *unstripped* attack_cfg (so the helpers
+    # can read ``period_grid`` / ``predicate_k_grid`` / their
+    # defaults), but the per-scenario ``attack_cfg`` that flows
+    # into the stamp ladder is the *stripped* copy -- this is what
+    # preserves gate (g) byte-equality on the v1.1 intersection
+    # scenarios (oscillatory at period_slots == 4 and targeted_tail
+    # at predicate.k == 3), whose provenance.json must remain
+    # byte-equivalent to v1.1.
+    period_grid, period_default = _oscillatory_period_axis(attack_name, attack_cfg)
+    predicate_k_grid, _predicate_k_default = _targeted_tail_predicate_k_axis(
+        attack_name, attack_cfg
+    )
+    stripped_attack_cfg = _strip_sweep_axis_directives(attack_cfg)
+
     grid = _strength_grid(attack_cfg, attack_override)
-    for sval in grid:
-        stamped = _stamp_attack_operator(attack_cfg, sval, strength_field, seed)
-        if isinstance(sval, int | float):
-            stamped_val: int | float = sval
-        else:
-            stamped_val = 0
-        out.append(
-            ScenarioSpec(
-                tier=tier,
-                channel_name=channel_name,
-                channel_cfg=channel_cfg,
-                attack_name=attack_name,
-                attack_cfg=stamped,
-                strength_value=stamped_val,
-                strength_field=strength_field,
-                baseline_name=baseline_name,
-                baseline_cfg=_stamp_baseline(baseline_cfg, seed),
-                traffic_name=traffic_name,
-                traffic_cfg=traffic_cfg,
-                mobility_name=mobility_name,
-                mobility_overlay=mobility_overlay,
-                seed=int(seed),
-                n_slots=int(n_slots),
-                hdf5_compression=hdf5_compression,
-                output_root=output_root,
-                num_ues=int(num_ues),
-                allocator=allocator,
-            )
-        )
+    for period_val in period_grid:
+        for k_val in predicate_k_grid:
+            # Stamp the stripped attack_cfg copy with the period
+            # / predicate-k for this outer-axis iteration. The
+            # stamps are idempotent on non-oscillatory /
+            # non-targeted-tail attacks because the helpers'
+            # callers only activate them when ``period_val is
+            # not None`` or ``k_val is not None``.
+            cfg_with_axes = stripped_attack_cfg
+            if period_val is not None:
+                cfg_with_axes = _stamp_period_slots(cfg_with_axes, int(period_val))
+            if k_val is not None:
+                cfg_with_axes = _stamp_predicate_k(cfg_with_axes, int(k_val))
+            for sval in grid:
+                stamped = _stamp_attack_operator(cfg_with_axes, sval, strength_field, seed)
+                if isinstance(sval, int | float):
+                    stamped_val: int | float = sval
+                else:
+                    stamped_val = 0
+                # The ScenarioSpec carries the axis values as
+                # ``None`` whenever the attack does not participate
+                # in that axis (i.e. ``period_default is None``),
+                # AND whenever the YAML did not declare a grid
+                # (in which case the helper returns
+                # ``([default], default)`` and we still pass the
+                # default value through so downstream consumers
+                # like the manifest scenario_tuple have a concrete
+                # int rather than ``None``). The scenario_id formatter
+                # elides the segment when the value equals the
+                # default, so the v1.1 byte-equality contract holds
+                # either way.
+                spec_period: int | None
+                spec_k: int | None
+                if period_default is None:
+                    # Attack is not oscillatory -- keep the spec
+                    # field None to mark "this axis is inapplicable
+                    # to this attack". Manifest readers can then
+                    # distinguish "oscillatory but at the default"
+                    # (int) from "non-oscillatory attack" (None).
+                    spec_period = None
+                else:
+                    spec_period = int(period_val) if period_val is not None else None
+                if _predicate_k_default is None:
+                    spec_k = None
+                else:
+                    spec_k = int(k_val) if k_val is not None else None
+                out.append(
+                    ScenarioSpec(
+                        tier=tier,
+                        channel_name=channel_name,
+                        channel_cfg=channel_cfg,
+                        attack_name=attack_name,
+                        attack_cfg=stamped,
+                        strength_value=stamped_val,
+                        strength_field=strength_field,
+                        baseline_name=baseline_name,
+                        baseline_cfg=_stamp_baseline(baseline_cfg, seed),
+                        traffic_name=traffic_name,
+                        traffic_cfg=traffic_cfg,
+                        mobility_name=mobility_name,
+                        mobility_overlay=mobility_overlay,
+                        seed=int(seed),
+                        n_slots=int(n_slots),
+                        hdf5_compression=hdf5_compression,
+                        output_root=output_root,
+                        num_ues=int(num_ues),
+                        allocator=allocator,
+                        oscillatory_period_slots=spec_period,
+                        targeted_tail_predicate_k=spec_k,
+                    )
+                )
     return out
 
 

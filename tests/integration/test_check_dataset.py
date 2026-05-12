@@ -1646,19 +1646,322 @@ class TestGateM:
 
 
 # ---------------------------------------------------------------------------
+# Phase 4 Sprint 9.4 -- gate (j) extended-strength monotonicity
+# ---------------------------------------------------------------------------
+
+
+def _make_gate_j_manifest(
+    tmp_path: Path,
+    *,
+    olla_curve: dict[float, list[tuple[int, float]]] | None = None,
+    salad_cqi_curve: dict[float, list[tuple[int, float]]] | None = None,
+    channel: str = "tdl_c",
+    attack: str = "over_report",
+    strength_field: str = "strength_db",
+) -> Path:
+    """Build a synthetic manifest for gate (j) testing.
+
+    Parameters
+    ----------
+    olla_curve, salad_cqi_curve
+        ``{strength_value: [(seed, per_seed_bler), ...]}``. One
+        shard is materialized per ``(strength, seed)`` entry on
+        the named baseline. ``None`` (default) means "no shards
+        for this baseline" -- handy for the salad-cqi-missing
+        skip path.
+
+    Each shard is written via :func:`_write_synth_bler_shard` so
+    its empirical BLER matches the requested value exactly (to
+    one part in ``n_slots = 50``). All shards land on
+    ``tier="A"`` because gate (j) does not filter on tier.
+    """
+    scenarios: list[dict[str, Any]] = []
+    shard_idx = 0
+
+    def _emit_curve(
+        baseline: str,
+        curve: dict[float, list[tuple[int, float]]],
+    ) -> None:
+        nonlocal shard_idx
+        for strength_value, seed_bler_pairs in curve.items():
+            for seed, bler in seed_bler_pairs:
+                shard_idx += 1
+                shard = tmp_path / f"j_{baseline}_{shard_idx}.h5"
+                _write_synth_bler_shard(shard, decoded_fraction=1.0 - bler)
+                # The strength segment is built with a stable
+                # one-decimal form so distinct strengths produce
+                # distinct scenario_ids (gate (j) does not read
+                # the scenario_id but gate (h) is run too in the
+                # full run_all_gates path).
+                sid_strength = f"{float(strength_value):.1f}".replace(".", "_")
+                scenarios.append(
+                    _manifest_entry(
+                        scenario_id=(
+                            f"tierA__ch_{channel}__atk_{attack}__"
+                            f"{strength_field}_{sid_strength}__"
+                            f"bl_{baseline}__tr_urllc_low_rate_udp__"
+                            f"mob_stationary__seed_{seed}"
+                        ),
+                        shard_path=shard,
+                        tier="A",
+                        channel=channel,
+                        attack=attack,
+                        baseline=baseline,
+                        seed=seed,
+                        strength_value=float(strength_value),
+                        strength_field=strength_field,
+                    )
+                )
+
+    if olla_curve is not None:
+        _emit_curve("olla", olla_curve)
+    if salad_cqi_curve is not None:
+        _emit_curve("salad_cqi", salad_cqi_curve)
+
+    return _write_manifest(tmp_path, sweep_name="synth", scenarios=scenarios)
+
+
+def _monotone_olla_curve(extended: bool = True) -> dict[float, list[tuple[int, float]]]:
+    """Build a strength->BLER curve that is monotone non-decreasing
+    across the full Sprint 9.4 grid.
+
+    Five seeds per strength so the paired-bootstrap CI is non-
+    degenerate (the gate's floor is 3 seeds). When
+    ``extended=False`` the curve stops at the v1.1 ceiling of 15
+    dB so the gate self-skips.
+    """
+    base_grid: list[float] = [0.0, 3.0, 6.0, 9.0, 12.0, 15.0]
+    ext_grid: list[float] = [18.0, 21.0, 24.0, 27.0, 30.0]
+    grid = base_grid + (ext_grid if extended else [])
+    # Linear ramp from 0.05 (null-ish floor) to 0.55 across the
+    # full 11-point grid; truncated when extended=False.
+    curve: dict[float, list[tuple[int, float]]] = {}
+    for i, s in enumerate(grid):
+        target = 0.05 + 0.50 * (i / max(len(grid) - 1, 1))
+        # Five seeds, all at the same BLER so the bootstrap CI is
+        # very tight around the mean. Using identical per-seed
+        # values is the worst-case for any "CI overlap" assertion
+        # because zero variance means zero-width CI; this makes
+        # the monotonicity walk trivially decidable from the
+        # ordering of the means alone.
+        curve[s] = [(seed, target) for seed in range(5)]
+    return curve
+
+
+def _breaking_salad_cqi_curve() -> dict[float, list[tuple[int, float]]]:
+    """SALAD-CQI curve that monotonically climbs through 0.50 in
+    the extended-strength regime.
+
+    The v1.1 prefix (0..15 dB) stays low (0.05-0.20); the extended
+    prefix (18..30 dB) climbs from 0.40 to 0.80 so the lower-CI
+    BLER at strength=30 strictly exceeds the gate's 0.50 breakdown
+    threshold. Five seeds per strength, all at the same BLER (tight
+    CI), so the lower bound of the 95% CI is at the mean.
+    """
+    return {
+        0.0: [(s, 0.05) for s in range(5)],
+        3.0: [(s, 0.08) for s in range(5)],
+        6.0: [(s, 0.10) for s in range(5)],
+        9.0: [(s, 0.14) for s in range(5)],
+        12.0: [(s, 0.18) for s in range(5)],
+        15.0: [(s, 0.22) for s in range(5)],
+        18.0: [(s, 0.40) for s in range(5)],
+        21.0: [(s, 0.55) for s in range(5)],
+        24.0: [(s, 0.65) for s in range(5)],
+        27.0: [(s, 0.72) for s in range(5)],
+        30.0: [(s, 0.80) for s in range(5)],
+    }
+
+
+def _non_breaking_salad_cqi_curve() -> dict[float, list[tuple[int, float]]]:
+    """SALAD-CQI curve whose lower CI never exceeds 0.50 at any
+    extended-strength grid point.
+
+    The curve climbs monotonically but plateaus at 0.30 -- well
+    below the breakdown threshold. This is the canonical
+    "compensation does NOT break" counterfactual; the gate must
+    fail on this curve.
+    """
+    return {
+        0.0: [(s, 0.05) for s in range(5)],
+        3.0: [(s, 0.08) for s in range(5)],
+        6.0: [(s, 0.10) for s in range(5)],
+        9.0: [(s, 0.14) for s in range(5)],
+        12.0: [(s, 0.18) for s in range(5)],
+        15.0: [(s, 0.22) for s in range(5)],
+        18.0: [(s, 0.26) for s in range(5)],
+        21.0: [(s, 0.28) for s in range(5)],
+        24.0: [(s, 0.30) for s in range(5)],
+        27.0: [(s, 0.30) for s in range(5)],
+        30.0: [(s, 0.30) for s in range(5)],
+    }
+
+
+class TestGateJ:
+    """Sprint 9.4 extended-strength monotonicity + SALAD-CQI
+    breakdown gate.
+
+    Synthetic fixtures inject controllable per-shard BLER values
+    via the ``decoded`` column (same pattern as TestGateM). All
+    fixtures use five seeds per strength so the paired-bootstrap
+    CI is non-degenerate; per-seed values are identical so the
+    CI has zero width and the monotonicity-walk + breakdown-
+    threshold decisions reduce to the means alone -- which is
+    exactly what the gate's hard pass/fail semantics need to be
+    tested against.
+    """
+
+    def test_skips_when_no_extended_strengths(self, tmp_path: Path) -> None:
+        """Pre-Sprint-9.4 manifest state: only the v1.1 grid
+        [0, 3, 6, 9, 12, 15] is present. Gate must skip (vacuous)
+        because the new monotonicity claim is not testable on
+        v1.1-only data.
+        """
+        olla_curve = _monotone_olla_curve(extended=False)
+        path = _make_gate_j_manifest(tmp_path, olla_curve=olla_curve)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_j_extended_strength_monotonicity(
+            manifest, manifest_dir=path.parent
+        )
+        assert result.skipped
+        assert result.passed  # skipped gates report passed=True
+        assert "no Sprint 9.4 extended-strength shards" in result.message
+
+    def test_skips_on_empty_manifest(self, tmp_path: Path) -> None:
+        """An empty manifest cannot exercise the gate; the
+        self-skip path must trigger cleanly without any
+        BLER-curve computation.
+        """
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_j_extended_strength_monotonicity(
+            manifest, manifest_dir=path.parent
+        )
+        assert result.skipped
+        assert result.passed
+
+    def test_passes_at_full_monotone_grid_with_salad_cqi_breakdown(self, tmp_path: Path) -> None:
+        """Best-case synthetic data: OLLA monotone non-decreasing
+        across the full 11-point grid, SALAD-CQI breaks through
+        0.50 at strength >= 21 dB. Gate passes with both sub-gates
+        green.
+        """
+        path = _make_gate_j_manifest(
+            tmp_path,
+            olla_curve=_monotone_olla_curve(extended=True),
+            salad_cqi_curve=_breaking_salad_cqi_curve(),
+        )
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_j_extended_strength_monotonicity(
+            manifest, manifest_dir=path.parent
+        )
+        assert result.passed, result.message
+        assert not result.skipped
+        details = result.details
+        assert details["olla_monotonicity_passed"]
+        assert details["salad_cqi_testable"]
+        assert details["salad_cqi_breakdown_passed"]
+        # The extended-grid points that exceed the breakdown
+        # threshold must include strength >= 21 in this fixture.
+        breakdown_strengths = {p["strength"] for p in details["salad_cqi_breakdown_points"]}
+        assert 21.0 in breakdown_strengths or 24.0 in breakdown_strengths
+
+    def test_fails_when_olla_monotonicity_violated(self, tmp_path: Path) -> None:
+        """OLLA BLER strictly drops between two adjacent strengths
+        on the extended grid with non-overlapping CIs. Gate must
+        fail with a per-pair diagnostic identifying the offending
+        adjacent strengths.
+        """
+        olla = _monotone_olla_curve(extended=True)
+        # Force a strict drop from strength=18 (target ~0.35) to
+        # strength=21 (target ~0.10). With zero per-seed variance,
+        # the CIs are point-mass at the mean so they cannot overlap.
+        olla[18.0] = [(s, 0.35) for s in range(5)]
+        olla[21.0] = [(s, 0.10) for s in range(5)]
+        path = _make_gate_j_manifest(
+            tmp_path,
+            olla_curve=olla,
+            salad_cqi_curve=_breaking_salad_cqi_curve(),
+        )
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_j_extended_strength_monotonicity(
+            manifest, manifest_dir=path.parent
+        )
+        assert not result.passed, result.message
+        assert not result.skipped
+        details = result.details
+        assert not details["olla_monotonicity_passed"]
+        # Diagnostic must surface the offending adjacent pair.
+        failures = details["olla_monotonicity_failures"]
+        assert any(
+            f["strength_low"] == 18.0 and f["strength_high"] == 21.0 for f in failures
+        ), f"expected the 18->21 dB drop to be flagged; got {failures}"
+
+    def test_fails_when_salad_cqi_never_breaks(self, tmp_path: Path) -> None:
+        """OLLA is fine (monotone) but SALAD-CQI plateaus at 0.30
+        across the extended grid. The paper's "constant-bias
+        compensation breaks down" claim is empirically falsified;
+        gate must fail.
+        """
+        path = _make_gate_j_manifest(
+            tmp_path,
+            olla_curve=_monotone_olla_curve(extended=True),
+            salad_cqi_curve=_non_breaking_salad_cqi_curve(),
+        )
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_j_extended_strength_monotonicity(
+            manifest, manifest_dir=path.parent
+        )
+        assert not result.passed, result.message
+        assert not result.skipped
+        details = result.details
+        # j1 is fine, j2 falsified.
+        assert details["olla_monotonicity_passed"]
+        assert details["salad_cqi_testable"]
+        assert not details["salad_cqi_breakdown_passed"]
+        assert details["salad_cqi_breakdown_points"] == []
+
+    def test_passes_with_olla_only_when_salad_cqi_absent(self, tmp_path: Path) -> None:
+        """Partial regen state: OLLA shards on the full extended
+        grid are present but SALAD-CQI shards have not yet been
+        regenerated. The gate must run sub-gate (j1), record (j2)
+        as skipped, and pass overall on (j1) alone.
+        """
+        path = _make_gate_j_manifest(
+            tmp_path,
+            olla_curve=_monotone_olla_curve(extended=True),
+            salad_cqi_curve=None,
+        )
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_j_extended_strength_monotonicity(
+            manifest, manifest_dir=path.parent
+        )
+        assert result.passed, result.message
+        # Not skipped overall (some extended-strength shards exist),
+        # but the SALAD-CQI sub-gate is internally marked
+        # "not testable".
+        assert not result.skipped
+        details = result.details
+        assert details["olla_monotonicity_passed"]
+        assert not details["salad_cqi_testable"]
+        assert "SALAD-CQI breakdown: SKIP" in result.message
+
+
+# ---------------------------------------------------------------------------
 # CLI / runner
 # ---------------------------------------------------------------------------
 
 
 class TestRunAllGates:
-    def test_run_all_returns_ten_results(self, tmp_path: Path) -> None:
+    def test_run_all_returns_eleven_results(self, tmp_path: Path) -> None:
         path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[])
         results, manifest = check_dataset.run_all_gates(path)
-        # 10 gates total: Phase-3 gates (a)-(g), Sprint 7-RCA-B2
+        # 11 gates total: Phase-3 gates (a)-(g), Sprint 7-RCA-B2
         # gate (h) scenario_id_uniqueness, Sprint 9.3 Phase A gate
-        # (i) mimo_rank_coverage, and Sprint 9.3 Phase B gate (m)
-        # three_way_separation_on_multirank_channels.
-        assert len(results) == 10
+        # (i) mimo_rank_coverage, Sprint 9.3 Phase B gate (m)
+        # three_way_separation_on_multirank_channels, and Sprint
+        # 9.4 gate (j) extended_strength_monotonicity.
+        assert len(results) == 11
         assert manifest["sweep_name"] == "synth"
 
     def test_writes_report_with_summary(self, tmp_path: Path) -> None:
@@ -1671,13 +1974,13 @@ class TestRunAllGates:
         # Sprint 8.3: gates (c), (d), (g) FAIL (rather than SKIP) on
         # missing-data conditions. Sprint 7-RCA-B2: gate (h) added.
         # Sprint 9.3 Phase A: gate (i) added. Sprint 9.3 Phase B:
-        # gate (m) added; total is now 10. The pass+skip+fail sum
-        # is the right invariant -- every gate emits exactly one
-        # result.
+        # gate (m) added. Sprint 9.4: gate (j) added; total is now
+        # 11. The pass+skip+fail sum is the right invariant -- every
+        # gate emits exactly one result.
         total = (
             report["summary"]["passed"] + report["summary"]["skipped"] + report["summary"]["failed"]
         )
-        assert total == 10
+        assert total == 11
         assert "gates" in report
 
     def test_main_returns_one_when_required_data_missing(self, tmp_path: Path) -> None:

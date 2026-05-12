@@ -161,9 +161,50 @@ rank_selection_policy: "trust"
 # 0..8 are claimed through Sprints 1..5; seed 16 is dedicated to
 # the Sprint 9.2 MILCOM 2025 Fig. 7 case 9 calibration test (the
 # preferred-PMI sidecar surrogate also uses seed 16 so calibration
-# and sidecar generation share one reproducibility anchor).
+# and sidecar generation share one reproducibility anchor). Seed
+# 12 is dedicated to the Sprint 9.4 regen pass (the four-axis
+# cross-product extension regen RNG; reserved here so a future
+# sprint cannot accidentally collide with the Sprint 9.4 shards
+# that get written under --resume).
 seed_allocation:
   sprint_9_2_milcom_calibration: 16
+  sprint_9_4_regen_rng: 12
+
+# -----------------------------------------------------------------
+# Sprint 9.4 cardinality bookkeeping
+# -----------------------------------------------------------------
+# v1.1 single-UE: 3,177 (Tier-A 1,872 + Tier-B 1,305).
+# Sprint 9.4 single-UE additions, per attack family:
+#   * over_report  -- strength_grid 6 -> 11. Net new
+#     5 * (Tier-A 4 ch * 3 bl * 2 tr * 2 mob * 1 sd
+#        + Tier-B 3 ch * 3 bl * 1 tr * 1 mob * 5 sd) = 5*93 = 465.
+#   * under_report -- symmetric to over_report = 465.
+#   * oscillatory  -- period_grid [2, 4, 8] adds 2 new periods.
+#     Net new 2 * 5 strengths * 93 = 930.
+#   * targeted_tail-- predicate_k_grid [1, 2, 3] adds 2 new k.
+#     Net new 2 * 5 strengths * 93 = 930.
+#   * harq_tamper  -- p_flip grid 6 -> 9. Net new 3 * 93 = 279.
+# Single-UE Sprint 9.4 delta: 465 + 465 + 930 + 930 + 279 = 3,069.
+# Single-UE post-9.4: 3,177 + 3,069 = 6,246.
+#
+# tier_a_multiue inherits the new strength_grid (over_report,
+# harq_tamper) and the oscillatory period axis. The tier_a_multiue
+# block uses 1 channel * 3 baselines * 2 allocators * 2 seeds, so
+# the per-attack multi-UE delta is 12 per new strength point.
+# Sprint 9.4 multi-UE delta:
+#   * over_report  -- 5 * 12 = 60
+#   * oscillatory  -- 2 * 5 * 12 = 120 (period axis x v1.1 amp grid)
+#   * harq_tamper  -- 3 * 12 = 36
+# tier_a_multiue Sprint 9.4 delta: 60 + 120 + 36 = 216.
+#
+# tier_b_mimo (Sprint 9.3 Phase A) inherits the same axis
+# extensions on the 2x2 MIMO channels.
+#
+# Total post-9.4 v1.yaml cardinality: ~6,846 (single-UE
+# 6,246 + tier_a_multiue + tier_b_mimo contributions). The unit
+# test ``test_sweep_materializer.py::TestV1Sweep::
+# test_v1_cardinality_in_budget`` pins this to the [5000, 10000]
+# envelope.
 
 # Mobility profiles. Inline because there are only two and they
 # materialize as overrides on the channel YAMLs' ``min_speed`` /

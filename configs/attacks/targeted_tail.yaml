@@ -1,5 +1,6 @@
 # =============================================================================
 # Phase 3 Sprint 5 -- Targeted-tail attack configuration
+# Phase 4 Sprint 9.4 -- predicate_k_grid axis added
 # =============================================================================
 # Stealthy strength_db shift fired only on slots matching a slot-
 # indexed predicate. The default predicate fires every 3 slots
@@ -9,25 +10,83 @@
 # cannot be Hydra-instantiated directly because the predicate is
 # a Python callable produced by ``attacks.fire_every_k_slots``.
 #
+# Sprint 9.4 extension
+# --------------------
+# v1.1 holds the predicate fixed at ``every_k(k=3)`` and the
+# strength grid at [0, 3, 6, 9, 12]. The Sprint 8 audit found that
+# the targeted-tail signature is predicate-gated and BLER averaging
+# hides it; the paper Sec. VI headline metric is p95/p99
+# deadline-miss rate, not BLER. The figure-3a panel for the
+# targeted-tail family needs the predicate-k axis on it because
+# the deadline-miss probability is a function of *how often* the
+# predicate fires, not just how strong the shift is. Sprint 9.4
+# adds ``predicate_k_grid: [1, 2, 3]``:
+#
+#   * predicate_k=1 -- every-slot regime (degenerate: targeted-tail
+#     collapses to over_report/under_report). Sharp upper bound on
+#     deadline-miss probability for any strength.
+#   * predicate_k=2 -- intermediate density.
+#   * predicate_k=3 -- v1.1 default. Preserved verbatim so the
+#     existing v1.1 targeted-tail scenarios stay byte-equal under
+#     --resume (the sweep materializer's scenario_id formatter
+#     elides the predicate_k segment when k==3, matching the v1.1
+#     single-grid-point form).
+#
+# The strength_grid is NOT extended in Sprint 9.4 -- the
+# deliverable list extends only over_report.yaml / under_report.yaml.
+# Targeted-tail's strength range stays at the v1.1 [0, 12] envelope
+# so the predicate-k axis is the only new degree of freedom here.
+# Net new scenarios from this attack family:
+# (3 predicates - 1 v1.1 default) * 5 strengths * (Tier-A
+# 4 ch * 3 bl * 2 tr * 2 mob * 1 sd + Tier-B 3 ch * 3 bl * 1 tr
+# * 1 mob * 5 sd) = 2 * 5 * (48 + 45) = 930 net-new scenarios on
+# the full single-UE Tier-A + Tier-B sweep.
+#
 # References
 # ----------
 # * src/attacks/targeted_tail.py :: TargetedTailAttack, fire_every_k_slots
 # * src/harness/schema.py :: ATTACK_LABEL_REGISTRY[4] = "targeted_tail"
+# * DEVELOPMENT.md Phase 4 Sprint 9.4 (Axis 3)
 # =============================================================================
 
 name: targeted_tail
 attack_label: targeted_tail
 attack_label_id: 4
 
+# The strength_grid below is *not* extended in Sprint 9.4 -- only
+# the predicate_k axis is new for targeted_tail. The Sprint 9.4
+# deliverable list explicitly extends only over_report.yaml and
+# under_report.yaml strength grids; targeted_tail's
+# constant-bias-strength range stays at the v1.1 [0, 12] envelope
+# so the predicate-k axis is the only new degree of freedom. The
+# v1.1 strength grid points are preserved verbatim for --resume
+# byte-equality.
 strength_grid: [0.0, 3.0, 6.0, 9.0, 12.0]
 strength_field: strength_db
 
 # Predicate spec consumed by the sweep materializer (NOT Hydra).
 # ``every_k`` -> attacks.fire_every_k_slots(k); k=3 matches the
-# Sprint 5 smoke test default.
+# Sprint 5 smoke test default. Sprint 9.4 introduces predicate_k_grid
+# as a cross-product axis; the materializer stamps each grid value
+# into predicate.k on a per-scenario copy of this YAML before
+# passing it to _build_attack in scripts/01_generate_wheatley_csi.py.
 predicate:
   kind: every_k
   k: 3
+
+# Predicate-k sweep axis (Sprint 9.4). The sweep materializer
+# expands this as a cross product with strength_grid, stamping
+# predicate.k on every produced ScenarioSpec. ``predicate_k=3`` is
+# the v1.1 default; its scenario_id omits the predicate_k segment
+# (byte-equal to v1.1). Other k values append a ``tt_k_<N>`` segment
+# to scenario_id so the new and v1.1 shards do not collide on disk.
+predicate_k_grid: [1, 2, 3]
+
+# Pre-Sprint-9.4 default predicate k (must remain in predicate_k_grid
+# so the v1.1 byte-equality contract holds). The materializer uses
+# this to decide whether to elide the predicate_k segment from
+# scenario_id.
+predicate_k_default: 3
 
 operator:
   _target_: attacks.TargetedTailAttack

@@ -1,22 +1,39 @@
 # =============================================================================
 # Phase 3 Sprint 5 -- Under-report attack configuration
+# Phase 4 Sprint 9.4 -- strength_grid extended past the v1.1 ceiling
 # =============================================================================
 # Constant subtractive -strength_db on every reported SINR. Forces
 # conservative MCS choices and depresses scheduled+goodput RUE.
 # Strength sweep mirrors over_report.yaml so paired analysis
 # compares the two directions on the same grid.
 #
+# Sprint 9.4 extension
+# --------------------
+# Symmetric extension to over_report.yaml. See over_report.yaml's
+# header block for the SALAD-with-CQI compensation-breakdown
+# rationale. The under-report direction's signature on
+# SALAD-with-CQI is harder to break (the student gradient absorbs
+# negative bias just as cleanly as positive bias up to MCS index
+# 0), but the extreme-bias regime is still informative for the
+# scheduled-RUE collapse signature: at strength=30 dB, the
+# scheduler's chosen MCS is pinned at the lowest spectral-efficiency
+# row regardless of true SINR, and the goodput-weighted RUE waste
+# becomes a function of pure scheduling conservatism rather than
+# of report-vs-channel mismatch. The v1.1 grid points
+# [0, 3, 6, 9, 12, 15] are kept verbatim for --resume byte-equality.
+#
 # References
 # ----------
 # * src/attacks/under_report.py :: UnderReportAttack
 # * src/harness/schema.py :: ATTACK_LABEL_REGISTRY[2] = "under_report"
+# * DEVELOPMENT.md Phase 4 Sprint 9.4 (Axis 1)
 # =============================================================================
 
 name: under_report
 attack_label: under_report
 attack_label_id: 2
 
-strength_grid: [0.0, 3.0, 6.0, 9.0, 12.0, 15.0]
+strength_grid: [0.0, 3.0, 6.0, 9.0, 12.0, 15.0, 18.0, 21.0, 24.0, 27.0, 30.0]
 strength_field: strength_db
 
 operator:

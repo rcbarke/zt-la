@@ -113,6 +113,27 @@ __all__ = [
 #: byte-equality contract under ``rank_selection_policy="ignore_report"``
 #: requires that on a SISO scenario the five new columns collapse to
 #: sentinel values (rank=1, 0.0 dB, "0.0", 1, 2 respectively).
+#:
+#: Phase 4 Sprint 9.4 extends schema 1.4 *at the manifest layer only*
+#: -- no new HDF5 columns are added. Two strictly optional fields
+#: appear on the manifest record's ``scenario_tuple``:
+#: ``oscillatory_period_slots`` (int, the per-scenario
+#: ``operator.period_slots`` for the new ``oscillatory`` period_grid
+#: axis, or ``None`` for any non-oscillatory scenario) and
+#: ``targeted_tail_predicate_k`` (int, the per-scenario
+#: ``predicate.k`` for the new ``targeted_tail`` predicate_k_grid
+#: axis, or ``None`` for any non-targeted-tail scenario). On v1.1
+#: oscillatory scenarios the value is the v1.1 default (4); on v1.1
+#: targeted_tail scenarios the value is the v1.1 default (3); the
+#: scenario_id formatter elides the segment so the existing
+#: scenario_ids stay byte-equal. Manifest readers that pre-date
+#: Sprint 9.4 see the new fields as JSON keys they did not expect;
+#: the manifest reader (``schema.read_manifest``) tolerates extra
+#: scenario_tuple fields by construction, so legacy readers do not
+#: error -- they just do not surface the new axis in their summary
+#: views. SCHEMA_VERSION stays at ``1.4`` because the HDF5 schema
+#: is unchanged; only the manifest's per-scenario JSON record gains
+#: two optional keys.
 SCHEMA_VERSION: str = "1.4"
 
 

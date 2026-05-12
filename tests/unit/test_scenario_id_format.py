@@ -253,11 +253,23 @@ class TestFullScenarioIdDistinctness:
     @pytest.mark.parametrize(
         "attack,strength_field,grid",
         [
-            ("over_report", "strength_db", [0.0, 3.0, 6.0, 9.0, 12.0, 15.0]),
-            ("under_report", "strength_db", [0.0, 3.0, 6.0, 9.0, 12.0, 15.0]),
+            (
+                "over_report",
+                "strength_db",
+                [0.0, 3.0, 6.0, 9.0, 12.0, 15.0, 18.0, 21.0, 24.0, 27.0, 30.0],
+            ),
+            (
+                "under_report",
+                "strength_db",
+                [0.0, 3.0, 6.0, 9.0, 12.0, 15.0, 18.0, 21.0, 24.0, 27.0, 30.0],
+            ),
             ("oscillatory", "strength_db", [0.0, 3.0, 6.0, 9.0, 12.0]),
             ("targeted_tail", "strength_db", [0.0, 3.0, 6.0, 9.0, 12.0]),
-            ("harq_tamper", "p_flip", [0.0, 0.05, 0.10, 0.15, 0.25, 0.50]),
+            (
+                "harq_tamper",
+                "p_flip",
+                [0.0, 0.05, 0.10, 0.15, 0.25, 0.50, 0.65, 0.80, 0.95],
+            ),
             ("ri_inflate", "delta_rank", [0, 1, 2, 3]),
             ("ri_deflate", "delta_rank", [0, 1, 2, 3]),
             ("pmi_randomize", "tampered_rate", [0, 1]),
@@ -283,6 +295,81 @@ class TestFullScenarioIdDistinctness:
         assert len(set(ids)) == len(grid), (
             f"attack={attack!r}, grid={grid} produced colliding IDs: "
             f"{[i for i in ids if ids.count(i) > 1]}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 Sprint 9.4 -- harq_tamper extended-grid round-trip pinning
+# ---------------------------------------------------------------------------
+
+
+class TestSprint94HarqGrid:
+    """Sprint 9.4 extends harq_tamper's ``p_flip`` grid with three
+    new points in the near-random regime. The formatter contract
+    (Sprint 7-RCA-B2) demands every grid point render distinctly
+    so scenario_ids cannot collide on the filesystem. This test
+    class pins the formatter's behavior on the three new values
+    individually plus the joint distinctness over the full grid.
+    """
+
+    SPRINT94_HARQ_GRID: ClassVar[tuple[float, ...]] = (
+        0.0,
+        0.05,
+        0.10,
+        0.15,
+        0.25,
+        0.50,
+        0.65,
+        0.80,
+        0.95,
+    )
+
+    @pytest.mark.parametrize(
+        "value,expected",
+        [
+            # 0.65: .1f would yield "0.6" which does NOT round-trip
+            # back to 0.65 -- formatter must use .2f here.
+            (0.65, "0.65"),
+            # 0.80: .1f yields "0.8" which round-trips to 0.8.
+            (0.80, "0.8"),
+            # 0.95: .1f would yield "0.9" which does NOT round-trip
+            # back to 0.95 -- formatter must use .2f here.
+            (0.95, "0.95"),
+        ],
+    )
+    def test_sprint94_harq_grid_values(self, value: float, expected: str) -> None:
+        """Each new value's formatted form is pinned. A formatter
+        change that breaks any of these would also break filesystem
+        byte-equality on the Sprint 9.4 harq_tamper shards.
+        """
+        assert _format_strength_value(value) == expected
+
+    def test_full_sprint94_harq_grid_renders_distinctly(self) -> None:
+        """All nine post-Sprint-9.4 p_flip values must format to
+        distinct strings. The three new values (0.65, 0.80, 0.95)
+        must not collide with each other or with any v1.1 grid
+        point ({0.0, 0.05, 0.10, 0.15, 0.25, 0.50}).
+        """
+        formatted = [_format_strength_value(v) for v in self.SPRINT94_HARQ_GRID]
+        assert len(set(formatted)) == len(self.SPRINT94_HARQ_GRID), (
+            f"post-Sprint-9.4 harq_tamper grid {self.SPRINT94_HARQ_GRID} "
+            f"formatted to {formatted}; expected "
+            f"{len(self.SPRINT94_HARQ_GRID)} distinct strings"
+        )
+
+    def test_new_values_do_not_collide_with_v1_1(self) -> None:
+        """The three new values must not collide with any v1.1
+        formatted string. Pinned here because a formatter regression
+        that quietly collapses 0.80 -> "0.8" and 0.50 -> "0.5" is
+        the kind of bug that *would* preserve `0.65` distinctness
+        while still breaking the cross-grid invariant if either
+        formatter precision rule changed.
+        """
+        v1_1 = {_format_strength_value(v) for v in (0.0, 0.05, 0.10, 0.15, 0.25, 0.50)}
+        new = {_format_strength_value(v) for v in (0.65, 0.80, 0.95)}
+        assert not (v1_1 & new), (
+            f"Sprint 9.4 harq grid extension collides with v1.1: "
+            f"shared formatted forms = {v1_1 & new}"
         )
 
 

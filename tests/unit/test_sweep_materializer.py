@@ -211,9 +211,12 @@ class TestStrengthExpansion:
 
     def test_over_report_default_grid_expands(self, configs_root: Path, tmp_path: Path) -> None:
         """``configs/attacks/over_report.yaml`` declares
-        ``strength_grid: [0.0, 3.0, 6.0, 9.0, 12.0, 15.0]`` -- six
-        values. A minimal sweep with one channel/baseline/etc. should
-        produce six scenarios for over_report.
+        ``strength_grid: [0.0, 3.0, 6.0, 9.0, 12.0, 15.0, 18.0, 21.0,
+        24.0, 27.0, 30.0]`` -- eleven values post-Sprint-9.4 (the
+        original v1.1 grid was 6 values; Sprint 9.4 extended it to
+        30 dB to substantiate the SALAD-with-CQI compensation-breakdown
+        claim). A minimal sweep with one channel/baseline/etc. should
+        produce eleven scenarios for over_report.
         """
         sweep = tmp_path / "tiny.yaml"
         sweep.write_text(
@@ -237,7 +240,7 @@ tier_b:
         )
         cfg = load_sweep_yaml(sweep)
         scenarios = materialize_sweep(cfg, configs_root=configs_root)
-        assert len(scenarios) == 6
+        assert len(scenarios) == 11
         # Strength field is "strength_db" for over_report.
         assert {s.strength_field for s in scenarios} == {"strength_db"}
         assert sorted(s.strength_value for s in scenarios) == [
@@ -247,6 +250,11 @@ tier_b:
             9.0,
             12.0,
             15.0,
+            18.0,
+            21.0,
+            24.0,
+            27.0,
+            30.0,
         ]
         # The materializer must have stamped the strength into
         # operator.strength_db so a Hydra-instantiated operator
@@ -542,22 +550,34 @@ class TestV1Sweep:
 
     def test_v1_cardinality_in_budget(self, v1_cfg: dict, configs_root: Path) -> None:
         scenarios = materialize_sweep(v1_cfg, configs_root=configs_root)
-        # Post-Sprint-5.5 v1.yaml header math (configs/sweep/v1.yaml):
-        #   Tier-A: 4 ch x 39 (atk,strength) x 3 bl x 2 tr x 2 mob x 1 sd = 1872
-        #   Tier-B: 3 ch x 29 (atk,strength) x 3 bl x 1 tr x 1 mob x 5 sd = 1305
-        #                                                         total  = 3177
-        # We allow +/- 25% wiggle (2400-4000) because each attack
-        # YAML carries its own strength_grid and a future tweak to
-        # one of those grids should not break the unit test as long
-        # as the overall scenario count stays inside the overnight
-        # budget envelope.
+        # Post-Sprint-9.4 v1.yaml budget envelope. v1.1 was ~3,381
+        # (3,177 single-UE + 204 multi-UE; the 8.4 cardinality
+        # reconciliation note in DEVELOPMENT.md). Sprint 9.3 Phase
+        # A adds 600 MIMO scenarios on TDL-C / TDL-D. Sprint 9.4
+        # adds four axis extensions (over_report / under_report
+        # extended to 30 dB, oscillatory period_grid [2, 4, 8],
+        # targeted_tail predicate_k_grid [1, 2, 3], harq_tamper
+        # extended to 0.95). Total post-9.4 cardinality lands at
+        # ~6,800 single-UE + Sprint 9.3 multi-rank + Sprint 8
+        # multi-UE.
+        #
+        # The envelope below allows +/- 30% slack so a future
+        # Sprint 9.5 multi-UE rebuild or per-attack grid tweak
+        # surfaces here as a sentinel rather than silently inflating
+        # the overnight wall-clock budget. Recompute Tier-A x Tier-B
+        # x tier_a_multiue x tier_b_mimo and update both this budget
+        # AND v1.yaml's header annotation if the realized count
+        # drifts outside this band.
         n = len(scenarios)
-        assert 2400 <= n <= 4000, (
-            f"v1 sweep produced {n} scenarios; configs/sweep/v1.yaml "
-            f"header annotates ~3,177 (Tier-A ~1,872 + Tier-B ~1,305). "
-            f"Either v1.yaml drifted (axis added/removed) or a per-attack "
-            f"strength grid changed -- recompute Tier-A x Tier-B and "
-            f"update the budget bounds here plus v1.yaml's annotation."
+        assert 5000 <= n <= 10000, (
+            f"v1 sweep produced {n} scenarios; post-Sprint-9.4 v1.yaml "
+            f"header annotates ~6,846 (single-UE Tier-A + Tier-B post-9.4 "
+            f"extensions + Sprint 8 tier_a_multiue + Sprint 9.3 tier_b_mimo). "
+            f"Either v1.yaml drifted (axis added/removed), a per-attack "
+            f"strength_grid changed, or one of Sprint 9.4's two new "
+            f"cross-product axes (period_grid / predicate_k_grid) changed "
+            f"shape -- recompute the per-tier cardinality and update both "
+            f"this budget bound and v1.yaml's annotation."
         )
 
     def test_v1_tier_split(self, v1_cfg: dict, configs_root: Path) -> None:
@@ -617,3 +637,274 @@ class TestScenarioSpec:
         scenarios = materialize_sweep(smoke_cfg, configs_root=configs_root)
         ids = [s.scenario_id for s in scenarios]
         assert len(ids) == len(set(ids)), "scenario_ids must be unique within a sweep"
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 Sprint 9.4 -- oscillatory period_grid and targeted_tail
+# predicate_k_grid cross-product axes
+# ---------------------------------------------------------------------------
+
+
+class TestSprint94Axes:
+    """The Sprint 9.4 axes must:
+
+    1. Expand the cross product so the post-9.4 sweep contains one
+       scenario per ``(period_slots, strength)`` and one per
+       ``(predicate_k, strength)``.
+    2. Preserve v1.1 byte-equality on every intersection scenario:
+       at the defaults ``period_slots=4`` and ``predicate_k=3``,
+       the scenario_id must omit the new axis segments AND the
+       per-scenario ``attack_cfg`` must NOT carry the four
+       sweep-axis directive keys (``period_grid`` / ``period_default``
+       / ``predicate_k_grid`` / ``predicate_k_default``).
+    3. Stamp the correct ``operator.period_slots`` and
+       ``predicate.k`` on every produced scenario so the runner
+       (`_build_attack` in 01_generate_wheatley_csi.py) builds an
+       operator at the requested axis value.
+    4. Pin the Python module's axis defaults to the YAML's
+       documented defaults so a future YAML edit cannot silently
+       drift one without the other.
+    """
+
+    def test_yaml_defaults_match_module_constants(self, configs_root: Path) -> None:
+        """The YAML's ``period_default`` / ``predicate_k_default``
+        must match the module-level constants the scenario_id
+        formatter uses for segment elision. Drift between the two
+        would silently break the byte-equality contract.
+        """
+        from harness.sweep import _OSC_PERIOD_DEFAULT, _TT_PREDICATE_K_DEFAULT
+
+        osc_yaml = load_component_yaml("attacks", "oscillatory", configs_root)
+        tt_yaml = load_component_yaml("attacks", "targeted_tail", configs_root)
+        assert int(osc_yaml["period_default"]) == _OSC_PERIOD_DEFAULT, (
+            f"oscillatory.yaml period_default={osc_yaml['period_default']} "
+            f"does not match harness.sweep._OSC_PERIOD_DEFAULT={_OSC_PERIOD_DEFAULT}; "
+            f"this drift would silently break v1.1 scenario_id byte-equality."
+        )
+        assert int(tt_yaml["predicate_k_default"]) == _TT_PREDICATE_K_DEFAULT, (
+            f"targeted_tail.yaml predicate_k_default={tt_yaml['predicate_k_default']} "
+            f"does not match harness.sweep._TT_PREDICATE_K_DEFAULT="
+            f"{_TT_PREDICATE_K_DEFAULT}; this drift would silently break "
+            f"v1.1 scenario_id byte-equality."
+        )
+        # Both defaults must also appear in their respective grids
+        # so the materializer iterates them.
+        assert _OSC_PERIOD_DEFAULT in [int(v) for v in osc_yaml["period_grid"]]
+        assert _TT_PREDICATE_K_DEFAULT in [int(v) for v in tt_yaml["predicate_k_grid"]]
+
+    def test_oscillatory_period_axis_expands_cross_product(
+        self, v1_cfg: dict, configs_root: Path
+    ) -> None:
+        """Oscillatory scenarios in v1 must materialize at every
+        ``(period_grid, strength_grid)`` pair.
+        """
+        scenarios = materialize_sweep(v1_cfg, configs_root=configs_root)
+        osc = [s for s in scenarios if s.attack_name == "oscillatory"]
+        # Every spec carries an int period (None means the axis is
+        # inapplicable to this attack, which would be a bug for
+        # oscillatory).
+        for s in osc:
+            assert s.oscillatory_period_slots is not None, (
+                f"oscillatory scenario {s.scenario_id} has None period -- "
+                f"the axis must be applicable to this attack"
+            )
+        periods = {s.oscillatory_period_slots for s in osc}
+        assert periods == {
+            2,
+            4,
+            8,
+        }, f"oscillatory periods present in v1: {periods}; expected {{2, 4, 8}}"
+        # Cardinality balance: every period bucket should have an
+        # equal count because the cross product is uniform along
+        # the other axes.
+        from collections import Counter
+
+        counts = Counter(s.oscillatory_period_slots for s in osc)
+        assert len(set(counts.values())) == 1, (
+            f"oscillatory per-period counts are unbalanced: {dict(counts)}; "
+            f"the materializer's cross product must be uniform"
+        )
+
+    def test_targeted_tail_predicate_k_axis_expands_cross_product(
+        self, v1_cfg: dict, configs_root: Path
+    ) -> None:
+        """Targeted-tail scenarios in v1 must materialize at every
+        ``(predicate_k_grid, strength_grid)`` pair.
+        """
+        scenarios = materialize_sweep(v1_cfg, configs_root=configs_root)
+        tt = [s for s in scenarios if s.attack_name == "targeted_tail"]
+        for s in tt:
+            assert s.targeted_tail_predicate_k is not None, (
+                f"targeted_tail scenario {s.scenario_id} has None k -- "
+                f"the axis must be applicable to this attack"
+            )
+        ks = {s.targeted_tail_predicate_k for s in tt}
+        assert ks == {
+            1,
+            2,
+            3,
+        }, f"targeted_tail predicate_k values present in v1: {ks}; expected {{1, 2, 3}}"
+        from collections import Counter
+
+        counts = Counter(s.targeted_tail_predicate_k for s in tt)
+        assert (
+            len(set(counts.values())) == 1
+        ), f"targeted_tail per-k counts are unbalanced: {dict(counts)}"
+
+    def test_non_axis_attacks_have_none_axis_fields(self, v1_cfg: dict, configs_root: Path) -> None:
+        """Every non-oscillatory / non-targeted-tail scenario must
+        carry ``None`` on both Sprint 9.4 axis fields so the
+        scenario_id formatter elides their segments (matching the
+        v1.1 byte-equality contract).
+        """
+        scenarios = materialize_sweep(v1_cfg, configs_root=configs_root)
+        for s in scenarios:
+            if s.attack_name == "oscillatory":
+                continue
+            assert s.oscillatory_period_slots is None, (
+                f"non-oscillatory scenario {s.scenario_id} carries a "
+                f"non-None period slot value -- byte-equality risk"
+            )
+            if s.attack_name == "targeted_tail":
+                continue
+            assert s.targeted_tail_predicate_k is None, (
+                f"non-targeted-tail scenario {s.scenario_id} carries a "
+                f"non-None predicate_k value -- byte-equality risk"
+            )
+
+    def test_default_axis_values_elide_scenario_id_segments(
+        self, v1_cfg: dict, configs_root: Path
+    ) -> None:
+        """v1.1 byte-equality contract.
+
+        Every oscillatory scenario with ``period_slots == 4`` (v1.1
+        default) and every targeted_tail scenario with
+        ``predicate_k == 3`` (v1.1 default) must produce a
+        scenario_id that contains NO ``osc_period`` / ``tt_k``
+        segment. Non-default values must produce IDs that DO
+        contain the segment.
+        """
+        scenarios = materialize_sweep(v1_cfg, configs_root=configs_root)
+        for s in scenarios:
+            if s.attack_name == "oscillatory":
+                if s.oscillatory_period_slots == 4:
+                    assert "osc_period" not in s.scenario_id, (
+                        f"v1.1-intersection oscillatory scenario "
+                        f"{s.scenario_id} leaks period segment"
+                    )
+                else:
+                    assert (
+                        f"osc_period_{s.oscillatory_period_slots}" in s.scenario_id
+                    ), f"non-default oscillatory scenario {s.scenario_id} missing period segment"
+            if s.attack_name == "targeted_tail":
+                if s.targeted_tail_predicate_k == 3:
+                    assert (
+                        "tt_k" not in s.scenario_id
+                    ), f"v1.1-intersection targeted_tail scenario {s.scenario_id} leaks k segment"
+                else:
+                    assert (
+                        f"tt_k_{s.targeted_tail_predicate_k}" in s.scenario_id
+                    ), f"non-default targeted_tail scenario {s.scenario_id} missing k segment"
+
+    def test_sweep_axis_directives_stripped_from_attack_cfg(
+        self, v1_cfg: dict, configs_root: Path
+    ) -> None:
+        """The four sweep-axis directive keys must never appear on
+        a per-scenario ``attack_cfg``. They are consumed at the
+        sweep level and must not propagate into ``provenance.json``,
+        which is the gate (g) byte-equality anchor.
+        """
+        from harness.sweep import _SWEEP_AXIS_DIRECTIVES
+
+        scenarios = materialize_sweep(v1_cfg, configs_root=configs_root)
+        forbidden = set(_SWEEP_AXIS_DIRECTIVES)
+        for s in scenarios:
+            leaks = forbidden & set(s.attack_cfg.keys())
+            assert not leaks, (
+                f"scenario {s.scenario_id} attack_cfg leaks sweep-axis "
+                f"directives {leaks} -- this would break gate (g) "
+                f"byte-equality against the v1.1 anchor"
+            )
+
+    def test_period_slots_stamped_into_operator(self, v1_cfg: dict, configs_root: Path) -> None:
+        """The materializer must stamp the per-scenario period into
+        ``attack_cfg['operator']['period_slots']`` so the runner's
+        ``_build_attack`` constructs ``OscillatoryAttack`` at the
+        correct period.
+        """
+        scenarios = materialize_sweep(v1_cfg, configs_root=configs_root)
+        osc = [s for s in scenarios if s.attack_name == "oscillatory"]
+        for s in osc:
+            stamped = int(s.attack_cfg["operator"]["period_slots"])
+            assert stamped == int(s.oscillatory_period_slots), (
+                f"oscillatory scenario {s.scenario_id} has "
+                f"operator.period_slots={stamped} but spec field "
+                f"oscillatory_period_slots={s.oscillatory_period_slots}"
+            )
+
+    def test_predicate_k_stamped_into_attack_cfg(self, v1_cfg: dict, configs_root: Path) -> None:
+        """The materializer must stamp the per-scenario k into
+        ``attack_cfg['predicate']['k']`` so the runner's
+        ``_build_attack`` wires the predicate factory at the
+        correct k.
+        """
+        scenarios = materialize_sweep(v1_cfg, configs_root=configs_root)
+        tt = [s for s in scenarios if s.attack_name == "targeted_tail"]
+        for s in tt:
+            stamped = int(s.attack_cfg["predicate"]["k"])
+            assert stamped == int(s.targeted_tail_predicate_k), (
+                f"targeted_tail scenario {s.scenario_id} has "
+                f"predicate.k={stamped} but spec field "
+                f"targeted_tail_predicate_k={s.targeted_tail_predicate_k}"
+            )
+
+    def test_non_default_axis_values_produce_disjoint_ids(
+        self, v1_cfg: dict, configs_root: Path
+    ) -> None:
+        """A v1.1 oscillatory scenario at ``period_slots=4`` and a
+        post-9.4 oscillatory scenario at ``period_slots=2`` (or 8)
+        that share every other axis MUST produce distinct
+        scenario_ids -- otherwise ``--resume`` would silently
+        overwrite the v1.1 shard.
+        """
+        scenarios = materialize_sweep(v1_cfg, configs_root=configs_root)
+        osc = [s for s in scenarios if s.attack_name == "oscillatory"]
+        ids = [s.scenario_id for s in osc]
+        assert len(ids) == len(set(ids)), (
+            "oscillatory scenario_ids collide under Sprint 9.4 expansion -- "
+            "the period segment must disambiguate"
+        )
+        tt = [s for s in scenarios if s.attack_name == "targeted_tail"]
+        ids = [s.scenario_id for s in tt]
+        assert len(ids) == len(set(ids)), (
+            "targeted_tail scenario_ids collide under Sprint 9.4 expansion -- "
+            "the predicate_k segment must disambiguate"
+        )
+
+    def test_smoke_yaml_oscillatory_axis_collapses(
+        self, smoke_cfg: dict, configs_root: Path
+    ) -> None:
+        """The smoke YAML does not override oscillatory's
+        ``period_grid``; it inherits the full ``[2, 4, 8]`` axis.
+        For each smoke oscillatory cell the materializer should
+        emit one scenario per period * per strength_grid override
+        if any is supplied; otherwise one per (period, strength).
+        This test pins the inheritance: smoke oscillatory must
+        carry the period axis from oscillatory.yaml even when the
+        smoke YAML is otherwise minimal.
+        """
+        scenarios = materialize_sweep(smoke_cfg, configs_root=configs_root)
+        osc = [s for s in scenarios if s.attack_name == "oscillatory"]
+        if not osc:
+            pytest.skip("smoke YAML does not include oscillatory")
+        periods = {s.oscillatory_period_slots for s in osc}
+        # The smoke YAML may or may not override strength_grid;
+        # what matters is that period_grid is inherited from the
+        # attack YAML. We assert "at least {2, 4, 8} present" so a
+        # smoke override that pins a single period would not
+        # accidentally fall back to v1.1-only.
+        assert periods == {2, 4, 8}, (
+            f"smoke oscillatory periods: {periods}; the smoke "
+            f"materialization should inherit oscillatory.yaml's "
+            f"period_grid"
+        )

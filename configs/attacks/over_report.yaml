@@ -1,5 +1,6 @@
 # =============================================================================
 # Phase 3 Sprint 5 -- Over-report attack configuration
+# Phase 4 Sprint 9.4 -- strength_grid extended past the v1.1 ceiling
 # =============================================================================
 # Constant additive +strength_db on every reported SINR. The OLLA
 # slow-compensation signature lives here. Strength sweep covers the
@@ -7,10 +8,29 @@
 # stress SALAD-with-CQI's gradient (SALAD compensates within ~5-10
 # slots) and the upper values trigger MCS saturation.
 #
+# Sprint 9.4 extension
+# --------------------
+# v1.1 grid topped out at 15 dB. The Sprint 8 audit
+# (DEVELOPMENT.md lines 1184-1187) found that SALAD-with-CQI's
+# constant-bias compensation curve on TDL-C was still moving at
+# strength=15 dB (BLER 0.44 -> 0.48) and had not yet broken -- the
+# paper Sec. III claim "adaptively robust to constant CSI bias but
+# vulnerable to gradient-defeating dynamic corruption" requires a
+# strength regime where the constant-bias compensation provably
+# breaks down. Sprint 9.4 extends the grid to 30 dB to reach that
+# regime. The five new points (18, 21, 24, 27, 30 dB) materialize
+# 5 * 2 directions * 4 channels * 3 baselines * 5 seeds = 600
+# scenarios across over_report.yaml and under_report.yaml combined
+# (300 each on single-UE Tier-A + Tier-B). The v1.1 grid points
+# [0, 3, 6, 9, 12, 15] are kept verbatim so existing scenarios
+# stay byte-equal under --resume; only the five new strengths
+# produce new shards.
+#
 # References
 # ----------
 # * src/attacks/over_report.py :: OverReportAttack
 # * src/harness/schema.py :: ATTACK_LABEL_REGISTRY[1] = "over_report"
+# * DEVELOPMENT.md Phase 4 Sprint 9.4 (Axis 1)
 # =============================================================================
 
 name: over_report
@@ -20,7 +40,9 @@ attack_label_id: 1
 # Strength sweep grid (dB). The sweep materializer expands this into
 # one scenario per value. 0 dB is included as a sanity check (it
 # should be indistinguishable from null up to numerical precision).
-strength_grid: [0.0, 3.0, 6.0, 9.0, 12.0, 15.0]
+# Values 18-30 dB added in Sprint 9.4 (extreme-bias regime; see header
+# block above for rationale).
+strength_grid: [0.0, 3.0, 6.0, 9.0, 12.0, 15.0, 18.0, 21.0, 24.0, 27.0, 30.0]
 strength_field: strength_db
 
 operator:
