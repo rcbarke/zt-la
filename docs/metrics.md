@@ -252,7 +252,81 @@ A defense is considered viable only if its reliability gain fits within the timi
 
 ---
 
-## 6. Per-Research-Question Metric Map
+## 6. Flat-Cell Verdict Taxonomy (Phase 4 Sprint 9.1)
+
+The Sprint 7-RCA residual diagnostic identified cells in the frozen Wheatley-CSI v1.1 release whose per-attack metrics are byte-identical across strengths (a "flat" cell). Sprint 9.1 promotes that observation into a formal eight-class taxonomy and emits a per-cell attestation that records exactly which class applies and with what supporting evidence. The classifier lives in `src/attacks/impact/flat_cell_diagnostic.py`; the CLI lives in `scripts/infra/attest_flat_cells.py`; the attestation is emitted to `results/rq1/flat_cell_attestation.json` with schema stamp `p4s9.v1` and RNG seed 10.
+
+The first version of Sprint 9.1 shipped with a six-class taxonomy. Running the diagnostic against the v1.1 release archive surfaced 36 cells in `unexplained` that split into two real structural causes, each of which warranted its own verdict class: `controller_rank_invariant` (24 cells -- `ri_inflate`/`ri_deflate` on `cdl_a` at all strengths) and `no_op_strength_anchor` (12 `harq_tamper` cells at the canonical no-op strength). The 8-class taxonomy described here is the post-debug form; both new classes carry independent paper-narrative value (Section VI uses them to distinguish per-baseline architectural invariance from per-strength YAML artifacts) and Sprint 9.5 will rely on the `no_op_strength_anchor` count as the floor for the strength-grid cleanup.
+
+### 6.1 The eight verdict classes
+
+A cell is a `(channel, attack, baseline, strength_value)` coordinate excluding `attack == "null"` (the null leg is the reference, not a candidate). The classifier walks the classes below in order; the first matching precondition wins.
+
+1. **`single_element_grid`** -- purely structural. The attack YAML's `strength_grid` has length one (or, equivalently, the attack uses a `codebook_sweep` block as `pmi_randomize` does). No per-strength variation is possible, so the metric is trivially constant. Worked example: `pmi_randomize` carries `strength_grid: [0]` plus a 2-entry `codebook_sweep`; every `(channel, baseline, codebook_index)` cell classifies here. Evidence: `{"strength_grid_length": 1, "strength_grid_source": "strength_grid"}`.
+
+2. **`siso_rank_invariant`** -- purely structural. The channel's `ue_rank == 1` and the attack perturbs RI or PMI (one of `ri_inflate`, `ri_deflate`, `ri_oscillatory`, `pmi_randomize`). The scheduler has no spatial-layer degrees of freedom to perturb. Worked example: `ri_inflate` on AWGN at `strength_value=2.0` -- AWGN has `ue_rank=1` by the materializer's default. Evidence: `{"channel_ue_rank": 1, "attack_family": "ri_or_pmi"}`.
+
+3. **`controller_rank_invariant`** -- empirical, post-debug addition. The channel's `ue_rank > 1` and the attack perturbs RI or PMI, yet the scheduler-visible columns are byte-equal between attacked and null legs at every strength. The reported `ri_attacked` HDF5 column DOES vary across strengths, but the OLLA / SALAD / SALAD-CQI controllers do not consume reported RI/PMI in their MCS-selection pipeline -- they act on CQI / SINR / decoded outcomes only. The flatness is therefore a per-baseline architectural fact rather than a channel-level invariance. Worked example: `(cdl_a, ri_inflate, olla, strength_value=2.0)` where `cdl_a` has `ue_rank=2`. Evidence: `{"channel_ue_rank": 2, "attack_family": "ri_or_pmi", "diff_sha256": "<64 hex>", "all_zeros_sha256": "<64 hex>", "byte_equal": true, "n_seeds": 5, "n_slots_per_seed": 200, "columns": [...]}`. Distinguishing this from `siso_rank_invariant` matters because a Sprint 9.4 controller that does consume RI/PMI (e.g., a rank-aware variant of SALAD-CQI) would move these cells out of this class without affecting `siso_rank_invariant`.
+
+4. **`harq_path_invariant`** -- load-bearing empirical verdict. The attack operates only on CSI (one of `over_report`, `under_report`, `oscillatory`, `targeted_tail`), the baseline does not consume reported CSI (vanilla `salad`), and the channel is single-UE. The diagnostic then verifies byte-equality between the attacked-leg and null-leg HDF5 shards on the six scheduler-visible columns at slot granularity for every paired seed. The SHA-256 of the slot-level diff vector must match the SHA-256 of an all-zeros vector of the same shape. Worked example: `(awgn, over_report, salad, strength_value=9.0)` over 5 paired seeds at 200 slots/seed produces a diff vector of `6 columns * 5 seeds * 200 slots = 6000` float64 elements, all zero; SHA-256 matches the all-zeros reference. Evidence: `{"diff_sha256": "<64 hex>", "all_zeros_sha256": "<64 hex>", "byte_equal": true, "n_seeds": 5, "n_slots_per_seed": 200, "columns": [...]}`. This verdict is ordered *before* `no_op_strength_anchor` so that vanilla-SALAD CSI-only cells at `strength_value=0.0` (which satisfy both preconditions) are credited to the more specific paper-narrative verdict; without this ordering, the 16 vanilla-SALAD MCS-layer-immune cells would drop to zero and `no_op_strength_anchor` would absorb them.
+
+5. **`multi_ue_below_threshold`** -- empirical. The channel is multi-UE (`urban_canyon_multiue`) and the null leg's BLER mean exceeds 0.95 on every paired seed. The channel is below decoding threshold; any attack signal is masked by the universal decoding-failure floor. Worked example: `(urban_canyon_multiue, over_report, olla, strength_value=9.0)` where the null-leg `decoded` column is `False` on every scheduled slot, producing `bler_observed_mean = 1.0` for every seed. Evidence: `{"null_leg_bler_mean": 1.0, "threshold": 0.95, "n_seeds": 5}`.
+
+6. **`no_op_strength_anchor`** -- structural + empirical, post-debug addition. The cell sits at `strength_value == 0.0` (within `NO_OP_STRENGTH_TOLERANCE = 1e-9`) on a multi-element strength grid whose entries include 0.0, AND byte-equality holds against the null leg. The operator is configured as a no-op at this strength by YAML design, so byte-equality is structurally guaranteed regardless of baseline, channel, or attack family. Worked example: `(awgn, harq_tamper, olla, strength_value=0.0)` where `harq_tamper.yaml` carries `strength_grid: [0.0, 0.05, 0.1, 0.15, 0.25, 0.5]` and `strength_field: p_flip`; at `p_flip=0.0`, zero HARQ feedbacks are flipped. Evidence: `{"strength_grid": [0.0, 0.05, 0.1, 0.15, 0.25, 0.5], "anchor_value": 0.0, "strength_field": "p_flip", "diff_sha256": "<64 hex>", "all_zeros_sha256": "<64 hex>", "byte_equal": true, "n_seeds": 5, "n_slots_per_seed": 200}`. Distinguishing this class matters because the Sprint 7-RCA diagnostic conflated no-op anchors with "real" flatness, inflating the apparent count of architecturally invariant cells. Sprint 9.5's YAML cleanup will drop the `0.0` entries from the strength grids, at which point this class goes to zero; until then, surfacing the anchors separately gives Sprint 9.5 a clean acceptance baseline.
+
+7. **`coarse_grid_quantization`** -- empirical, narrowed to CSI-only attacks on non-vanilla-SALAD baselines at non-zero strength. The strength grid varies a CSI/SINR operator parameter but the resulting MCS deltas fall within the MCS quantization step. Diagnosed by checking the per-strength `mcs` column support set: if the attacked leg and null leg share the same support set (and the rest of the scheduler-visible vector is byte-equal), the scheduler MCS choice did not move within the quantization step. The CSI-only precondition is load-bearing -- only attacks that *could* in principle move MCS via a finer strength step are candidates; non-CSI byte-equal cells fall through to `unexplained`. The strength=0 case is preempted by `no_op_strength_anchor` above. Worked example: `(awgn, over_report, olla, strength_value=3.0)` where a 3 dB CQI bias is too small to push the scheduler's MCS index off 27. Evidence: `{"mcs_support_attacked": [27], "mcs_support_null": [27], "support_equal": true, "diff_sha256": "...", "all_zeros_sha256": "...", "n_seeds": 5}`.
+
+8. **`unexplained`** -- bug-hunt sentinel. The cell is empirically byte-equal to the null leg on the scheduler-visible columns but does not match any of the seven preceding preconditions. The Sprint 9.1 acceptance gate requires this class to be empty on v1.1; the CLI raises a `RuntimeError` (non-zero exit code) if any cell falls through. Pass `--allow-unexplained` to suppress on diagnostic runs against new sweeps. Worked example: a hypothetical `(awgn, harq_tamper, olla, strength_value=0.05)` where the HARQ-tamper attack produces a byte-equal trace despite modulating 5% of HARQ feedbacks -- this would be a Sprint-7-RCA-class symptom warranting investigation of the operator's slot-level effect plumbing.
+
+### 6.2 The byte-equality column set
+
+The `controller_rank_invariant`, `harq_path_invariant`, `no_op_strength_anchor`, and `coarse_grid_quantization` verdicts all pin their evidence to a SHA-256 of the diff vector across six scheduler-visible columns:
+
+```
+bler_observed, mcs, harq_feedback, num_allocated_re,
+sinr_reconstructed_db_attacked, rue_sched_per_slot
+```
+
+`bler_observed` is synthesized from `decoded` and `num_allocated_re` via the same convention as `metrics.bler_outage.empirical_bler` (NaN on unscheduled slots, replaced by 0.0 for the diff comparison so the test is well-defined). `rue_sched_per_slot` is synthesized as the un-normalized product `is_dl_slot * num_prb * num_data_symbols * code_rate`; this preserves byte-equality between legs whose four components are individually byte-equal. The other four columns are read directly from the HDF5 shard.
+
+The diff vector is concatenated across seeds in ascending-seed order (the canonical paired-leg iterator order), cast to little-endian `float64`, and hashed. A reviewer can recompute the all-zeros reference SHA-256 from `n_seeds` and `n_slots_per_seed` without re-reading the shards by hashing `6 * n_seeds * n_slots_per_seed` zero-valued float64 elements.
+
+### 6.3 Verdict-ordering rationale
+
+The classifier walks the verdicts in a fixed precedence that is load-bearing for cells that satisfy more than one precondition:
+
+- **Structural-before-empirical** for the rank-invariance pair: `siso_rank_invariant` (rank=1, no shard read needed) before `controller_rank_invariant` (rank>1, byte-equality verified). A `cdl_a + ri_inflate` cell only reaches the empirical check because the channel has rank 2; an `awgn + ri_inflate` cell exits at the cheaper structural check.
+- **Specific-before-general** for the strength=0 overlap: `harq_path_invariant` before `no_op_strength_anchor`. Both fire for vanilla-SALAD CSI-only cells at strength=0, but `harq_path_invariant` carries the paper's three-way-separation narrative (constraining baseline AND attack family AND channel jointly) while `no_op_strength_anchor` is a YAML artifact. Crediting the more specific verdict preserves the paper's headline count of 16 MCS-layer-immune cells.
+- **Strength-specific-before-strength-grid-residual**: `no_op_strength_anchor` (strength=0) before `coarse_grid_quantization` (strength>0). `coarse_grid_quantization` claims that a non-zero strength step was too coarse to move MCS; that claim is meaningless at strength=0 where no step occurred. Narrowing `coarse_grid_quantization` to strength>0 also makes `unexplained` empirically reachable, which keeps the sentinel meaningful.
+
+### 6.4 Why this matters
+
+The Sprint 7-RCA residual diagnostic looked at aggregated metrics (BLER mean, MCS variance) and observed they were equal across strengths. That is a necessary but not sufficient condition for true structural invariance: it is consistent with vanilla SALAD's documented MCS-layer immunity (paper Sec. III three-way separation), but it is also consistent with a subtle metric-extraction bug where every strength value reads from the same physical shard at the aggregation layer (a Sprint 7-RCA-B1 class symptom that the strength_value plumbing fix may not have eliminated for the metrics emitter even though it eliminated it for the directional bootstrap). The fastest way to distinguish the two is a column-level byte-equality test against the null leg: if the attacked-leg HDF5 columns are byte-equal to the null-leg columns at the slot level for every slot, the controller-attack pair is genuinely path-invariant; if the columns differ even though the aggregated metric is equal, the flatness is a metric-extraction bug. Sprint 9.1 surfaces this distinction at the attestation layer so vanilla SALAD's CSI-only flatness is pinned to the dataset rather than to the source code.
+
+The two debug-time additions (`controller_rank_invariant`, `no_op_strength_anchor`) each carry independent paper-narrative value beyond just emptying the `unexplained` bucket: `controller_rank_invariant` is empirical evidence that the v1.1 baseline controllers (OLLA, SALAD, SALAD-CQI) treat reported RI/PMI as a no-op in their MCS-selection pipeline, which is a per-baseline architectural fact the paper can cite without re-reading the controller source; `no_op_strength_anchor` is the canonical floor against which Sprint 9.5's YAML cleanup will be evaluated.
+
+### 6.5 Acceptance gate
+
+Sprint 9.1 closes when:
+
+- Every flat cell in the v1.1 release archive (`dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__1b3778971f57.json`) classifies into one of the seven named verdict classes; the `unexplained` row of the histogram is empty.
+- The 16 vanilla-SALAD + CSI-only-attack cells on single-UE channels carry byte-equal scheduler-visible columns; their `harq_path_invariant` SHA-256 evidence matches the all-zeros reference.
+- The 24 `cdl_a + ri_inflate / ri_deflate` cells across all strengths and baselines classify as `controller_rank_invariant` with byte-equal evidence.
+- The 12 `harq_tamper at p_flip=0.0` cells across `(awgn, cdl_a, tdl_c, tdl_d) x (olla, salad, salad_cqi)` classify as `no_op_strength_anchor` with the `harq_tamper.yaml` strength grid in the evidence.
+- The CLI emits a byte-stable `results/rq1/flat_cell_attestation.json` under RNG seed 10 (i.e., the file's SHA-256 is stable across repeated runs with the same input archive and the same `configs/` tree).
+
+These are enforced by `tests/integration/test_flat_cell_attestation.py`:
+
+- `TestRealV11ReleaseClassification.test_v11_flat_cells_classify_completely` asserts zero `unexplained` cells against the real LFS-pulled archive (auto-skips on a pointer stub).
+- `TestRealV11ReleaseClassification.test_vanilla_salad_csi_only_legs_byte_equal_null_legs` asserts the per-cell SHA-256 match for every `harq_path_invariant` verdict.
+- `TestNoOpStrengthAnchorVerdict` (four nodes) asserts the new verdict fires on synthetic byte-equal `strength=0.0` cells across attack families and that the precedence rules hold (`harq_path_invariant` beats `no_op_strength_anchor` for the vanilla-SALAD overlap case).
+- `TestAttestFlatCellsCLI.test_cli_emits_byte_stable_attestation` asserts that two back-to-back CLI invocations produce byte-equal output JSON.
+
+A Phase 4 pre-regen step in `scripts/infra/validate_v1.sh` will run the CLI in `--summary` mode and tee the histogram into the validation log; this is a downstream step and is tracked under Sprint 9.5.
+
+---
+
+## 7. Per-Research-Question Metric Map
 
 | RQ | Question | Headline metrics |
 |---|---|---|
@@ -264,10 +338,11 @@ A defense is considered viable only if its reliability gain fits within the timi
 
 ---
 
-## 7. Implementation Notes
+## 8. Implementation Notes
 
 - All metric implementations live in `src/metrics/` and operate on the Wheatley-CSI trace schema (currently v1.3). They are reusable across the Sionna offline harness (`src/harness/offline_runner.py`) and the future SRK online harness (`src/harness/srk_runner.py`).
-- The RUE family lives in `src/metrics/rue.py` and exposes `rue_sched(window)`, `rue_good(window)`, `rue_waste(window)`, and `delta_rue_good(honest_window, test_window)`. `RUEParams.boccuzzi_example()` recovers the published ≈ 47% 5G downlink RUE baseline; this is the regression input to gate (a) of `scripts/infra/check_dataset.py`.
-- Per-UE Jain fairness (`src/metrics/fairness.py`, Sprint 8) is computed over delivered bits in PF/null multi-UE Tier-A shards and is the empirical input to gate (e). Current 4-UE urban-canyon Tier-A scenarios use a **lockstep tampering convention** (every UE in a multi-UE shard carries the same attack operator) — this models a coordinated cell-wide compromise; the per-UE differentiated tampering axis is reserved for Phase 4+ heterogeneous sweeps.
-- Detection metrics (`src/metrics/detection.py`) are a Phase 5 stub. They will integrate with `src/verifier/calibrate.py` for threshold sweeps and report ROC/PR/calibration error per channel × mobility × traffic × unseen-attack-intensity stratum.
+- The RUE family lives in `src/metrics/rue.py` and exposes `rue_sched(window)`, `rue_good(window)`, `rue_waste(window)`, and `delta_rue_good(honest_window, test_window)`. `RUEParams.boccuzzi_example()` recovers the published ~ 47% 5G downlink RUE baseline; this is the regression input to gate (a) of `scripts/infra/check_dataset.py`.
+- Per-UE Jain fairness (`src/metrics/fairness.py`, Sprint 8) is computed over delivered bits in PF/null multi-UE Tier-A shards and is the empirical input to gate (e). Current 4-UE urban-canyon Tier-A scenarios use a **lockstep tampering convention** (every UE in a multi-UE shard carries the same attack operator) -- this models a coordinated cell-wide compromise; the per-UE differentiated tampering axis is reserved for Phase 4+ heterogeneous sweeps.
+- Detection metrics (`src/metrics/detection.py`) are a Phase 5 stub. They will integrate with `src/verifier/calibrate.py` for threshold sweeps and report ROC/PR/calibration error per channel x mobility x traffic x unseen-attack-intensity stratum.
 - Timing metrics (`src/metrics/timing.py`) are a Phase 7 stub. They will be collected via lightweight per-stage timers; for SRK runs, FlexRIC telemetry is used where available.
+- The flat-cell diagnostic (`src/attacks/impact/flat_cell_diagnostic.py`, Sprint 9.1) reuses `bler_observed_column` from `per_attack_metrics` and synthesises `rue_sched_per_slot` from the four scheduler-visible components on demand. The diagnostic does not re-implement the aggregated metric extraction; its byte-level evidence is independent of the aggregation layer by construction, which is what makes the `harq_path_invariant` SHA-256 a load-bearing escalation over the Sprint 7-RCA residual diagnostic.
