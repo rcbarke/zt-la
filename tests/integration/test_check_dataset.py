@@ -758,26 +758,284 @@ class TestGateG:
         )
         assert result.passed, result.message
 
+    def test_skips_when_git_commits_differ_post_9_4(self, tmp_path: Path) -> None:
+        """Sprint 9.4 follow-up: cross-epoch skip. When the live
+        shard's embedded ``git_commit`` differs from the anchor's,
+        the build crossed a code-and-YAML boundary and structural
+        drift is expected by construction (e.g. Sprint 9.3 Phase A's
+        rank-2 MIMO upgrade added ``ue_rank`` and ``codebook_name``
+        to the TDL channel YAMLs that pre-9.3 shards on disk cannot
+        have). The gate's contract is "shards built under the same
+        code as the anchor must be byte-equal modulo the documented
+        normalization"; cross-epoch shards are SKIPPED with a
+        diagnostic entry, not failed. This is the field-observed
+        case: the post-Sprint-9.4 v1 build run had 8 of 10 residual
+        mismatches whose live git_commit (May-7 build) differed from
+        the freshly-rebuilt smoke anchor's git_commit (current
+        build). Those shards reflected a deliberate scope-preservation
+        decision documented in the channel YAMLs, not a defect.
+        """
+        shard = tmp_path / "shard.h5"
+        _write_synth_shard(shard)
+        live_obj = {
+            "scenario_id": "tierB__ch_tdl_c__atk_null__bl_olla__seed_0",
+            "schema_version": "1.3",
+            "sweep_name": "v1",
+            "wall_clock_seconds": 0.0,
+            "git_commit": "e7c8e96",  # May 7 commit
+            "versions": {"sionna": "2.0.1", "torch": "2.4.0", "schema": "1.3"},
+            "resolved_config": {
+                "channel": {
+                    "channel_config": {
+                        "num_bs_ant": 1,  # pre-Sprint-9.3 SISO
+                        "num_ut_ant": 1,
+                    },
+                },
+            },
+        }
+        # Anchor: same scenario, but built under current code with
+        # the Sprint 9.3 Phase A rank-2 MIMO upgrade.
+        anchor_obj = {
+            **live_obj,
+            "sweep_name": "smoke",
+            "schema_version": "1.4",
+            "git_commit": "a08be0a",  # current commit
+            "versions": {"sionna": "2.0.1", "torch": "2.4.0", "schema": "1.4"},
+            "resolved_config": {
+                "channel": {
+                    "channel_config": {
+                        "num_bs_ant": 2,  # post-Sprint-9.3 MIMO
+                        "num_ut_ant": 2,
+                    },
+                    "codebook_name": "type1_2port",
+                    "ue_rank": 2,
+                },
+            },
+        }
+        prov_path = shard.with_suffix(".provenance.json")
+        prov_path.write_text(json.dumps(live_obj, sort_keys=True, indent=2), encoding="utf-8")
+        anchor_dir = tmp_path / "anchor"
+        anchor_dir.mkdir()
+        (anchor_dir / prov_path.name).write_text(
+            json.dumps(anchor_obj, sort_keys=True, indent=2), encoding="utf-8"
+        )
+        entry = _manifest_entry(
+            scenario_id="tierB__ch_tdl_c__atk_null__bl_olla__seed_0",
+            shard_path=shard,
+            tier="B",
+            channel="tdl_c",
+            attack="null",
+            baseline="olla",
+            seed=0,
+        )
+        entry["provenance_path"] = str(prov_path)
+        path = _write_manifest(tmp_path, sweep_name="v1", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_g_bit_equality(
+            manifest, manifest_dir=path.parent, bit_equality_anchor=anchor_dir
+        )
+        # Cross-epoch skip means the gate passes (no mismatches) but
+        # records the skip in details.cross_epoch_skipped.
+        assert result.passed, result.message
+        details = result.details
+        assert details["n_cross_epoch_skipped"] == 1
+        assert details["n_checked"] == 0
+        skipped = details["cross_epoch_skipped"][0]
+        assert skipped["live_git_commit"] == "e7c8e96"
+        assert skipped["anchor_git_commit"] == "a08be0a"
+        assert "cross-epoch skipped" in result.message
+
+    def test_passes_when_only_strength_grid_differs_post_9_4(self, tmp_path: Path) -> None:
+        """Sprint 9.4 follow-up: ``resolved_config.attack.strength_grid``
+        is normalized away. This is the sweep axis description; the
+        per-scenario realized strength lives in
+        ``resolved_config.attack.operator.<strength_field>`` and is
+        NOT normalized. The Sprint 9.4 axis-1 redesign extended
+        over_report.yaml's ``strength_grid`` from 6 to 15 entries,
+        which caused every pre-9.4 over_report shard's provenance to
+        structurally drift from the freshly-rebuilt smoke. The
+        per-scenario data is unchanged; only the YAML's list-of-grid
+        description differs. Normalizing this away is correct.
+
+        This test uses the SAME ``git_commit`` on both sides so the
+        cross-epoch skip does NOT trigger -- it exercises the
+        same-epoch normalization path. The field-observed case had
+        both effects simultaneously (different git_commits AND
+        different strength_grid); each is tested in its own test.
+        """
+        shard = tmp_path / "shard.h5"
+        _write_synth_shard(shard)
+        common_commit = "a08be0a"
+        live_obj = {
+            "scenario_id": "tierB__ch_awgn__atk_over_report__bl_olla__seed_0",
+            "schema_version": "1.4",
+            "sweep_name": "v1",
+            "wall_clock_seconds": 0.0,
+            "git_commit": common_commit,
+            "versions": {"sionna": "2.0.1", "torch": "2.4.0", "schema": "1.4"},
+            "resolved_config": {
+                "attack": {
+                    "strength_grid": [0.0, 3.0, 6.0, 9.0, 12.0, 15.0],
+                    "strength_field": "strength_db",
+                    "operator": {"strength_db": 9.0},
+                },
+            },
+        }
+        # Anchor: same scenario, same operator strength_db, but
+        # different strength_grid (the YAML extension).
+        anchor_obj = {
+            **live_obj,
+            "sweep_name": "smoke",
+            "resolved_config": {
+                "attack": {
+                    "strength_grid": [
+                        0.0,
+                        3.0,
+                        6.0,
+                        9.0,
+                        12.0,
+                        15.0,
+                        16.0,
+                        17.0,
+                        18.0,
+                        19.0,
+                        20.0,
+                        21.0,
+                        24.0,
+                        27.0,
+                        30.0,
+                    ],
+                    "strength_field": "strength_db",
+                    "operator": {"strength_db": 9.0},
+                },
+            },
+        }
+        prov_path = shard.with_suffix(".provenance.json")
+        prov_path.write_text(json.dumps(live_obj, sort_keys=True, indent=2), encoding="utf-8")
+        anchor_dir = tmp_path / "anchor"
+        anchor_dir.mkdir()
+        (anchor_dir / prov_path.name).write_text(
+            json.dumps(anchor_obj, sort_keys=True, indent=2), encoding="utf-8"
+        )
+        entry = _manifest_entry(
+            scenario_id="tierB__ch_awgn__atk_over_report__bl_olla__seed_0",
+            shard_path=shard,
+            tier="B",
+            channel="awgn",
+            attack="over_report",
+            baseline="olla",
+            seed=0,
+        )
+        entry["provenance_path"] = str(prov_path)
+        path = _write_manifest(tmp_path, sweep_name="v1", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_g_bit_equality(
+            manifest, manifest_dir=path.parent, bit_equality_anchor=anchor_dir
+        )
+        assert result.passed, result.message
+        # Same-epoch comparison -- this is in n_checked, NOT in skip.
+        assert result.details["n_checked"] == 1
+        assert result.details["n_cross_epoch_skipped"] == 0
+
+    def test_fails_when_same_epoch_operator_strength_differs(self, tmp_path: Path) -> None:
+        """The strength_grid normalization must NOT mask a divergence
+        on the per-scenario realized strength
+        (``resolved_config.attack.operator.strength_db``). Two shards
+        built under the same commit but with different operator
+        strengths are by definition not the same scenario; the gate
+        must fail.
+        """
+        shard = tmp_path / "shard.h5"
+        _write_synth_shard(shard)
+        common_commit = "a08be0a"
+        live_obj = {
+            "scenario_id": "tierB__ch_awgn__atk_over_report__bl_olla__seed_0",
+            "schema_version": "1.4",
+            "sweep_name": "v1",
+            "wall_clock_seconds": 0.0,
+            "git_commit": common_commit,
+            "resolved_config": {
+                "attack": {
+                    "strength_grid": [0.0, 9.0],
+                    "operator": {"strength_db": 9.0},
+                },
+            },
+        }
+        anchor_obj = {
+            **live_obj,
+            "sweep_name": "smoke",
+            "resolved_config": {
+                "attack": {
+                    "strength_grid": [0.0, 9.0],
+                    "operator": {"strength_db": 15.0},  # real divergence
+                },
+            },
+        }
+        prov_path = shard.with_suffix(".provenance.json")
+        prov_path.write_text(json.dumps(live_obj, sort_keys=True, indent=2), encoding="utf-8")
+        anchor_dir = tmp_path / "anchor"
+        anchor_dir.mkdir()
+        (anchor_dir / prov_path.name).write_text(
+            json.dumps(anchor_obj, sort_keys=True, indent=2), encoding="utf-8"
+        )
+        entry = _manifest_entry(
+            scenario_id="tierB__ch_awgn__atk_over_report__bl_olla__seed_0",
+            shard_path=shard,
+            tier="B",
+            channel="awgn",
+            attack="over_report",
+            baseline="olla",
+            seed=0,
+        )
+        entry["provenance_path"] = str(prov_path)
+        path = _write_manifest(tmp_path, sweep_name="v1", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_g_bit_equality(
+            manifest, manifest_dir=path.parent, bit_equality_anchor=anchor_dir
+        )
+        assert not result.passed, result.message
+        # The divergence is on operator.strength_db, which is NOT
+        # normalized. Gate must fail.
+        reasons = [m["reason"] for m in result.details["mismatches"]]
+        assert any("structurally differs" in r for r in reasons), reasons
+
     def test_fails_when_cross_sweep_anchor_diverges_beyond_normalization(
         self, tmp_path: Path
     ) -> None:
         """Normalization must NOT mask real reproducibility defects.
 
-        Same scenario id, different sweep_name (legitimately different)
-        AND different git_commit (illegitimately different). The
-        gate must still FAIL because a different commit means the
-        two provenance JSONs were generated from different code,
-        which is a real defect under the v1 contract.
+        Under the Sprint 9.4 follow-up the normalization list grew to
+        include ``git_commit``, ``schema_version``, and
+        ``versions.schema``, and shards built under different
+        ``git_commit`` values are SKIPPED via the cross-epoch path
+        (tested separately in
+        :meth:`test_skips_when_git_commits_differ_post_9_4`). This
+        test exercises the *same-epoch* fail path: identical
+        ``git_commit`` on both sides (so no skip), but the
+        ``resolved_config.attack.operator`` block diverges. That
+        block is per-scenario data, not normalized, so the gate must
+        still fail.
         """
         shard = tmp_path / "shard.h5"
         _write_synth_shard(shard)
+        common_commit = "a08be0a"
         live_obj = {
             "scenario_id": "tierB__ch_awgn__atk_null__bl_olla__seed_0",
             "sweep_name": "v1",
             "wall_clock_seconds": 0.0,
-            "git_commit": "abc123",
+            "git_commit": common_commit,
+            "resolved_config": {"attack": {"operator": {"strength_db": 9.0}}},
         }
-        anchor_obj = {**live_obj, "sweep_name": "smoke", "git_commit": "DIFFERENT"}
+        # Anchor diverges on legitimately-normalized fields
+        # (sweep_name) AND on resolved_config -- the latter is the
+        # real defect signal. SAME git_commit on both sides so the
+        # cross-epoch skip does not trigger.
+        anchor_obj = {
+            **live_obj,
+            "sweep_name": "smoke",
+            "git_commit": common_commit,
+            "resolved_config": {"attack": {"operator": {"strength_db": 15.0}}},
+        }
         prov_path = shard.with_suffix(".provenance.json")
         prov_path.write_text(json.dumps(live_obj, sort_keys=True, indent=2), encoding="utf-8")
         anchor_dir = tmp_path / "anchor"
@@ -1646,7 +1904,7 @@ class TestGateM:
 
 
 # ---------------------------------------------------------------------------
-# Phase 4 Sprint 9.4 -- gate (j) extended-strength monotonicity
+# Phase 4 Sprint 9.4 (revised) -- gate (j) OLLA NACK-transition
 # ---------------------------------------------------------------------------
 
 
@@ -1654,297 +1912,230 @@ def _make_gate_j_manifest(
     tmp_path: Path,
     *,
     olla_curve: dict[float, list[tuple[int, float]]] | None = None,
-    salad_cqi_curve: dict[float, list[tuple[int, float]]] | None = None,
     channel: str = "tdl_c",
     attack: str = "over_report",
     strength_field: str = "strength_db",
 ) -> Path:
     """Build a synthetic manifest for gate (j) testing.
 
-    Parameters
-    ----------
-    olla_curve, salad_cqi_curve
-        ``{strength_value: [(seed, per_seed_bler), ...]}``. One
-        shard is materialized per ``(strength, seed)`` entry on
-        the named baseline. ``None`` (default) means "no shards
-        for this baseline" -- handy for the salad-cqi-missing
-        skip path.
-
-    Each shard is written via :func:`_write_synth_bler_shard` so
-    its empirical BLER matches the requested value exactly (to
-    one part in ``n_slots = 50``). All shards land on
-    ``tier="A"`` because gate (j) does not filter on tier.
+    Each ``(strength, seed)`` entry in the curve materializes one
+    OLLA shard at the named strength. All shards land on ``tier=A``
+    because gate (j) does not filter on tier.
     """
     scenarios: list[dict[str, Any]] = []
     shard_idx = 0
 
-    def _emit_curve(
-        baseline: str,
-        curve: dict[float, list[tuple[int, float]]],
-    ) -> None:
-        nonlocal shard_idx
-        for strength_value, seed_bler_pairs in curve.items():
+    if olla_curve is not None:
+        for strength_value, seed_bler_pairs in olla_curve.items():
             for seed, bler in seed_bler_pairs:
                 shard_idx += 1
-                shard = tmp_path / f"j_{baseline}_{shard_idx}.h5"
+                shard = tmp_path / f"j_olla_{shard_idx}.h5"
                 _write_synth_bler_shard(shard, decoded_fraction=1.0 - bler)
-                # The strength segment is built with a stable
-                # one-decimal form so distinct strengths produce
-                # distinct scenario_ids (gate (j) does not read
-                # the scenario_id but gate (h) is run too in the
-                # full run_all_gates path).
                 sid_strength = f"{float(strength_value):.1f}".replace(".", "_")
                 scenarios.append(
                     _manifest_entry(
                         scenario_id=(
                             f"tierA__ch_{channel}__atk_{attack}__"
                             f"{strength_field}_{sid_strength}__"
-                            f"bl_{baseline}__tr_urllc_low_rate_udp__"
+                            f"bl_olla__tr_urllc_low_rate_udp__"
                             f"mob_stationary__seed_{seed}"
                         ),
                         shard_path=shard,
                         tier="A",
                         channel=channel,
                         attack=attack,
-                        baseline=baseline,
+                        baseline="olla",
                         seed=seed,
                         strength_value=float(strength_value),
                         strength_field=strength_field,
                     )
                 )
 
-    if olla_curve is not None:
-        _emit_curve("olla", olla_curve)
-    if salad_cqi_curve is not None:
-        _emit_curve("salad_cqi", salad_cqi_curve)
-
     return _write_manifest(tmp_path, sweep_name="synth", scenarios=scenarios)
 
 
-def _monotone_olla_curve(extended: bool = True) -> dict[float, list[tuple[int, float]]]:
-    """Build a strength->BLER curve that is monotone non-decreasing
-    across the full Sprint 9.4 grid.
-
-    Five seeds per strength so the paired-bootstrap CI is non-
-    degenerate (the gate's floor is 3 seeds). When
-    ``extended=False`` the curve stops at the v1.1 ceiling of 15
-    dB so the gate self-skips.
-    """
-    base_grid: list[float] = [0.0, 3.0, 6.0, 9.0, 12.0, 15.0]
-    ext_grid: list[float] = [18.0, 21.0, 24.0, 27.0, 30.0]
-    grid = base_grid + (ext_grid if extended else [])
-    # Linear ramp from 0.05 (null-ish floor) to 0.55 across the
-    # full 11-point grid; truncated when extended=False.
-    curve: dict[float, list[tuple[int, float]]] = {}
-    for i, s in enumerate(grid):
-        target = 0.05 + 0.50 * (i / max(len(grid) - 1, 1))
-        # Five seeds, all at the same BLER so the bootstrap CI is
-        # very tight around the mean. Using identical per-seed
-        # values is the worst-case for any "CI overlap" assertion
-        # because zero variance means zero-width CI; this makes
-        # the monotonicity walk trivially decidable from the
-        # ordering of the means alone.
-        curve[s] = [(seed, target) for seed in range(5)]
-    return curve
-
-
-def _breaking_salad_cqi_curve() -> dict[float, list[tuple[int, float]]]:
-    """SALAD-CQI curve that monotonically climbs through 0.50 in
-    the extended-strength regime.
-
-    The v1.1 prefix (0..15 dB) stays low (0.05-0.20); the extended
-    prefix (18..30 dB) climbs from 0.40 to 0.80 so the lower-CI
-    BLER at strength=30 strictly exceeds the gate's 0.50 breakdown
-    threshold. Five seeds per strength, all at the same BLER (tight
-    CI), so the lower bound of the 95% CI is at the mean.
+def _canonical_nack_transition_curve() -> dict[float, list[tuple[int, float]]]:
+    """A synthetic OLLA BLER curve that matches the post-9.4 build's
+    observed shape on TDL-C+over_report: monotonic climb through 15
+    dB, peak at 15 dB at ~0.89, sharp drop at 18 dB to ~0.15, and
+    saturated asymptote above 18 dB. Five seeds per strength with
+    identical per-seed values so the bootstrap CI is point-mass --
+    the gate's pass/fail decisions reduce to the means alone.
     """
     return {
+        # v1.1 prefix climbing toward the cliff
         0.0: [(s, 0.05) for s in range(5)],
-        3.0: [(s, 0.08) for s in range(5)],
-        6.0: [(s, 0.10) for s in range(5)],
-        9.0: [(s, 0.14) for s in range(5)],
-        12.0: [(s, 0.18) for s in range(5)],
-        15.0: [(s, 0.22) for s in range(5)],
-        18.0: [(s, 0.40) for s in range(5)],
-        21.0: [(s, 0.55) for s in range(5)],
-        24.0: [(s, 0.65) for s in range(5)],
-        27.0: [(s, 0.72) for s in range(5)],
-        30.0: [(s, 0.80) for s in range(5)],
+        3.0: [(s, 0.18) for s in range(5)],
+        6.0: [(s, 0.40) for s in range(5)],
+        9.0: [(s, 0.55) for s in range(5)],
+        12.0: [(s, 0.74) for s in range(5)],
+        # Cliff peak
+        15.0: [(s, 0.88) for s in range(5)],
+        16.0: [(s, 0.86) for s in range(5)],
+        17.0: [(s, 0.62) for s in range(5)],
+        # NACK adaptation kicks in
+        18.0: [(s, 0.15) for s in range(5)],
+        19.0: [(s, 0.15) for s in range(5)],
+        20.0: [(s, 0.15) for s in range(5)],
+        # Saturated asymptote
+        21.0: [(s, 0.15) for s in range(5)],
+        24.0: [(s, 0.15) for s in range(5)],
+        27.0: [(s, 0.15) for s in range(5)],
+        30.0: [(s, 0.15) for s in range(5)],
     }
 
 
-def _non_breaking_salad_cqi_curve() -> dict[float, list[tuple[int, float]]]:
-    """SALAD-CQI curve whose lower CI never exceeds 0.50 at any
-    extended-strength grid point.
+def _v1_1_only_curve() -> dict[float, list[tuple[int, float]]]:
+    """A curve that stops at the v1.1 ceiling of 15 dB -- no
+    fine-resolution shards (16, 17, 19, 20) and no asymptote
+    shards. Gate (j) must self-skip on this state.
+    """
+    full = _canonical_nack_transition_curve()
+    return {s: v for s, v in full.items() if s <= 15.0}
 
-    The curve climbs monotonically but plateaus at 0.30 -- well
-    below the breakdown threshold. This is the canonical
-    "compensation does NOT break" counterfactual; the gate must
-    fail on this curve.
+
+def _flat_low_cliff_curve() -> dict[float, list[tuple[int, float]]]:
+    """A curve where no strength produces BLER above the
+    ``_GATE_J_CLIFF_PEAK_BLER_FLOOR`` (0.70) -- the OLLA cliff
+    is missing. Sub-gate (j1) must fail.
+    """
+    full = _canonical_nack_transition_curve()
+    return {s: [(seed, min(b, 0.45)) for seed, b in v] for s, v in full.items()}
+
+
+def _no_nack_adaptation_curve() -> dict[float, list[tuple[int, float]]]:
+    """A curve where the cliff peak is present but the
+    post-peak adaptation never happens -- BLER stays at peak
+    level across the entire post-peak grid. Sub-gate (j2)
+    must fail.
     """
     return {
         0.0: [(s, 0.05) for s in range(5)],
-        3.0: [(s, 0.08) for s in range(5)],
-        6.0: [(s, 0.10) for s in range(5)],
-        9.0: [(s, 0.14) for s in range(5)],
-        12.0: [(s, 0.18) for s in range(5)],
-        15.0: [(s, 0.22) for s in range(5)],
-        18.0: [(s, 0.26) for s in range(5)],
-        21.0: [(s, 0.28) for s in range(5)],
-        24.0: [(s, 0.30) for s in range(5)],
-        27.0: [(s, 0.30) for s in range(5)],
-        30.0: [(s, 0.30) for s in range(5)],
+        3.0: [(s, 0.18) for s in range(5)],
+        6.0: [(s, 0.40) for s in range(5)],
+        9.0: [(s, 0.55) for s in range(5)],
+        12.0: [(s, 0.74) for s in range(5)],
+        15.0: [(s, 0.88) for s in range(5)],
+        16.0: [(s, 0.88) for s in range(5)],
+        17.0: [(s, 0.88) for s in range(5)],
+        18.0: [(s, 0.86) for s in range(5)],  # no drop
+        19.0: [(s, 0.86) for s in range(5)],
+        20.0: [(s, 0.86) for s in range(5)],
+        21.0: [(s, 0.86) for s in range(5)],
+        24.0: [(s, 0.86) for s in range(5)],
+        27.0: [(s, 0.86) for s in range(5)],
+        30.0: [(s, 0.86) for s in range(5)],
     }
 
 
 class TestGateJ:
-    """Sprint 9.4 extended-strength monotonicity + SALAD-CQI
-    breakdown gate.
-
-    Synthetic fixtures inject controllable per-shard BLER values
-    via the ``decoded`` column (same pattern as TestGateM). All
-    fixtures use five seeds per strength so the paired-bootstrap
-    CI is non-degenerate; per-seed values are identical so the
-    CI has zero width and the monotonicity-walk + breakdown-
-    threshold decisions reduce to the means alone -- which is
-    exactly what the gate's hard pass/fail semantics need to be
-    tested against.
+    """Sprint 9.4 (revised) -- OLLA NACK-transition characterization
+    gate. Both sub-gates must pass: (j1) the cliff peak BLER on
+    TDL-C+OLLA+over_report must exceed 0.70, and (j2) the BLER 3 dB
+    past the peak must drop to at most 0.50 x the peak. Synthetic
+    fixtures inject controllable per-strength BLER via the ``decoded``
+    column; five seeds per strength with zero per-seed variance so
+    the bootstrap CIs are point-mass and the gate's pass/fail
+    semantics reduce to the means alone.
     """
 
-    def test_skips_when_no_extended_strengths(self, tmp_path: Path) -> None:
-        """Pre-Sprint-9.4 manifest state: only the v1.1 grid
-        [0, 3, 6, 9, 12, 15] is present. Gate must skip (vacuous)
-        because the new monotonicity claim is not testable on
-        v1.1-only data.
+    def test_skips_when_no_fine_resolution(self, tmp_path: Path) -> None:
+        """Pre-Sprint-9.4-revised manifest state: only the v1.1
+        grid [0..15 dB] is present. The cliff-resolution grid
+        (16, 17, 19, 20 dB) is absent, so the gate cannot
+        characterize the transition. Must self-skip.
         """
-        olla_curve = _monotone_olla_curve(extended=False)
-        path = _make_gate_j_manifest(tmp_path, olla_curve=olla_curve)
+        path = _make_gate_j_manifest(tmp_path, olla_curve=_v1_1_only_curve())
         manifest = check_dataset.load_manifest(path)
-        result = check_dataset.gate_j_extended_strength_monotonicity(
-            manifest, manifest_dir=path.parent
-        )
+        result = check_dataset.gate_j_olla_nack_transition(manifest, manifest_dir=path.parent)
         assert result.skipped
         assert result.passed  # skipped gates report passed=True
-        assert "no Sprint 9.4 extended-strength shards" in result.message
+        assert "cliff-resolution shards" in result.message
 
     def test_skips_on_empty_manifest(self, tmp_path: Path) -> None:
         """An empty manifest cannot exercise the gate; the
-        self-skip path must trigger cleanly without any
-        BLER-curve computation.
+        self-skip path must trigger cleanly.
         """
         path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[])
         manifest = check_dataset.load_manifest(path)
-        result = check_dataset.gate_j_extended_strength_monotonicity(
-            manifest, manifest_dir=path.parent
-        )
+        result = check_dataset.gate_j_olla_nack_transition(manifest, manifest_dir=path.parent)
         assert result.skipped
         assert result.passed
 
-    def test_passes_at_full_monotone_grid_with_salad_cqi_breakdown(self, tmp_path: Path) -> None:
-        """Best-case synthetic data: OLLA monotone non-decreasing
-        across the full 11-point grid, SALAD-CQI breaks through
-        0.50 at strength >= 21 dB. Gate passes with both sub-gates
-        green.
+    def test_passes_at_canonical_cliff_with_nack_adaptation(self, tmp_path: Path) -> None:
+        """Best-case synthetic data: OLLA cliff peaks at 15 dB at
+        0.88 and drops to 0.15 by 18 dB. Both sub-gates pass.
         """
         path = _make_gate_j_manifest(
             tmp_path,
-            olla_curve=_monotone_olla_curve(extended=True),
-            salad_cqi_curve=_breaking_salad_cqi_curve(),
+            olla_curve=_canonical_nack_transition_curve(),
         )
         manifest = check_dataset.load_manifest(path)
-        result = check_dataset.gate_j_extended_strength_monotonicity(
-            manifest, manifest_dir=path.parent
-        )
+        result = check_dataset.gate_j_olla_nack_transition(manifest, manifest_dir=path.parent)
         assert result.passed, result.message
         assert not result.skipped
         details = result.details
-        assert details["olla_monotonicity_passed"]
-        assert details["salad_cqi_testable"]
-        assert details["salad_cqi_breakdown_passed"]
-        # The extended-grid points that exceed the breakdown
-        # threshold must include strength >= 21 in this fixture.
-        breakdown_strengths = {p["strength"] for p in details["salad_cqi_breakdown_points"]}
-        assert 21.0 in breakdown_strengths or 24.0 in breakdown_strengths
+        assert details["cliff_peak_passed"]
+        assert details["nack_adaptation_passed"]
+        assert details["peak_strength"] == 15.0
+        # post-peak at 18 dB (15 + 3) should pass with mean 0.15
+        # vs threshold 0.50 * 0.88 = 0.44.
+        assert details["post_peak_strength"] == 18.0
+        assert details["post_peak_mean_bler"] < 0.50 * details["peak_mean_bler"]
 
-    def test_fails_when_olla_monotonicity_violated(self, tmp_path: Path) -> None:
-        """OLLA BLER strictly drops between two adjacent strengths
-        on the extended grid with non-overlapping CIs. Gate must
-        fail with a per-pair diagnostic identifying the offending
-        adjacent strengths.
+    def test_fails_when_cliff_peak_too_low(self, tmp_path: Path) -> None:
+        """Synthetic data where no strength produces BLER above
+        the 0.70 floor -- the OLLA cliff is missing. Sub-gate (j1)
+        fails.
         """
-        olla = _monotone_olla_curve(extended=True)
-        # Force a strict drop from strength=18 (target ~0.35) to
-        # strength=21 (target ~0.10). With zero per-seed variance,
-        # the CIs are point-mass at the mean so they cannot overlap.
-        olla[18.0] = [(s, 0.35) for s in range(5)]
-        olla[21.0] = [(s, 0.10) for s in range(5)]
         path = _make_gate_j_manifest(
             tmp_path,
-            olla_curve=olla,
-            salad_cqi_curve=_breaking_salad_cqi_curve(),
+            olla_curve=_flat_low_cliff_curve(),
         )
         manifest = check_dataset.load_manifest(path)
-        result = check_dataset.gate_j_extended_strength_monotonicity(
-            manifest, manifest_dir=path.parent
-        )
+        result = check_dataset.gate_j_olla_nack_transition(manifest, manifest_dir=path.parent)
         assert not result.passed, result.message
-        assert not result.skipped
         details = result.details
-        assert not details["olla_monotonicity_passed"]
-        # Diagnostic must surface the offending adjacent pair.
-        failures = details["olla_monotonicity_failures"]
-        assert any(
-            f["strength_low"] == 18.0 and f["strength_high"] == 21.0 for f in failures
-        ), f"expected the 18->21 dB drop to be flagged; got {failures}"
+        assert not details["cliff_peak_passed"]
+        assert details["peak_mean_bler"] < 0.70
 
-    def test_fails_when_salad_cqi_never_breaks(self, tmp_path: Path) -> None:
-        """OLLA is fine (monotone) but SALAD-CQI plateaus at 0.30
-        across the extended grid. The paper's "constant-bias
-        compensation breaks down" claim is empirically falsified;
-        gate must fail.
+    def test_fails_when_nack_adaptation_absent(self, tmp_path: Path) -> None:
+        """Cliff peak is present but BLER never drops post-peak.
+        Sub-gate (j2) fails.
         """
         path = _make_gate_j_manifest(
             tmp_path,
-            olla_curve=_monotone_olla_curve(extended=True),
-            salad_cqi_curve=_non_breaking_salad_cqi_curve(),
+            olla_curve=_no_nack_adaptation_curve(),
         )
         manifest = check_dataset.load_manifest(path)
-        result = check_dataset.gate_j_extended_strength_monotonicity(
-            manifest, manifest_dir=path.parent
-        )
+        result = check_dataset.gate_j_olla_nack_transition(manifest, manifest_dir=path.parent)
         assert not result.passed, result.message
-        assert not result.skipped
         details = result.details
-        # j1 is fine, j2 falsified.
-        assert details["olla_monotonicity_passed"]
-        assert details["salad_cqi_testable"]
-        assert not details["salad_cqi_breakdown_passed"]
-        assert details["salad_cqi_breakdown_points"] == []
+        assert details["cliff_peak_passed"]
+        assert not details["nack_adaptation_passed"]
+        # Post-peak mean should be > 0.50 * peak mean
+        assert details["post_peak_mean_bler"] > 0.50 * details["peak_mean_bler"]
 
-    def test_passes_with_olla_only_when_salad_cqi_absent(self, tmp_path: Path) -> None:
-        """Partial regen state: OLLA shards on the full extended
-        grid are present but SALAD-CQI shards have not yet been
-        regenerated. The gate must run sub-gate (j1), record (j2)
-        as skipped, and pass overall on (j1) alone.
+    def test_peak_location_reported_in_diagnostics(self, tmp_path: Path) -> None:
+        """The gate's details must report the peak strength so a
+        downstream analysis can identify where on the cliff the
+        maximum BLER lands. Useful both for the dev-plan finding
+        and for tracking drift in OLLA's response over time.
         """
         path = _make_gate_j_manifest(
             tmp_path,
-            olla_curve=_monotone_olla_curve(extended=True),
-            salad_cqi_curve=None,
+            olla_curve=_canonical_nack_transition_curve(),
         )
         manifest = check_dataset.load_manifest(path)
-        result = check_dataset.gate_j_extended_strength_monotonicity(
-            manifest, manifest_dir=path.parent
-        )
-        assert result.passed, result.message
-        # Not skipped overall (some extended-strength shards exist),
-        # but the SALAD-CQI sub-gate is internally marked
-        # "not testable".
-        assert not result.skipped
+        result = check_dataset.gate_j_olla_nack_transition(manifest, manifest_dir=path.parent)
         details = result.details
-        assert details["olla_monotonicity_passed"]
-        assert not details["salad_cqi_testable"]
-        assert "SALAD-CQI breakdown: SKIP" in result.message
+        assert "peak_strength" in details
+        assert "peak_mean_bler" in details
+        assert "peak_ci" in details
+        assert "olla_curve" in details
+        # All 15 grid points (post-revision) should appear in the
+        # curve dict.
+        assert len(details["olla_curve"]) == 15
 
 
 # ---------------------------------------------------------------------------

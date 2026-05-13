@@ -211,12 +211,14 @@ class TestStrengthExpansion:
 
     def test_over_report_default_grid_expands(self, configs_root: Path, tmp_path: Path) -> None:
         """``configs/attacks/over_report.yaml`` declares
-        ``strength_grid: [0.0, 3.0, 6.0, 9.0, 12.0, 15.0, 18.0, 21.0,
-        24.0, 27.0, 30.0]`` -- eleven values post-Sprint-9.4 (the
-        original v1.1 grid was 6 values; Sprint 9.4 extended it to
-        30 dB to substantiate the SALAD-with-CQI compensation-breakdown
-        claim). A minimal sweep with one channel/baseline/etc. should
-        produce eleven scenarios for over_report.
+        ``strength_grid: [0.0, 3.0, 6.0, 9.0, 12.0, 15.0, 16.0, 17.0,
+        18.0, 19.0, 20.0, 21.0, 24.0, 27.0, 30.0]`` -- fifteen values
+        post-Sprint-9.4-revised (v1.1 had 6; the initial Sprint 9.4
+        extended to 11 at 3-dB spacing; the post-build revision added
+        fine 1-dB resolution in [16..20] dB to characterize the OLLA
+        NACK-transition empirically discovered in the first build).
+        A minimal sweep with one channel/baseline/etc. should produce
+        fifteen scenarios for over_report.
         """
         sweep = tmp_path / "tiny.yaml"
         sweep.write_text(
@@ -240,7 +242,7 @@ tier_b:
         )
         cfg = load_sweep_yaml(sweep)
         scenarios = materialize_sweep(cfg, configs_root=configs_root)
-        assert len(scenarios) == 11
+        assert len(scenarios) == 15
         # Strength field is "strength_db" for over_report.
         assert {s.strength_field for s in scenarios} == {"strength_db"}
         assert sorted(s.strength_value for s in scenarios) == [
@@ -250,7 +252,11 @@ tier_b:
             9.0,
             12.0,
             15.0,
+            16.0,
+            17.0,
             18.0,
+            19.0,
+            20.0,
             21.0,
             24.0,
             27.0,

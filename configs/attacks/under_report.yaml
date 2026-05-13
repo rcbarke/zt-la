@@ -1,39 +1,43 @@
 # =============================================================================
 # Phase 3 Sprint 5 -- Under-report attack configuration
-# Phase 4 Sprint 9.4 -- strength_grid extended past the v1.1 ceiling
+# Phase 4 Sprint 9.4 -- grid extended past v1.1 ceiling AND fine resolution
+#                        added in the NACK-transition zone [16..20] dB
 # =============================================================================
 # Constant subtractive -strength_db on every reported SINR. Forces
 # conservative MCS choices and depresses scheduled+goodput RUE.
 # Strength sweep mirrors over_report.yaml so paired analysis
 # compares the two directions on the same grid.
 #
-# Sprint 9.4 extension
-# --------------------
+# Sprint 9.4 extension (revised post-build)
+# -----------------------------------------
 # Symmetric extension to over_report.yaml. See over_report.yaml's
-# header block for the SALAD-with-CQI compensation-breakdown
-# rationale. The under-report direction's signature on
-# SALAD-with-CQI is harder to break (the student gradient absorbs
-# negative bias just as cleanly as positive bias up to MCS index
-# 0), but the extreme-bias regime is still informative for the
-# scheduled-RUE collapse signature: at strength=30 dB, the
-# scheduler's chosen MCS is pinned at the lowest spectral-efficiency
-# row regardless of true SINR, and the goodput-weighted RUE waste
-# becomes a function of pure scheduling conservatism rather than
-# of report-vs-channel mismatch. The v1.1 grid points
-# [0, 3, 6, 9, 12, 15] are kept verbatim for --resume byte-equality.
+# header block for the OLLA fast-NACK-adaptation finding that
+# motivated the grid redesign: the original 3-dB-spaced extension
+# missed the transition entirely because OLLA's asymmetric step
+# size produces a 1-slot-wide adaptation regime above the cliff
+# peak. The revised grid adds 1 dB resolution in [16..20] dB to
+# characterize this transition empirically.
+#
+# Under-report's signature differs from over-report's: the
+# scheduler's MCS choice is pinned at the lowest spectral-
+# efficiency row well before SALAD-CQI's gradient breaks, and
+# OLLA's fast-NACK-up step (small) is the slow side, not the
+# fast-NACK-down step. The cliff peak and transition shape
+# therefore live in a different strength regime than over-report's;
+# the symmetric grid lets us map both directions on the same axis.
 #
 # References
 # ----------
 # * src/attacks/under_report.py :: UnderReportAttack
 # * src/harness/schema.py :: ATTACK_LABEL_REGISTRY[2] = "under_report"
-# * DEVELOPMENT.md Phase 4 Sprint 9.4 (Axis 1)
+# * DEVELOPMENT.md Phase 4 Sprint 9.4 (Axis 1, revised)
 # =============================================================================
 
 name: under_report
 attack_label: under_report
 attack_label_id: 2
 
-strength_grid: [0.0, 3.0, 6.0, 9.0, 12.0, 15.0, 18.0, 21.0, 24.0, 27.0, 30.0]
+strength_grid: [0.0, 3.0, 6.0, 9.0, 12.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 24.0, 27.0, 30.0]
 strength_field: strength_db
 
 operator:

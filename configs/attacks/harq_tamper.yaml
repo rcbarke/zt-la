@@ -1,6 +1,6 @@
 # =============================================================================
 # Phase 3 Sprint 5 (rev. post-smoke) -- HARQ tamper attack configuration
-# Phase 4 Sprint 9.4 -- strength_grid extended into the near-random regime
+# Phase 4 Sprint 9.4 -- p_flip grid extension WITHDRAWN
 # =============================================================================
 # Bernoulli ACK<->NACK flip on the HARQ feedback that the
 # controller consumes. Strength sweep is on flip probability
@@ -56,36 +56,54 @@ attack_label_id: 5
 # Tier-B. Total +93 scenarios on the v1 sweep, ~30 s additional
 # Tier-B wall-clock parallel.
 #
-# Sprint 9.4 extension: p_flip in {0.65, 0.80, 0.95}
-# --------------------------------------------------
-# The v1.1 grid topped out at p=0.50, where the ACK/NACK signal
-# is at maximum entropy but the gradient is still informative
-# on the half of slots whose feedback survives the flip. The
-# Sprint 8 audit found that harq_tamper still produced measurable
-# signal at p=0.5 on every (channel, baseline) pair, so the
-# near-random regime (p > 0.5) was unobservable on v1.1. p=0.95
-# is the regime where SALAD's gradient is driven essentially off
-# the predicted-BLER manifold; this substantiates the paper Sec.
-# III "HARQ-coupled threat surface for vanilla SALAD" claim
-# concretely.
+# Sprint 9.4 grid extension: WITHDRAWN (post-build correction)
+# -----------------------------------------------------------
+# The initial Sprint 9.4 plan extended this grid with
+# p_flip in {0.65, 0.80, 0.95} to substantiate a paper Sec. III
+# "HARQ-coupled threat surface for vanilla SALAD" claim in the
+# near-random regime. The extension was withdrawn after the v1
+# build attempted to dispatch 315 of these scenarios and every
+# one of them failed at HARQTamperAttack.__post_init__:
 #
-# Formatter round-trip verification (Sprint 7-RCA-B2 contract).
-# The new values must each render distinctly under
-# ``_format_strength_value`` so the post-RCA scenario_id collision
-# detector stays green. By inspection:
-#   p_flip=0.65 -> "0.65" (0.6 does not round-trip at .1f)
-#   p_flip=0.80 -> "0.8"  (round-trips at .1f, same form as 0.50)
-#   p_flip=0.95 -> "0.95" (0.9 does not round-trip at .1f)
-# None of these collide with any v1.1 grid point or with each
-# other. The unit test
-# ``tests/unit/test_scenario_id_format.py::TestSprint94HarqGrid``
-# pins this property so a future formatter change cannot drift it.
-# Cost: 3 grid points * 4 channels * 3 baselines * 5 seeds = 180
-# Tier-B scenarios; Tier-A multi-UE block inherits the same grid
-# extension only via the existing tier_a_multiue harq_tamper
-# attack entry, +3 grid points * 1 channel * 3 baselines * 2
-# allocators * 2 seeds = +36 multi-UE scenarios.
-strength_grid: [0.0, 0.05, 0.10, 0.15, 0.25, 0.50, 0.65, 0.80, 0.95]
+#   ValueError: HARQTamperAttack.p_flip must be in [0.0, 0.5];
+#   got 0.65. Strengths above 0.5 amount to a consistent
+#   inversion and are out of scope for the threat-model
+#   formalization (Sec. 5.5).
+#
+# The operator dataclass's runtime contract is correct and the
+# Sprint 9.4 design was wrong on this axis. The reason is
+# information-theoretic:
+#
+# The Bernoulli(p_flip) noise channel from true to reported
+# ACK/NACK has channel capacity
+#   C(p) = 1 - H_2(p)
+# where H_2 is the binary entropy. C is symmetric about p=0.5
+# (C(p) = C(1-p)) and attains its minimum at p=0.5 (C=0). Above
+# p=0.5 the channel is information-preserving up to a known
+# transformation: the defender simply inverts every received
+# ACK/NACK and recovers the original signal. The new grid points
+# we proposed are therefore equivalent in mutual information
+# to grid points already in the v1.1 sweep, just with a sign
+# flip the threat-model formalization explicitly excludes:
+#
+#   I(p=0.65) = I(p=0.35)  -- between p=0.25 and p=0.50
+#   I(p=0.80) = I(p=0.20)  -- between p=0.15 and p=0.25
+#   I(p=0.95) = I(p=0.05)  -- a v1.1 grid point already
+#
+# The right ceiling is p=0.50 because that is the maximum-entropy
+# point; above it we are not asking "what does a harder attack
+# look like", we are asking "what does the same attack with a
+# known label flip look like", which is the same question. The
+# paper Sec. III claim is fully substantiated at p=0.50 (the
+# v1.1 grid's existing ceiling) and the gate (d) signature is
+# already covered by p in {0.15, 0.25, 0.50}.
+#
+# The other three Sprint 9.4 axes (over_report / under_report
+# strength extension to 30 dB, oscillatory period_grid,
+# targeted_tail predicate_k_grid) are unaffected by this
+# correction -- their threat-model invariants do not have the
+# same symmetry, and their extensions remain in force.
+strength_grid: [0.0, 0.05, 0.10, 0.15, 0.25, 0.50]
 strength_field: p_flip
 
 operator:
