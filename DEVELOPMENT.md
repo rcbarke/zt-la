@@ -1558,6 +1558,101 @@ docs/threat_model.md / docs/architecture.md       Sprint 9.7 (controller-correct
 
 Sprint 9.7 closes when all four phases are complete and both SALAD-family controllers are verified correct against the SALAD source. Only the post-Sprint-9.7 release archive is consumed by Phase 5 verifier training and by any paper claim.
 
+### Finding 2 -- CORRECTION: the defect is a HARQ-feedback-pairing desync at the adapter/harness boundary, not a knowledge-distillation gap
+
+Phase B refuted the Finding 2 root-cause hypothesis recorded above. The earlier diagnosis -- that the SALAD `StudentSINREstimator` fails to converge because knowledge distillation is disabled and `learning_rate_init=1.0` is too large for a per-slot dB-domain step -- was wrong about the operative defect. More importantly, the earlier integration-wiring audit's conclusion ("the adapter forwards one HARQ outcome per scheduled slot, `mcs_unackned` indexing matches SALAD's intended one-in-one-out delayed-feedback pattern ... the defect is not in the closing-the-loop integration code") was itself incorrect. The defect *is* in the integration code.
+
+The real defect is a HARQ-feedback-pairing FIFO desync in `src/link_adaptation/salad.py`. `offline_runner.step()` delivers a transmission's HARQ outcome on the *next* slot via `state.last_harq_feedback` -- a one-slot carry -- and then overwrites that field with `-1` (MISSING). The pre-fix `SALADLinkAdapter.select_mcs` and `SALADCQILinkAdapter.select_mcs` early-returned on non-scheduled slots *without consuming* `harq_feedback`, so the HARQ outcome of the last DL slot of every TDD period (the `28D/1S/11U`, period-40 pattern) was dropped on the floor. SALAD's `mcs_unackned` FIFO (`third_party/salad/algos/template.py`) grows by one entry per period when `_process_harq_feedback` is called with an empty `is_nack`, and the FIFO is paired oldest-first (`mcs_unackned[:len(is_nack)]`) -- so every later HARQ outcome was attributed to a progressively staler MCS row. Running the real pre-fix adapter through the real TDD pattern confirmed it: `mcs_unackned` grew 1 -> 5 over 200 slots, and only 135 of 140 HARQ outcomes were ever consumed.
+
+The earlier hypothesis looked plausible because a desynced estimator and a non-converging estimator present similarly in a per-slot trace -- the estimate drifts and never settles in both cases. The trace evidence cited in the original Finding 2 was real; the *attribution* to learning-rate magnitude and disabled distillation was wrong. The estimator was not failing to converge because the step was too large -- it was being fed stale, mis-paired feedback. **This is a direct instance of the Sprint 9.7 discipline working as intended**: the original audit assumed the integration code faithful, and the source-level re-audit found it was not.
+
+Consequence for the plan: the `TeacherSINREstimator` / knowledge-distillation wiring is **not** the Phase B deliverable and was not implemented. `salad.yaml` received no teacher hyperparameters; `src/link_adaptation/salad.py` was changed for the HARQ-pairing fix, not for teacher wiring. The `knowledge_distillation_period` research-design decision is moot for Sprint 9.7. Whether distillation should eventually be enabled for closer faithfulness to the SALAD paper's evaluation regime remains an open question, but it is not a correctness defect and is descoped from this sprint.
+
+### Phase B execution -- the HARQ-feedback-pairing fix, regression tests, and diagnostics
+
+The fix in `src/link_adaptation/salad.py` leaves the scheduled-slot paths byte-identical to before; only the `if not scheduled:` branches changed, plus three new methods. `SALADLinkAdapter.select_mcs`'s non-scheduled branch now calls `_consume_unscheduled_harq(harq_feedback)`. `_consume_unscheduled_harq` converts the carried outcome to `is_nack`, guards `len(is_nack) <= len(mcs_unackned)`, calls `_run_harq_feedback_update`, and pops the resolved FIFO entries. `_run_harq_feedback_update` on the base class is just a call to `_process_harq_feedback`; `SALADCQILinkAdapter` overrides it to transiently shift `_student.sinr` by `_last_offset_applied_db` (the `gamma_rep` offset) with a try/finally restore, so the CQI-mode estimate is updated in the same SINR frame it was selected in.
+
+`SALADOLLAAdapter` is deliberately left untouched. It exhibits the same structural FIFO growth, but the growth is inert there -- OLLA's estimator never reads `mcs_unackned` -- so changing it would have perturbed OLLA shards for no behavioral gain and broken the byte-equality discipline. Post-fix, both SALAD adapters pin `mcs_unackned` at depth 1 and consume all 140 HARQ outcomes.
+
+Four new regression tests were added -- `test_salad_consumes_real_harq_on_non_scheduled_slot` and `test_salad_mcs_unackned_bounded_under_tdd_pattern` in `tests/unit/test_link_adaptation.py`, and the two `_cqi_` analogues in `tests/unit/test_salad_cqi_adapter.py` -- along with shared `_TDD_PATTERN` constants. The two pre-existing non-scheduled-slot tests still pass: they drive `harq_feedback=-1` (MISSING), and the fix correctly no-ops on a missing outcome. Full suite: 30 passed.
+
+A new diagnostic, `scripts/infra/diagnose_salad_harq_pairing.py`, drives the real adapters through the real TDD pattern -- it needs only `torch` and the SALAD source, no Sionna, GPU, or LFS data -- and reports FIFO depth against a `legacy` reference leg. It is dual-purpose: it fails pre-patch and passes post-patch. `scripts/infra/diagnose_salad_student_convergence.py` was extended with a harness-mode feedback pattern. All touched files are ASCII-clean and `ruff check`-clean; some pre-existing untouched regions in the test files and the convergence script flag under the sandbox's ruff 0.15.13 (a version-skew multi-line `assert` style issue) and were left alone for a minimal diff.
+
+### Phase B Step 5 -- in-harness canary verification
+
+The fix was verified inside the real replay harness via a single-cell trace on TDL-D, before and after the fix, on both the `salad` and `olla` baselines, using `scripts/infra/trace_salad_controller_state.py --compare-init`. Three checks, all passing:
+
+* **HARQ accounting.** 135/140 -> 140/140 on both legs. The five previously-dropped real ACK/NACKs sit at slots 28, 68, 108, 148, 188 -- the first non-DL slot after each TDD period -- and are now consumed. The slot-28 detail confirms a genuine estimator update: the counter increments, `sinr_est` steps, and `integral_error` accumulates the BLER-target term.
+* **Headline BLER.** Production `empirical_bler` moved 0.157 -> 0.0714; the counterfactual cold-start leg moved 0.207 -> 0.0714. The two legs are now identical -- the cold-start value has "washed out," which is the correct signature of an estimator that converges -- and `integral_error_abs_max` roughly halved. **Note for Phase 4**: the post-fix 0.0714 is *below* the 0.1 BLER target -- mildly conservative, with the integral loop still ramping inside the 140-slot window. Any Phase 4 gate that asserts SALAD BLER near 0.1 on a 140-slot trace needs a tolerance band that admits this transient undershoot. Separately, `gap_closed_fraction` going negative (+0.23 -> -0.16) is *not* a regression: that metric measures estimate-versus-channel-truth, which was never SALAD's objective -- the student SINR is a latent control variable, not a channel estimate.
+* **OLLA byte-equality.** The `sha256sum` of the pre-fix and post-fix OLLA traces match -- the fix is provably inert for OLLA, as designed.
+
+### Phase C execution -- combined regeneration
+
+The regen-list builder `scripts/infra/build_sprint_9_7_phase_c_regen_list.py` -- modeled on the Sprint 9.5 Phase A builder but filtering `baseline_name in {salad, salad_cqi}` rather than by channel -- emits `scripts/infra/sprint_9_7_phase_c_regen_list.json` and carries a `--check` mode. The regen ran `01_generate_wheatley_csi.py +sweep=v1 --resume --regen-list ...`: it matched and deleted 8482 on-disk artifact pairs -- exactly two-thirds of the 12723 v1 scenarios, the `salad` + `salad_cqi` set -- while the 4241 `olla` scenarios were correctly resume-skipped. The smoke anchor was re-generated first (`--smoke`) so gate (g) byte-equality has a fresh reference. A second `--resume` run with no regen-list confirmed idempotence: 12723 already on disk, 0 to dispatch.
+
+**Benign warning, recorded so it is not re-investigated.** The regen emits a flood of `RuntimeWarning: overflow encountered in exp` from `third_party/salad/utils/interpolators.py:39` (`Sigmoid.__call__`). The `np.clip` on the following line catches it; it is SALAD's saturating sigmoid evaluating tail-MCS rows far from the SINR estimate. It is pre-existing, not introduced by the HARQ-pairing fix, and harmless -- the manifest wrote and gate (f) checksums passed. Optional, non-blocking Phase C hygiene: wrap the call in `np.errstate(over="ignore")` or add a `pyproject` `filterwarnings` entry.
+
+`check_dataset.py` on the re-frozen v1 manifest reported **12 PASS, 1 FAIL**. Gates a-l pass -- including the SALAD-dependent b, c, d, e, k, and gate (g) confirming the OLLA smoke shards are byte-equal -- which establishes that the fix and the regen are sound. Only gate (m), `m_three_way_separation_on_multirank_channels`, failed: "5/9 cells passed; 4 cell(s) below the 2/3 baseline threshold."
+
+### Gate (m) failure -- INERT versus SILENT, and a strength-0 RNG artifact
+
+The four failing cells are `tdl_c` / `tdl_d` x `ri_inflate` / `pmi_randomize`, each at 1/3. The per-cell report shows that on every one, `salad` and `salad_cqi` have `mean_diff = 0.0` with a *zero-width* CI `[0.0, 0.0]` at every strength leg -- `BLER_attacked == BLER_null` bit-for-bit on every paired sample. This is not an underpowered bootstrap; it is the attack having literally no effect.
+
+For a report-blind controller (vanilla SALAD), bit-identical empirical BLER is an un-maskable signature that the spatial attack never physically reached the transmission. SALAD's MCS is a deterministic function of `(num_allocated_re, harq_feedback)` only, and the harness sets `decoded` from the true per-layer SINR -- the controller cannot absorb a changed `decoded`. Bit-identical BLER implies bit-identical `decoded`, which implies neither the scheduled rank nor the applied precoder moved. On `ri_inflate` the inflated rank clamps straight back to the channel's useful-layer ceiling; on `pmi_randomize` a rank-1 / degenerate-codebook transmission has no precoder to randomize. OLLA's small (~0.03) effect on those same cells is OLLA *reading the perturbed report* -- a report-only perturbation, not a transmission change. By contrast, cdl_a passes all three attacks 3/3, with vanilla SALAD strongly responsive -- `ri_inflate` at `mean_diff = +0.89`. SALAD is emphatically not immune where the spatial attack physically perturbs a genuine multi-layer transmission.
+
+**Root cause of the gate failure.** The Sprint 9.3 gate (m) required at least 2 of 3 baselines to show a BLER-harm CI excluding zero on *every* cell. It conflated two distinct states -- INERT (the attack never reached the controller; structural immunity, which is *correct* and is exactly the paper's claim that a CQI-agnostic controller is immune to report-only tampering) and not-substantiated (which could be a real regression) -- and failed both. **This is not caused by the HARQ-pairing fix**: the bit-identical zero is invariant to it, because the attack feeds SALAD identical inputs on both legs regardless of how SALAD processes HARQ, and pre-fix SALAD would show the identical `mean_diff = 0.0` on these cells. Gate (m) is a Sprint 9.3-era gate, and this is plausibly its first run against a full v1 manifest -- a latent mis-specification surfaced by the regen rather than a regression.
+
+**Secondary finding.** Every baseline's `strength = 0` leg -- the no-perturbation control -- shows, for OLLA, a constant per-channel offset (~+0.057 on cdl_a, ~+0.035 on tdl_c, ~+0.032 on tdl_d) that the old gate *credited as attack harm*. Strength 0 is `attack@0`, not `null`; the offset is an RNG-stream divergence between the `null` and `attack@0` operator paths. SALAD's strength-0 legs are bit-identical, which incidentally re-confirms SALAD's report-blindness even there. The rewritten gate excludes `strength <= 0` from substantiation; the RNG-stream artifact itself is logged as a separate item for later investigation.
+
+### Gate (m) rewrite -- HARMED / INERT / ADAPTED / SILENT, with a causal cross-check
+
+Gate (m) was rewritten and integrated into `scripts/infra/check_dataset.py` -- the constants block, the gate function, and three new helpers (`_safe_strength`, `_scheduled_rank_signature_by_pair_key`, `_cell_transmission_perturbed`); the registry line and the shared BLER helpers are unchanged. The old `_GATE_M_MIN_BASELINES_PER_CELL` constant is removed and `_GATE_M_MIN_HARMABLE_BASELINES` is added.
+
+Per `(cell, baseline)`, over `strength > 0` legs only, the rewrite classifies:
+
+* **HARMED** -- some strength leg's paired-bootstrap 95% CI excludes zero.
+* **INERT** -- every per-pair difference is exactly `0.0` on every leg (bit-identical BLER).
+* **ADAPTED** -- reached (some per-pair difference is nonzero) but no leg's CI excludes zero: the controller responded and absorbed the attack. This is legitimate -- for example the now-converged SALAD damping `ri_deflate` through its HARQ loop, which is exactly what the `tdl_c` / `tdl_d` `ri_deflate` SALAD legs show.
+
+The causal cross-check is the regression net. `scheduled_rank` is set by the scheduler from the (possibly attacked) RI report *before* any controller picks an MCS, so it is baseline-independent. If `scheduled_rank` physically differs attacked-vs-null on a cell, the transmission changed for every baseline -- so an INERT baseline there is a contradiction (bit-identical BLER is impossible once `decoded` changes) and is reclassified **SILENT**, a genuine regression.
+
+A cell fails iff any baseline is SILENT (or indeterminate). The gate passes iff no cell has a SILENT baseline, *and* at least one `(cell, baseline)` is HARMED -- the spatial-attack surface is demonstrated, not merely asserted -- *and* at least `_GATE_M_MIN_HARMABLE_BASELINES` (= 2) of the three baselines are HARMED on some cell. That last condition carries the "three-way" content of the separation claim, but as a gate-level check rather than the old rigid per-cell quota.
+
+**The rewrite is self-validating on the four disputed cells**: it reads `scheduled_rank` itself. If those cells' `scheduled_rank` is bit-identical -- the report-only-no-op diagnosis -- SALAD and SALAD-CQI classify INERT and the gate passes; if `scheduled_rank` actually moved, they classify SILENT and the gate correctly still fails. The gate does not assume the diagnosis, it tests it. Known limitation, documented in the gate itself: `scheduled_rank` captures rank perturbation but not precoder perturbation, so for `pmi_randomize` the SILENT cross-check is inactive and the gate falls back to the bit-identical-BLER inference -- rigorous for vanilla SALAD as argued above, with SALAD-CQI's conditional report path the one soft spot. If a future schema revision exposes a per-layer-SINR or applied-precoder column, `_cell_transmission_perturbed` should be generalized to consume it.
+
+The integrated `check_dataset.py` compiles, is `ruff format`-clean, and `ruff check` reports only two pre-existing `RUF046` flags in unrelated gates (`gate_l` / `gate_n`), left alone under the established minimal-diff discipline. The diff is confined entirely to the gate (m) constants block and function.
+
+### Paper-narrative impact -- the spatial-attack surface is conditional on channel rank structure
+
+The core Sec. III claim -- vanilla SALAD's structural immunity to CSI-report tampering does *not* extend to rank/precoder decisions, and spatial attacks are part of its attack surface -- **holds, and is sharpened.** It is confirmed emphatically by cdl_a `ri_inflate` SALAD `mean_diff = +0.89`.
+
+The `tdl_c` / `tdl_d` zeros are not counterexamples. They are attack *no-ops* -- the operator could not perturb the scheduled transmission -- not controller *immunity*. On a rank-limited channel, `ri_inflate` clamps back to the useful-layer ceiling and `pmi_randomize` degenerates against a rank-1 codebook. The sharpened threat-model statement: SALAD's spatial-attack surface is conditional on the channel having the spatial degrees of freedom for the manipulation to alter the scheduled transmission. On rank-limited channels, RI/PMI tampering degenerates to report-only tampering, to which CQI-agnostic SALAD is structurally immune. This is a more precise -- and stronger -- claim than the unconditioned version.
+
+**Caveat for the results section**: do not channel-average spatial-attack effects. The `tdl` zeros would dilute the cdl_a effect and falsely suggest partial immunity. Report per-channel, or condition on attack efficacy (whether `scheduled_rank` moved), and state the conditionality explicitly rather than letting an average hide it.
+
+### Phase C / D status and remaining work
+
+Phase B is closed: vanilla SALAD's link-adaptation defect is root-caused at the source level, fixed, regression-tested (30 passed), and verified in-harness. Phase C is substantially complete: the combined regen ran, the manifest re-froze, and `check_dataset.py` is at 12 PASS with gate (m) rewritten and integrated. Remaining work:
+
+* Re-run `check_dataset.py` on the v1 manifest with the rewritten gate (m) -- expect 13 PASS, with the gate's verdict on the four disputed cells now carrying the specific INERT-versus-SILENT meaning.
+* Run `validate_v1.sh --mode accept` to re-validate and re-freeze v1. Its hard-assert is still the stale "7 PASS" from Sprint 8.3 -- the gate suite is now 13 gates, and the assertion needs updating.
+* Phase D: replay `02_run_attack_impact.py` against the re-frozen archive, re-run Phase 4 gates G1-G3, and re-run `10_make_paper_figures.py`. G3 pins the canonicalized-SVG / `fig_metadata.json` hash, and the Fig 3(a, d) SALAD curves change with the corrected controller, so they must be re-anchored.
+* Lower-priority hygiene: suppress the `interpolators.py:39` overflow warning, and investigate the strength-0 RNG-stream artifact.
+
+**Reconciliation note.** The "### Finding 2" subsection and the "### Deliverables summary" table earlier in this Sprint 9.7 section are now partly superseded. The table lists `src/link_adaptation/salad.py -- TeacherSINREstimator wiring`, `configs/baselines/salad.yaml -- teacher hyperparameters`, and `tests/integration/test_salad_teacher_fidelity.py` -- none of which were built, because Finding 2's root cause was refuted. The actual Phase B / Phase C deliverables are:
+
+```
+src/link_adaptation/salad.py                          Sprint 9.7 Phase B (HARQ-feedback-pairing fix; APPLIED)
+tests/unit/test_link_adaptation.py (extended)         Sprint 9.7 Phase B (2 HARQ-pairing regression tests)
+tests/unit/test_salad_cqi_adapter.py (extended)       Sprint 9.7 Phase B (2 HARQ-pairing regression tests, CQI)
+scripts/infra/diagnose_salad_harq_pairing.py          Sprint 9.7 Phase B (FIFO-depth diagnostic; pre/post dual-purpose)
+scripts/infra/diagnose_salad_student_convergence.py   Sprint 9.7 Phase B (harness-mode feedback pattern; extended)
+scripts/infra/trace_salad_controller_state.py         Sprint 9.7 Phase B (--compare-init in-harness canary)
+scripts/infra/build_sprint_9_7_phase_c_regen_list.py  Sprint 9.7 Phase C (salad + salad_cqi regen scope)
+scripts/infra/sprint_9_7_phase_c_regen_list.json      Sprint 9.7 Phase C (8482 ids = salad + salad_cqi shard set)
+scripts/infra/check_dataset.py (gate m rewrite)       Sprint 9.7 Phase C (INERT/HARMED/ADAPTED/SILENT taxonomy)
+```
+
 ### Sprint 9 closing gates (G4 / G5 / G6 / G7)
 
 The Phase 4 closing gates G1 / G2 / G3 (Sprint 7 above) continue to fire green against the v1.1 release archive `wheatley_csi_v1__1b3778971f57.json`, which is preserved in `release/` for exactly this purpose. Sprint 9 introduces four new closing gates that fire against the post-Sprint-9 release archive (G7 fires against the post-Sprint-9.2 source tree before any regen runs); Phase 4 closes for-real only when both gate sets are green.
