@@ -48,9 +48,20 @@ _target_: link_adaptation.salad.SALADCQILinkAdapter
 # Long-term BLER target tau. 0.1 matches Sionna SYS and the SALAD paper.
 bler_target: 0.1
 
-# Initial student SINR estimate gamma_tilde_0 in dB. SALAD's upstream
-# default; reasonable cold-start for sub-6 GHz.
-sinr_init_db: 10.0
+# Initial bias-correction term gamma_tilde_0 in dB. NOTE: for the
+# CQI adapter this parameter is the *correction offset*, NOT an
+# absolute cold-start SINR estimate -- SALADCQILinkAdapter computes
+# gamma_hat = gamma_rep + gamma_tilde, so a non-zero value here adds
+# a constant bias to the effective SINR on every slot. It must start
+# at 0.0; seeding it at 10.0 (the vanilla-SALAD cold-start value, see
+# configs/baselines/salad.yaml) inflates gamma_hat by 10 dB and
+# saturates ILLA's MCS selection. Sprint 9.5 Phase A RCA: this was
+# the residual gate (k) failure on urban_canyon_multiue -- the value
+# below was previously 10.0, copied from salad.yaml where the
+# parameter has different (absolute-estimate) semantics. See
+# src/link_adaptation/salad.py :: SALADCQILinkAdapter.__init__ and
+# the class docstring for the gamma_tilde contract.
+sinr_init_db: 0.0
 
 # Student learning rate at construction. SALAD's default is 1.0;
 # knowledge distillation (teacher-driven optimization) is disabled

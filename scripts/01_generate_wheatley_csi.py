@@ -1857,10 +1857,22 @@ def _build_controller(spec: ScenarioSpec, *, sigmoid_params: Any) -> Any:
     if name == "salad_cqi":
         from link_adaptation.salad import SALADCQILinkAdapter
 
+        # Sprint 9.5 Phase A RCA: SALAD-CQI's ``sinr_init_db`` is the
+        # initial bias-correction term ``gamma_tilde``, NOT an absolute
+        # cold-start SINR estimate (which is what the parameter means
+        # for vanilla SALADLinkAdapter). The CQI adapter computes
+        # ``gamma_hat = gamma_rep + gamma_tilde``; seeding gamma_tilde
+        # at 10.0 inflates the effective SINR by 10 dB on every slot
+        # and saturates ILLA's MCS selection. The correct default is
+        # 0.0 -- matching SALADCQILinkAdapter.__init__'s own default
+        # and the class docstring's contract. The fallback here is
+        # therefore 0.0 (NOT 10.0 as for vanilla SALAD above); the
+        # accompanying configs/baselines/salad_cqi.yaml fix changes
+        # the committed value from 10.0 to 0.0 as well.
         return SALADCQILinkAdapter(
             sigmoid_params=sigmoid_params,
             bler_target=float(cfg.get("bler_target", 0.1)),
-            sinr_init_db=float(cfg.get("sinr_init_db", 10.0)),
+            sinr_init_db=float(cfg.get("sinr_init_db", 0.0)),
             learning_rate_init=float(cfg.get("learning_rate_init", 1.0)),
             rho_calibration=float(cfg.get("rho_calibration", 0.25)),
             prob_probe=float(cfg.get("prob_probe", 0.15)),
