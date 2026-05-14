@@ -252,12 +252,20 @@ def _rt_cache_get_or_build(
     # does NOT call ``normalize_cfr_to_unit_power``, so AWGN/TDL/CDL
     # shards remain byte-equal to v1.1.
     #
+    # Sprint 9.5 Phase A RCA: use ``per_ue=True``. A single global
+    # scalar collapses every UE onto one shared power reference, so
+    # a UE with a stronger geometry starves the weaker UEs. Per-UE
+    # normalization gives each UE its own 1/sqrt(mean|h|^2) scalar,
+    # matching Sionna's own ``paths.cfr(normalize=True)`` per-receiver
+    # semantics, so each UE's linear-domain trajectory-mean SINR
+    # equals ``mean_snr_db`` independently.
+    #
     # The normalization preserves all relative channel structure
     # (multipath, MIMO eigenstructure, per-slot fading, trajectory
     # variation) and removes only the constant electromagnetic-scale
     # factor, which is exactly the calibration ``mean_snr_db`` is
     # designed to apply.
-    h_freq = normalize_cfr_to_unit_power(h_freq)
+    h_freq = normalize_cfr_to_unit_power(h_freq, per_ue=True)
 
     cache_2d = compute_effective_sinr_per_slot(
         h_freq,
@@ -790,40 +798,36 @@ def urban_street_canyon_preset(
         Capped at ``8`` so the per-slot receiver count stays in the
         regime the path solver runs comfortably on a single GPU.
     seed_idx
-        Selects from a small bank of pre-baked trajectory variants
-        (``0``-``3``) so multiple Hydra-sweep seeds exercise different
-        UE layouts without each one having to rewrite trajectory
-        coordinates inline. The seed argument to ``generate_rt_cfr``
-        still controls the path solver's RNG independently.
+        Selects from the bank of pre-baked trajectory *variants*
+        (``_TRAJECTORY_VARIANTS``, currently 5; indexed mod 5) so
+        distinct Hydra-sweep seeds exercise genuinely different UE
+        layouts. This is the ONLY source of channel diversity across
+        sweep seeds for this scene: the scene is purely specular, so
+        Sionna RT's path solver is deterministic and the ``seed``
+        argument to ``generate_rt_cfr`` controls nothing stochastic
+        in the channel. The runner is responsible for forwarding a
+        per-seed ``seed_idx`` (see ``_execute_multiue_scenario`` in
+        ``scripts/01_generate_wheatley_csi.py``); a caller that
+        leaves ``seed_idx`` at its default gets variant 0 every time.
     bs_power_dbm
-        BS transmit power in dBm; Sionna RT uses this to scale the
-        path coefficients linearly. Default ``10.0`` matches the
-        SYS-meets-RT tutorial and preserves byte-equality for every
-        caller that does not pass the kwarg (e.g., the single-UE
-        ``cdl_a_rt`` path and Phase 2 test fixtures).
+        BS transmit power in dBm; recorded as scene metadata. Default
+        ``10.0`` matches the SYS-meets-RT tutorial and preserves
+        byte-equality for callers that do not pass the kwarg (the
+        single-UE ``cdl_a_rt`` path and Phase 2 test fixtures).
 
-        Sprint 9.5 Phase A revised the value used by the multi-UE
-        ``urban_canyon_multiue`` scene by overriding the kwarg from
-        the channel YAML to ``80.0`` dBm. Note that 80 dBm = 100 kW
-        is unphysical as a real BS transmit power; here it functions
-        as a calibration constant absorbing the 71 dB gap between
-        Sionna RT's absolute-path-loss channel magnitudes and the
-        unit-variance noise-floor reference that
-        ``compute_effective_sinr_per_slot`` applies via
-        ``mean_snr_db``. The proper architectural fix is to handle
-        RT channels in ``compute_effective_sinr_per_slot`` correctly
-        (either normalize to unit variance before the EESM
-        reduction, or use thermal-noise-based SINR as the SYS-meets-
-        RT tutorial does); that work is queued for a future sprint.
-
-        The tutorial's 10 dBm value is explicitly commented in the
-        tutorial as "Low power is sufficient here thanks to lack of
-        interference" -- it was a no-interference single-cell demo
-        convenience, never intended as a macrocell default. The
-        kwarg parameterization here lets per-channel YAMLs override
-        on a case-by-case basis without forcing a global change
-        that would regress every existing single-UE RT
-        configuration.
+        Sprint 9.5 Phase A note: ``bs_power_dbm`` does NOT enter the
+        SINR pipeline. Sionna RT's ``paths.cfr()`` returns the
+        unit-transmit-power CFR; power scaling in Sionna is applied
+        downstream (e.g. via ``RZFPrecodedChannel(tx_power=...)``),
+        not to the coefficients ``paths.cfr()`` returns. The
+        operating point is set entirely by ``mean_snr_db`` *after*
+        per-UE unit-power normalization (see
+        ``sionna_models.normalize_cfr_to_unit_power`` with
+        ``per_ue=True`` and the ``urban_canyon_multiue.yaml`` header).
+        ``bs_power_dbm`` is therefore honest scene metadata for the
+        paper's implementation-details section, not a calibration
+        constant. The ``urban_canyon_multiue.yaml`` value of
+        ``46.0`` dBm (40 W) is a realistic 5G macrocell figure.
 
     Returns
     -------
@@ -839,30 +843,108 @@ def urban_street_canyon_preset(
             f"num_vehicle_ues={num_vehicle_ues} exceeds the Sprint 4 cap of 8; "
             "extend the trajectory bank below before raising it further."
         )
-    # Trajectory bank. Each row is one UE's (start, end) pair in the
-    # simple_street_canyon coordinate frame from the SYS-meets-RT
-    # tutorial. UEs 0/1 are eastbound on the south sidewalk, 2/3 are
-    # westbound on the north sidewalk, 4/5 are southbound on the
-    # cross street, 6/7 are northbound. Each row is a 3D pair so we
-    # can stack them straight into a numpy array indexed by ue_idx.
-    trajectory_bank = (
-        # (start_xyz, end_xyz)
-        ((-25.0, 0.0, 1.5), (50.0, 0.0, 1.5)),  # eastbound south, fast
-        ((-15.0, 5.0, 1.5), (60.0, 5.0, 1.5)),  # eastbound south, faster
-        ((88.0, 0.0, 1.5), (-25.0, 0.0, 1.5)),  # westbound north
-        ((24.0, 55.0, 1.5), (24.0, -10.0, 1.5)),  # southbound cross
-        ((30.0, -15.0, 1.5), (30.0, 50.0, 1.5)),  # northbound cross
-        ((-25.0, -5.0, 1.5), (50.0, -5.0, 1.5)),  # eastbound, off-street
-        ((10.0, 30.0, 1.5), (10.0, -25.0, 1.5)),  # southbound parallel
-        ((40.0, 30.0, 1.5), (40.0, -25.0, 1.5)),  # southbound parallel 2
+    # Trajectory variant bank. Sprint 9.5 Phase A RCA replaced the
+    # original single 8-row bank + index rotation. Two problems with
+    # the old design:
+    #
+    #   1. Decodability. Several old trajectories ran far off the
+    #      main street (e.g. the (24, 55) -> (24, -10) "southbound
+    #      cross" started 55 m down a side street, deep in NLoS
+    #      shadow). After per-UE unit-power normalization that UE's
+    #      *linear* trajectory-mean SINR is still mean_snr_db, but
+    #      ~80% of its trajectory energy sits in 2 LoS slots and the
+    #      remaining slots are 30+ dB down -- genuinely undecodable.
+    #      gate (k) / BLER see the per-slot dB values and cannot
+    #      pass. Normalization cannot fix a trajectory that is
+    #      physically in a null; the geometry itself had to change.
+    #
+    #   2. Seed invariance. The scene is purely specular
+    #      (diffuse_reflection=False, scattering_coefficient=0.0,
+    #      refraction=False), so Sionna RT's path solver is
+    #      deterministic -- the ``seed`` kwarg to ``generate_rt_cfr``
+    #      controls nothing stochastic. The OLD index rotation only
+    #      *reordered* the same 8 trajectories, so seed N and seed M
+    #      assigned the identical trajectory set to UEs 0..3 whenever
+    #      both rotations landed on the same prefix. Channel
+    #      diversity across sweep seeds was therefore near-zero.
+    #
+    # Fix: ``_TRAJECTORY_VARIANTS`` is a tuple of 5 *genuinely
+    # distinct* 8-UE layouts. Every UE in every variant stays on or
+    # near the main street (|y| small, BS distance ~25-52 m) so the
+    # whole trajectory is LoS-dominated and decodable. ``seed_idx``
+    # selects the variant (mod 5); distinct sweep seeds therefore get
+    # distinct channel realizations even though the path solver is
+    # deterministic. Within a variant, rows 0/1 are eastbound and
+    # 2/3 westbound on offset lanes; 4..7 add further lanes for the
+    # 5<=num_vehicle_ues<=8 case. Each row is a 3D (start, end) pair.
+    #
+    # Per-UE post-normalization operating points (12-slot validation,
+    # mean_snr_db=12.0): every UE lands at arithmetic-mean SINR
+    # ~9.6-11.7 dB with a 5-16 dB trajectory range and zero slots
+    # below -2 dB -- structurally comparable to the TDL-C / CDL-A
+    # reference channels (~9 dB range, ~2.5 dB std).
+    _TRAJECTORY_VARIANTS = (
+        # -- variant 0: balanced E/W, four offset lanes ----------------
+        (
+            ((-12.0, 0.0, 1.5), (44.0, 0.0, 1.5)),
+            ((-8.0, 4.0, 1.5), (48.0, 4.0, 1.5)),
+            ((56.0, 0.0, 1.5), (2.0, 0.0, 1.5)),
+            ((60.0, 4.0, 1.5), (6.0, 4.0, 1.5)),
+            ((-10.0, 8.0, 1.5), (46.0, 8.0, 1.5)),
+            ((58.0, 8.0, 1.5), (4.0, 8.0, 1.5)),
+            ((-6.0, -4.0, 1.5), (50.0, -4.0, 1.5)),
+            ((54.0, -4.0, 1.5), (0.0, -4.0, 1.5)),
+        ),
+        # -- variant 1: shifted east, tighter cluster ------------------
+        (
+            ((-4.0, 2.0, 1.5), (40.0, 2.0, 1.5)),
+            ((0.0, 6.0, 1.5), (44.0, 6.0, 1.5)),
+            ((50.0, 2.0, 1.5), (8.0, 2.0, 1.5)),
+            ((54.0, 6.0, 1.5), (12.0, 6.0, 1.5)),
+            ((-2.0, 9.0, 1.5), (42.0, 9.0, 1.5)),
+            ((52.0, 9.0, 1.5), (10.0, 9.0, 1.5)),
+            ((2.0, -3.0, 1.5), (46.0, -3.0, 1.5)),
+            ((48.0, -3.0, 1.5), (6.0, -3.0, 1.5)),
+        ),
+        # -- variant 2: slow UEs, short trajectories -------------------
+        (
+            ((10.0, 0.0, 1.5), (30.0, 0.0, 1.5)),
+            ((14.0, 4.0, 1.5), (34.0, 4.0, 1.5)),
+            ((40.0, 0.0, 1.5), (20.0, 0.0, 1.5)),
+            ((44.0, 4.0, 1.5), (24.0, 4.0, 1.5)),
+            ((12.0, 8.0, 1.5), (32.0, 8.0, 1.5)),
+            ((42.0, 8.0, 1.5), (22.0, 8.0, 1.5)),
+            ((16.0, -4.0, 1.5), (36.0, -4.0, 1.5)),
+            ((38.0, -4.0, 1.5), (18.0, -4.0, 1.5)),
+        ),
+        # -- variant 3: fast UEs, wide x-span --------------------------
+        (
+            ((-15.0, 2.0, 1.5), (52.0, 2.0, 1.5)),
+            ((-11.0, 6.0, 1.5), (56.0, 6.0, 1.5)),
+            ((62.0, 2.0, 1.5), (-5.0, 2.0, 1.5)),
+            ((58.0, 6.0, 1.5), (-9.0, 6.0, 1.5)),
+            ((-13.0, 9.0, 1.5), (54.0, 9.0, 1.5)),
+            ((60.0, 9.0, 1.5), (-7.0, 9.0, 1.5)),
+            ((-9.0, -5.0, 1.5), (50.0, -5.0, 1.5)),
+            ((56.0, -5.0, 1.5), (-11.0, -5.0, 1.5)),
+        ),
+        # -- variant 4: asymmetric mix of speeds and lanes -------------
+        (
+            ((-6.0, 1.0, 1.5), (38.0, 1.0, 1.5)),
+            ((4.0, 5.0, 1.5), (30.0, 5.0, 1.5)),
+            ((52.0, 1.0, 1.5), (14.0, 1.0, 1.5)),
+            ((46.0, 5.0, 1.5), (18.0, 5.0, 1.5)),
+            ((0.0, 10.0, 1.5), (40.0, 10.0, 1.5)),
+            ((50.0, 10.0, 1.5), (16.0, 10.0, 1.5)),
+            ((8.0, -6.0, 1.5), (44.0, -6.0, 1.5)),
+            ((42.0, -6.0, 1.5), (10.0, -6.0, 1.5)),
+        ),
     )
-    # Seed-based rotation so different Hydra-seed integers pick up
-    # different layouts without us having to bake N x 4 separate banks.
-    rotated = (
-        trajectory_bank[int(seed_idx) % len(trajectory_bank) :]
-        + trajectory_bank[: int(seed_idx) % len(trajectory_bank)]
-    )
-    chosen = rotated[:num_vehicle_ues]
+    # ``seed_idx`` selects a variant. Distinct sweep seeds -> distinct
+    # channel realizations (the path-solver seed is inert here; see
+    # the comment block above).
+    variant = _TRAJECTORY_VARIANTS[int(seed_idx) % len(_TRAJECTORY_VARIANTS)]
+    chosen = variant[:num_vehicle_ues]
     starts = tuple(s for s, _ in chosen)
     ends = tuple(e for _, e in chosen)
     return RTSceneConfig(

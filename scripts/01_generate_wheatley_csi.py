@@ -1225,12 +1225,24 @@ def _execute_multiue_scenario(
     # 10.0 dBm (the urban_street_canyon_preset factory's tutorial-
     # copy default) so any multi-UE channel YAML that does not
     # declare ``bs_power_dbm`` materializes byte-equivalent to its
-    # pre-Sprint-9.5 form. urban_canyon_multiue.yaml overrides to
-    # 46.0 dBm (40 W -- realistic 5G macrocell) to close the
-    # operating-SINR gap the Phase A diagnostic surfaced.
+    # pre-Sprint-9.5 form. urban_canyon_multiue.yaml declares
+    # 46.0 dBm (40 W -- realistic 5G macrocell) as honest scene
+    # metadata; it does NOT enter the SINR pipeline (see the
+    # urban_street_canyon_preset docstring and the channel YAML
+    # header).
     bs_power_dbm = float(spec.channel_cfg.get("bs_power_dbm", 10.0))
+    # Sprint 9.5 Phase A RCA: forward ``seed_idx`` so each sweep seed
+    # selects a distinct trajectory variant. The RT scene is purely
+    # specular, so the path solver is deterministic and the ``seed``
+    # kwarg to ``generate_rt_cfr`` provides NO channel diversity --
+    # the only way distinct sweep seeds produce distinct channel
+    # realizations is through the trajectory-variant bank, which
+    # ``urban_street_canyon_preset`` indexes by ``seed_idx`` (mod the
+    # number of variants). Without this, every seed of every
+    # urban_canyon_multiue cell shares one byte-identical channel.
     scene_config = urban_street_canyon_preset(
         num_vehicle_ues=int(spec.num_ues),
+        seed_idx=int(spec.seed),
         bs_power_dbm=bs_power_dbm,
     )
     resource_grid = _build_default_resource_grid()

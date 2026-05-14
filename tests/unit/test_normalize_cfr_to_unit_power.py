@@ -1,8 +1,21 @@
-"""Phase 4 Sprint 9.5 Phase A revised.
+"""Phase 4 Sprint 9.5 Phase A revised; re-revised for the per-UE mode.
 
 Unit tests for :func:`channel.sionna_models.normalize_cfr_to_unit_power`,
 the function that restores the unit-power contract for RT-driven CFRs
 before they enter :func:`compute_effective_sinr_per_slot`.
+
+The function has two modes:
+
+* ``per_ue=False`` (default, legacy) -- one global scalar over the
+  whole 7-D tensor. :class:`TestNormalizeCfrToUnitPower` pins this
+  contract; it is the mode every pre-existing caller and the Sprint
+  9.5 unit suite established.
+* ``per_ue=True`` -- one scalar per UE, reduced over every axis
+  except the UE axis. This is the mode the multi-UE RT cache fill
+  site (``sionna_rt_scenes._rt_cache_get_or_build``) now uses, after
+  the Sprint 9.5 Phase A RCA found that a single global scalar
+  collapses every UE onto one shared power reference.
+  :class:`TestNormalizeCfrPerUeMode` pins this contract.
 
 These tests exercise pure-tensor math; no Sionna RT / Sionna PHY /
 hardware install required. They run anywhere PyTorch is available and
@@ -53,7 +66,7 @@ class TestNormalizeCfrToUnitPower:
 
         This pins the byte-equality contract for PHY-driven callers:
         the AWGN/TDL/CDL CFRs entering the normalization path would
-        produce a near-identity rescale (scale ≈ 1.0 + epsilon), so
+        produce a near-identity rescale (scale ~ 1.0 + epsilon), so
         AWGN/TDL/CDL shards remain bit-equivalent to v1.1 as long as
         they bypass the normalization callsite entirely (which they
         do -- this test guards the contract, not the bypass).
@@ -68,7 +81,7 @@ class TestNormalizeCfrToUnitPower:
         normalizes to unit power, restoring the contract for
         :func:`compute_effective_sinr_per_slot`."""
         cfr = _make_complex_gaussian(_CANONICAL_SHAPE)
-        cfr_small = cfr * (10.0 ** (-70.0 / 20.0))  # mean(|h|^2) ≈ 1e-7
+        cfr_small = cfr * (10.0 ** (-70.0 / 20.0))  # mean(|h|^2) ~ 1e-7
         mean_pre = (cfr_small.real.square() + cfr_small.imag.square()).mean().item()
         assert mean_pre < 1e-6  # confirm pre-norm regime
 
@@ -129,13 +142,25 @@ class TestNormalizeCfrToUnitPower:
             )
 
     def test_per_ue_differentiation_preserved(self) -> None:
-        """Per-UE path-loss differences survive normalization.
+        """Legacy global mode preserves per-UE path-loss offsets.
 
-        Gate (l) Phase B requires per-UE differentiated CSI to
-        produce per-UE differentiated outcomes. The normalization
-        removes ONLY the global scale; per-UE relative power
-        differences (e.g., UE 0 farther from BS than UE 3) are
-        preserved as per-UE SINR differences.
+        This pins the ``per_ue=False`` (default) behavior: a single
+        global scalar rescales the whole tensor, so per-UE relative
+        power differences (e.g. UE 0 farther from the BS than UE 3)
+        survive as per-UE SINR offsets.
+
+        Note that the production multi-UE RT path does NOT use this
+        mode -- ``_rt_cache_get_or_build`` calls the function with
+        ``per_ue=True``, which deliberately equalizes the per-UE
+        linear-mean SINR (see
+        :meth:`TestNormalizeCfrPerUeMode.test_per_ue_mode_equalizes_per_ue_linear_mean`).
+        Under ``per_ue=True`` the per-UE differentiation that
+        downstream analysis sees comes from each UE's per-slot
+        trajectory/fading structure and from the attack operator,
+        not from a static per-UE mean offset. This test is retained
+        because the global mode is still the default and several
+        single-UE callers rely on it (for a single UE the two modes
+        coincide).
         """
         n_slots, n_ue = 40, 4
         shape = (n_slots, n_ue, 1, 1, 4, 14, 128)
@@ -152,7 +177,7 @@ class TestNormalizeCfrToUnitPower:
         for ue in range(n_ue - 1):
             delta_db = per_ue_means[ue + 1] - per_ue_means[ue]
             assert 1.5 < delta_db < 2.5, (
-                f"UE {ue}->{ue+1} SINR delta = {delta_db:.2f} dB; "
+                f"UE {ue}->{ue + 1} SINR delta = {delta_db:.2f} dB; "
                 f"expected ~2.0 dB matching path-loss spec."
             )
 
@@ -188,3 +213,153 @@ class TestNormalizeCfrToUnitPower:
         bad_shape = torch.zeros((10, 4, 1, 1, 4, 14), dtype=torch.complex128)  # 6-D
         with pytest.raises(ValueError, match="expects a 7-D CFR"):
             normalize_cfr_to_unit_power(bad_shape)
+
+
+class TestNormalizeCfrPerUeMode:
+    """Sprint 9.5 Phase A RCA: contract for ``per_ue=True``.
+
+    This is the mode the multi-UE RT cache fill site
+    (``sionna_rt_scenes._rt_cache_get_or_build``) uses. It normalizes
+    each UE independently so every UE's linear-domain trajectory-mean
+    effective SINR equals ``mean_snr_db``, instead of letting one
+    global scalar collapse every UE onto a shared power reference.
+    """
+
+    def test_per_ue_mode_equalizes_per_ue_linear_mean(self) -> None:
+        """Each UE's linear-domain trajectory-mean SINR equals
+        ``mean_snr_db``, regardless of its input power scale.
+
+        This is the core ``per_ue=True`` contract and the property
+        the multi-UE RT path depends on. We build a CFR with four
+        deliberately different per-UE power scales (12 dB total
+        spread); after per-UE normalization every UE must converge
+        to the *same* linear-mean operating point.
+        """
+        import math
+
+        n_slots, n_ue = 40, 4
+        shape = (n_slots, n_ue, 1, 1, 4, 14, 128)
+        cfr_base = _make_complex_gaussian(shape, seed=42)
+        # Spread per-UE power: UE 0 weakest .. UE 3 strongest, 4 dB steps.
+        per_ue_pl_db = torch.tensor([-72.0, -68.0, -64.0, -60.0], dtype=torch.float64)
+        per_ue_scale = (10.0 ** (per_ue_pl_db / 20.0)).view(1, n_ue, 1, 1, 1, 1, 1)
+        cfr = cfr_base * per_ue_scale
+
+        cfr_norm = normalize_cfr_to_unit_power(cfr, per_ue=True)
+        sinr = compute_effective_sinr_per_slot(cfr_norm, mean_snr_db=12.0)
+        sinr_t = torch.as_tensor(sinr, dtype=torch.float64)
+
+        for ue in range(n_ue):
+            lin = torch.pow(torch.tensor(10.0, dtype=torch.float64), sinr_t[:, ue] / 10.0)
+            lin_mean_db = 10.0 * math.log10(float(lin.mean()))
+            assert abs(lin_mean_db - 12.0) < 1e-4, (
+                f"UE {ue}: per-UE normalization should drive the linear "
+                f"trajectory-mean SINR to mean_snr_db=12.0; got "
+                f"{lin_mean_db:.5f} dB."
+            )
+
+    def test_per_ue_mode_matches_global_for_single_ue(self) -> None:
+        """For a single-UE CFR the two modes coincide.
+
+        Pins the docstring claim that ``per_ue`` is a no-op
+        distinction when ``num_ut == 1``: the per-UE reduction over
+        every-axis-except-the-UE-axis reduces the same elements the
+        global reduction does.
+        """
+        shape = (10, 1, 1, 1, 4, 14, 128)  # num_ut == 1
+        cfr = _make_complex_gaussian(shape, seed=3) * (10.0 ** (-65.0 / 20.0))
+        out_global = normalize_cfr_to_unit_power(cfr, per_ue=False)
+        out_per_ue = normalize_cfr_to_unit_power(cfr, per_ue=True)
+        assert torch.allclose(
+            out_global, out_per_ue, atol=1e-12, rtol=0.0
+        ), "per_ue=True and per_ue=False must produce the same output for a single-UE CFR."
+
+    def test_per_ue_mode_is_independent_per_ue_scalar(self) -> None:
+        """Within a UE the shift is constant; across UEs it differs.
+
+        ``per_ue=True`` applies one scalar per UE: the per-slot
+        relative structure inside each UE's slice is preserved
+        bit-equivalent (constant dB shift), but the shift magnitude
+        differs from UE to UE. The cross-UE variation of the shift
+        is exactly what distinguishes this mode from the global one,
+        which would apply an identical shift to every UE.
+        """
+        n_slots, n_ue = 40, 4
+        shape = (n_slots, n_ue, 1, 1, 4, 14, 128)
+        cfr_base = _make_complex_gaussian(shape, seed=42)
+        per_ue_pl_db = torch.tensor([-72.0, -68.0, -64.0, -60.0], dtype=torch.float64)
+        per_ue_scale = (10.0 ** (per_ue_pl_db / 20.0)).view(1, n_ue, 1, 1, 1, 1, 1)
+        cfr = cfr_base * per_ue_scale
+
+        # Disable the floor so we can read the raw shift.
+        sinr_pre = compute_effective_sinr_per_slot(cfr, mean_snr_db=12.0, eps_db=-200.0)
+        cfr_norm = normalize_cfr_to_unit_power(cfr, per_ue=True)
+        sinr_post = compute_effective_sinr_per_slot(cfr_norm, mean_snr_db=12.0, eps_db=-200.0)
+        delta = torch.as_tensor(sinr_post, dtype=torch.float64) - torch.as_tensor(
+            sinr_pre, dtype=torch.float64
+        )
+
+        # Within each UE: constant shift (scalar multiply).
+        for ue in range(n_ue):
+            assert float(delta[:, ue].std()) < 1e-5, (
+                f"UE {ue}: per-UE normalization should apply a constant "
+                f"dB shift within the UE; got std {float(delta[:, ue].std()):.3e}."
+            )
+        # Across UEs: the shift must differ -- the four UEs had a 12 dB
+        # path-loss spread, so the per-UE corrective shifts span ~12 dB.
+        per_ue_shift = [float(delta[:, ue].mean()) for ue in range(n_ue)]
+        shift_spread = max(per_ue_shift) - min(per_ue_shift)
+        assert shift_spread > 10.0, (
+            "per_ue=True must apply a different shift to each UE when the "
+            f"UEs have different input power; got shift spread "
+            f"{shift_spread:.2f} dB across {per_ue_shift}."
+        )
+
+    def test_per_ue_mode_zero_ue_passes_through(self) -> None:
+        """A single zero-channel UE passes through unchanged while
+        its non-zero neighbors are still normalized.
+
+        Pins the per-UE zero guard: a UE in a complete shadowing
+        null must not divide-by-zero or get amplified from numerical
+        dust; it passes through with scale 1.0 and the downstream
+        ``eps_db`` floor handles it. The other UEs in the same
+        tensor are unaffected and still reach unit power.
+        """
+        n_slots, n_ue = 10, 4
+        shape = (n_slots, n_ue, 1, 1, 4, 14, 128)
+        cfr = _make_complex_gaussian(shape, seed=7) * (10.0 ** (-70.0 / 20.0))
+        # UE 1 is a complete null.
+        cfr[:, 1] = 0.0
+
+        cfr_norm = normalize_cfr_to_unit_power(cfr, per_ue=True)
+
+        # The zero UE is returned byte-identical (scale forced to 1.0).
+        assert torch.equal(
+            cfr_norm[:, 1], cfr[:, 1]
+        ), "A zero-channel UE must pass through unchanged under per_ue=True."
+        # Every non-zero UE still reaches unit power independently.
+        for ue in (0, 2, 3):
+            mean_post = (
+                (cfr_norm[:, ue].real.square() + cfr_norm[:, ue].imag.square()).mean().item()
+            )
+            assert abs(mean_post - 1.0) < 1e-9, (
+                f"UE {ue}: a zero sibling UE must not perturb this UE's "
+                f"normalization; got mean|h|^2 = {mean_post:.3e}."
+            )
+
+    def test_per_ue_mode_preserves_dtype(self) -> None:
+        """``per_ue=True`` round-trips complex64 and complex128 and
+        reaches per-UE unit power in both."""
+        shape = (10, 4, 1, 1, 4, 14, 128)
+        for dtype in (torch.complex64, torch.complex128):
+            cfr = _make_complex_gaussian(shape, dtype=dtype)
+            cfr = cfr * (10.0 ** (-70.0 / 20.0))
+            cfr_norm = normalize_cfr_to_unit_power(cfr, per_ue=True)
+            assert cfr_norm.dtype == dtype
+            assert cfr_norm.shape == cfr.shape
+            tol = 1e-5 if dtype == torch.complex64 else 1e-9
+            for ue in range(4):
+                mean_post = (
+                    (cfr_norm[:, ue].real.square() + cfr_norm[:, ue].imag.square()).mean().item()
+                )
+                assert abs(mean_post - 1.0) < tol

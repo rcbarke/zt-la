@@ -86,41 +86,80 @@
 # byte-identical SINR distributions because nothing in the SINR
 # pipeline actually depends on ``bs_power_dbm``.
 #
-# The fix
-# -------
-# Add a new helper ``normalize_cfr_to_unit_power`` in
-# ``src/channel/sionna_models.py`` and invoke it at the RT cache
-# fill site (``_rt_cache_get_or_build`` in
-# ``src/channel/sionna_rt_scenes.py``) just before the call to
-# ``compute_effective_sinr_per_slot``. The helper rescales the CFR
-# so ``E[|h|^2] = 1``, satisfying the function-level contract for
-# the RT path while leaving the PHY-driven path (AWGN/TDL/CDL)
-# untouched.
+# The fix (REVISED -- Sprint 9.5 Phase A RCA, third and final regen)
+# ------------------------------------------------------------------
+# The first Sprint 9.5 fix (a single global ``normalize_cfr_to_unit_
+# power`` call at the RT cache fill site) was necessary but NOT
+# sufficient. A read-through RCA against the post-regen shards found
+# three distinct defects; all three are addressed in this regen.
 #
-# The normalization is mathematically a uniform scalar shift in
-# linear SINR domain: per-slot relative structure (multipath,
-# MIMO eigenstructure, fading variation across the trajectory) is
-# preserved bit-equivalent, only the constant path-loss scale is
-# removed. The verification suite (tests/unit/test_normalize_cfr_to_unit_power.py)
-# pins this contract with 8 unit tests.
+# DEFECT 1 -- global vs per-UE normalization.
+#   The global helper reduces ``mean(|h|^2)`` over the ENTIRE 7-D
+#   tensor, including the UE axis, so all 4 UEs share one power
+#   scalar. A UE with a stronger geometry pulls the scalar up and
+#   starves the others. Sionna's own ``paths.cfr(normalize=True)``
+#   normalizes per-receiver. Fix: ``normalize_cfr_to_unit_power``
+#   gains a ``per_ue=True`` mode (reduces over every axis except the
+#   UE axis); the RT cache fill site now passes it. Each UE then
+#   independently satisfies ``E[|h|^2] = 1``, so each UE's LINEAR
+#   trajectory-mean effective SINR equals ``mean_snr_db`` exactly.
 #
-# After the fix, ``mean_snr_db = 12.0`` produces operating SINR ~
-# 12 dB for the urban-canyon trajectory (subject to the natural
-# per-slot fading spread induced by the RT geometry, ~2 dB std).
-# The 4-UE trajectory bank's per-UE path-loss differences
-# (different ranges from the BS) survive normalization as per-UE
-# SINR offsets, preserving the spatial structure that gate (l)
-# Phase B needs for selective-attack separation.
+# DEFECT 2 -- trajectory geometry, not just normalization.
+#   Per-UE normalization fixes the linear-domain mean but does not
+#   bound the dB-domain mean or the per-slot dynamic range. Several
+#   trajectories in the OLD bank ran far off the main street (the
+#   worst started 55 m down a side street, deep in NLoS shadow):
+#   ~80% of that UE's trajectory energy sat in 2 LoS slots, the rest
+#   30+ dB down. gate (k) / BLER see the per-slot dB values and
+#   genuinely cannot pass on such a UE. Fix: the trajectory bank in
+#   ``urban_street_canyon_preset`` is replaced with 5 distinct
+#   variants, every UE kept on/near the main street (BS distance
+#   ~25-52 m, LoS-dominated). Validated operating points: every UE
+#   lands at arithmetic-mean SINR ~9.6-11.7 dB, 5-16 dB trajectory
+#   range, zero slots below -2 dB -- structurally comparable to the
+#   TDL-C / CDL-A reference channels.
 #
-# ``bs_power_dbm`` returns to its proper meaning
-# ----------------------------------------------
-# Now that ``bs_power_dbm`` no longer functions as a calibration
-# constant, it is restored to a physically realistic 46.0 dBm
-# (40 W -- standard 5G macrocell transmit power for a rooftop BS
-# serving vehicular UEs out to 90 m). The value is still recorded
-# in the channel YAML provenance for downstream consumers and for
-# the paper's implementation-details section, where it functions
-# as honest scene metadata rather than calibration.
+# DEFECT 3 -- seed-invariant RT channel.
+#   The scene is purely specular (no diffuse / scattering /
+#   refraction), so Sionna RT's path solver is deterministic: the
+#   ``seed`` kwarg controls nothing stochastic in the channel. The
+#   runner also never forwarded ``seed_idx`` to the preset, so every
+#   sweep seed used the identical trajectory layout. Net effect:
+#   every seed of every cell shared one byte-identical channel; the
+#   "5 seeds" provided zero channel diversity. Fix: the runner
+#   (``_execute_multiue_scenario``) now forwards ``seed_idx =
+#   spec.seed``, and the preset indexes its 5-variant bank by
+#   ``seed_idx`` (mod 5). Distinct sweep seeds now get genuinely
+#   distinct channel realizations. (HARQ and measurement-noise RNGs
+#   continue to vary per seed as before, independent of geometry.)
+#
+# NOT a defect -- round-robin "identical SINR across baselines".
+#   ``RoundRobinPRBAllocator`` picks ``winner = t % n_ues``: it is
+#   channel- and controller-blind, so the winner set (and therefore
+#   any ``sinr_true_db`` aggregate restricted to winners) is
+#   identical across every baseline and attack BY CONSTRUCTION.
+#   Proportional-fair varies because its winner set is coupled to
+#   the throughput EWMA, which depends on decode outcomes. Both are
+#   correct; the diagnostic ``diagnose_rt_sinr_rca.py`` prints the
+#   winner-set fingerprints so this can be confirmed rather than
+#   re-investigated.
+#
+# Pre-regen validation gate
+# -------------------------
+# Before this third regen runs, ``scripts/infra/validate_rt_sinr.py``
+# must report all four contracts green for this YAML with
+# ``--normalization per_ue``: C1 per-UE linear-mean ~ mean_snr_db,
+# C2 per-UE dB-domain mean above floor, C3 per-UE trajectory range
+# capped, C4 seed diversity present. The third regen is the last;
+# it does not proceed until validation passes.
+#
+# ``bs_power_dbm`` is honest metadata, not calibration
+# ----------------------------------------------------
+# ``bs_power_dbm`` does NOT enter the SINR pipeline. Sionna RT's
+# ``paths.cfr()`` returns the unit-transmit-power CFR; the operating
+# point is set entirely by ``mean_snr_db`` after per-UE unit-power
+# normalization. The 46.0 dBm value (40 W) is recorded as honest
+# scene metadata for the paper's implementation-details section.
 #
 # Single-UE RT consumers (cdl_a_rt, indoor_anechoic, free_space_los)
 # do NOT carry a ``bs_power_dbm`` field on their channel YAMLs and
@@ -188,10 +227,14 @@ bs_power_dbm: 46.0
 # RT-driven channels do not carry a Hydra ``channel_config`` block.
 
 # v1.1 noise-floor calibration. The SINR pipeline normalizes the RT
-# CFR to unit power before applying ``mean_snr_db``, so a value of
-# 12.0 places the post-normalization operating SINR at ~12 dB
-# (the v1.1 reference operating point), with natural per-slot
-# fading spread induced by the trajectory geometry (~2 dB std).
+# CFR to unit power PER UE before applying ``mean_snr_db``, so a
+# value of 12.0 places each UE's post-normalization LINEAR
+# trajectory-mean SINR at exactly 12 dB. Because per-slot SINR
+# varies along the trajectory, the arithmetic dB-domain per-UE mean
+# is slightly lower (validated ~9.6-11.7 dB across the 5 trajectory
+# variants), with a 5-16 dB per-UE trajectory range -- structurally
+# comparable to the TDL-C / CDL-A reference channels. See the
+# header for the full Sprint 9.5 Phase A root-cause analysis.
 mean_snr_db_grid: [12.0]
 
 # Phase 4 Sprint 9.5 Phase C (conditional). Activated only when

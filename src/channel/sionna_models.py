@@ -708,10 +708,11 @@ def _per_re_sinr_lin(h_freq: torch.Tensor, mean_snr_lin: float) -> torch.Tensor:
     return abs_sq_mean * float(mean_snr_lin)
 
 
-def normalize_cfr_to_unit_power(h_freq: torch.Tensor) -> torch.Tensor:
-    """Rescale a 7-D CFR so that ``E[|h|^2] == 1`` over the full tensor.
+def normalize_cfr_to_unit_power(h_freq: torch.Tensor, *, per_ue: bool = False) -> torch.Tensor:
+    """Rescale a 7-D CFR so that ``E[|h|^2] == 1``.
 
-    Sprint 9.5 Phase A revised. The function-level contract for
+    Sprint 9.5 Phase A revised; Sprint 9.5 Phase A *re-revised* to add
+    the ``per_ue`` mode. The function-level contract for
     :func:`compute_effective_sinr_per_slot` states that the channel
     must satisfy ``E[|h|^2] = 1`` so that ``mean_snr_db`` correctly
     parameterizes the operating SINR. This contract is satisfied by
@@ -723,6 +724,38 @@ def normalize_cfr_to_unit_power(h_freq: torch.Tensor) -> torch.Tensor:
     underflow floor (-60 dB by default) because
     ``mean(|h|^2) * mean_snr_lin`` underflows for typical
     urban-canyon geometries.
+
+    Two normalization modes
+    -----------------------
+    * ``per_ue=False`` (default, legacy) -- one scalar over the
+      *entire* 7-D tensor, including the UE axis. This collapses
+      every UE onto a single shared power reference; a UE that
+      happens to have a stronger geometry pulls the scalar up and
+      starves the weaker UEs. Retained as the default purely so the
+      Sprint 9.5 unit tests and any single-UE caller keep their
+      established behavior (for a single UE the two modes coincide).
+    * ``per_ue=True`` -- one scalar *per UE*, reduced over every
+      axis except the UE axis (``dim=1``). This is the mode the
+      multi-UE RT path must use: it matches Sionna's own
+      ``paths.cfr(normalize=True)``, which normalizes per-receiver
+      (it reduces over ``axis=(1,3,4,5)`` of its ``[num_rx, num_tx,
+      ...]`` layout and leaves the receiver axis un-reduced). Under
+      this mode every UE independently satisfies ``E[|h|^2] = 1``
+      over its own trajectory, so the *linear* time-average of each
+      UE's per-slot effective SINR equals ``mean_snr_db`` exactly.
+
+    Important caveat (Sprint 9.5 Phase A RCA): ``per_ue=True`` makes
+    the *linear-domain* trajectory mean equal ``mean_snr_db`` for
+    every UE, but it does NOT bound the *arithmetic dB-domain* mean
+    or the per-slot dynamic range. A UE whose trajectory runs
+    through deep NLoS shadow still concentrates its energy in a few
+    LoS slots; its dB-domain mean can sit far below ``mean_snr_db``
+    even after per-UE normalization. Keeping every UE in a
+    decodable regime is the responsibility of the *trajectory
+    geometry* (see ``urban_street_canyon_preset``), not of this
+    function. Normalization fixes the power *reference*; it cannot
+    fix a trajectory that genuinely spends most of its slots in a
+    propagation null.
 
     The normalization preserves:
       * relative path delays and Doppler structure
@@ -746,14 +779,26 @@ def normalize_cfr_to_unit_power(h_freq: torch.Tensor) -> torch.Tensor:
     h_freq
         7-D complex CFR with the canonical layout described by
         :data:`CFR_SHAPE_DOC`. Typically the output of
-        :func:`channel.sionna_rt_scenes.generate_rt_cfr`.
+        :func:`channel.sionna_rt_scenes.generate_rt_cfr`. Accepts
+        either a ``torch.Tensor`` or a ``numpy.ndarray``; the return
+        value matches the input type. (The Sprint 5 RT cache tests
+        stub ``generate_rt_cfr`` with a numpy-returning fake, so the
+        RT cache fill site must tolerate both.)
+    per_ue
+        If ``True``, normalize each UE independently (one scalar per
+        ``num_ut`` index). If ``False`` (default), use a single
+        global scalar over the whole tensor. See the mode discussion
+        above. For a single-UE CFR the two modes are identical.
 
     Returns
     -------
-    torch.Tensor
-        Rescaled CFR with the same shape and dtype as ``h_freq``,
-        satisfying ``mean(|h_normalized|^2) == 1`` over the full
-        tensor (subject to floating-point precision).
+    torch.Tensor or numpy.ndarray
+        Rescaled CFR with the same shape, dtype, and container type
+        as ``h_freq``. With ``per_ue=False`` it satisfies
+        ``mean(|h_normalized|^2) == 1`` over the full tensor; with
+        ``per_ue=True`` it satisfies ``mean(|h_normalized|^2) == 1``
+        independently for every UE slice (both subject to
+        floating-point precision).
 
     Raises
     ------
@@ -769,21 +814,60 @@ def normalize_cfr_to_unit_power(h_freq: torch.Tensor) -> torch.Tensor:
     ``h_freq`` straight to :func:`compute_effective_sinr_per_slot`
     unmodified, so AWGN/TDL/CDL shards remain byte-equal to v1.1.
     """
+    import numpy as _np
     import torch as _torch
 
-    if h_freq.dim() != CANONICAL_CFR_NDIM:
+    # Accept either a torch tensor or a numpy array. The RT cache
+    # fill site (``_rt_cache_get_or_build``) passes whatever
+    # ``generate_rt_cfr`` returns; the real implementation returns a
+    # torch tensor, but the Sprint 5 cache tests stub
+    # ``generate_rt_cfr`` with a numpy-returning fake. We normalize
+    # internally on a tensor and return the SAME type the caller
+    # passed in, so both production and the test doubles work and
+    # the dtype/precision contract is preserved either way.
+    _was_numpy = isinstance(h_freq, _np.ndarray)
+    _h = _torch.as_tensor(h_freq) if _was_numpy else h_freq
+
+    if _h.dim() != CANONICAL_CFR_NDIM:
         raise ValueError(
             f"normalize_cfr_to_unit_power expects a {CANONICAL_CFR_NDIM}-D "
-            f"CFR with layout {CFR_SHAPE_DOC}; got {h_freq.dim()}-D shape "
-            f"{tuple(h_freq.shape)}."
+            f"CFR with layout {CFR_SHAPE_DOC}; got {_h.dim()}-D shape "
+            f"{tuple(_h.shape)}."
         )
 
-    # Compute the mean |h|^2 over every element of the tensor. Use a
-    # float64 accumulator so we do not lose precision when the input
-    # magnitudes are very small (which is exactly the regime Sionna
-    # RT produces). The final scaling preserves the input dtype.
-    abs_sq = h_freq.real.square() + h_freq.imag.square()
-    mean_abs_sq = abs_sq.to(_torch.float64).mean()
+    def _result(out: _torch.Tensor) -> torch.Tensor:
+        # Return numpy if the caller passed numpy, torch otherwise.
+        return out.numpy() if _was_numpy else out
+
+    # Compute mean |h|^2 in a float64 accumulator so we do not lose
+    # precision when the input magnitudes are very small (which is
+    # exactly the regime Sionna RT produces). ``abs().square()``
+    # works uniformly for complex tensors (the real CFR case) and
+    # for real-dtype tensors (the Sprint 5 cache test doubles stub
+    # ``generate_rt_cfr`` with a real-valued numpy array). The final
+    # scaling preserves the input dtype.
+    abs_sq = _h.abs().square().to(_torch.float64)
+
+    if per_ue:
+        # Per-UE mode: reduce over every axis EXCEPT the UE axis
+        # (dim=1) so each UE gets its own 1/sqrt(mean|h|^2) scalar.
+        # keepdim=True lets the [1, num_ut, 1, 1, 1, 1, 1] scale
+        # broadcast straight back against the 7-D CFR.
+        mean_abs_sq = abs_sq.mean(dim=(0, 2, 3, 4, 5, 6), keepdim=True)
+        # Guard pathologically zero per-UE channels (a UE in a
+        # complete shadowing null). Clamp the divisor so those UEs
+        # pass through unscaled; the downstream eps_db clamp in
+        # compute_effective_sinr_per_slot then pins their SINR to
+        # the floor, which is the correct semantics.
+        safe = _torch.clamp(mean_abs_sq, min=1e-30)
+        scale = (1.0 / safe.sqrt()).to(_h.real.dtype)
+        # Where a UE was exactly zero, force scale 1.0 (no-op) so we
+        # never amplify numerical dust into a spurious channel.
+        scale = _torch.where(mean_abs_sq > 0.0, scale, _torch.ones_like(scale))
+        return _result(_h * scale)
+
+    # Legacy global mode: one scalar over the whole tensor.
+    mean_abs_sq = abs_sq.mean()
 
     # Guard against a pathologically zero channel (e.g., a UE in a
     # complete shadowing null). A zero channel produces zero output
@@ -792,14 +876,14 @@ def normalize_cfr_to_unit_power(h_freq: torch.Tensor) -> torch.Tensor:
     # compute_effective_sinr_per_slot will catch this case and pin
     # the SINR to the floor, which is the correct semantics.
     if float(mean_abs_sq) <= 0.0:
-        return h_freq
+        return _result(_h)
 
     # Apply 1/sqrt(mean(|h|^2)) so that the normalized channel
     # satisfies mean(|h_normalized|^2) == 1. The scalar is computed
     # in float64 and cast back to the channel's dtype to preserve
     # the input precision contract.
-    scale = (1.0 / mean_abs_sq.sqrt()).to(h_freq.real.dtype)
-    return h_freq * scale
+    scale = (1.0 / mean_abs_sq.sqrt()).to(_h.real.dtype)
+    return _result(_h * scale)
 
 
 def compute_effective_sinr_per_slot(
