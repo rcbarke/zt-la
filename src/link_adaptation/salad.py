@@ -310,10 +310,23 @@ class SALADLinkAdapter:
 
         scheduled = self._scalarize_num_allocated_re(num_allocated_re) > 0
         if not scheduled:
-            # Not scheduled: SALAD's per-slot per-UE state must not
-            # advance, otherwise its mcs_unackned list would grow
-            # without an upstream HARQ ever resolving the entry.
-            # Return the fill MCS but keep state quiescent.
+            # Not scheduled: no MCS is transmitted this slot, so SALAD
+            # must NOT run _mcs_selection or append a new entry to
+            # mcs_unackned. But the offline runner's delta=1 HARQ carry
+            # can still hand us a *real* ACK/NACK here -- the outcome of
+            # the most recent scheduled transmission, delivered on the
+            # following slot. When that following slot is a non-DL
+            # ("S"/"U") TDD slot, this branch is the only place that
+            # feedback is ever offered: the runner overwrites
+            # state.last_harq_feedback with MISSING (-1) once this slot
+            # is stepped. Dropping it (the historical behaviour) leaves
+            # one mcs_unackned entry unresolved every TDD period, so the
+            # FIFO grows unbounded and SALAD._process_harq_feedback --
+            # which pairs is_nack with mcs_unackned[:len(is_nack)], the
+            # OLDEST entries -- attributes every later HARQ outcome to a
+            # progressively staler MCS. So we consume it here, running
+            # only the feedback half of SALAD's update.
+            self._consume_unscheduled_harq(harq_feedback)
             return self._wrap_mcs(self._fill_mcs_value)
 
         is_nack_list = self._harq_to_is_nack_list(harq_feedback)
@@ -330,6 +343,56 @@ class SALADLinkAdapter:
         self._last_mcs_5g_nr = mcs_5g_nr
 
         return self._wrap_mcs(mcs_5g_nr)
+
+    # ------------------------------------------------------------------
+    # Unscheduled-slot HARQ handling
+    # ------------------------------------------------------------------
+
+    def _consume_unscheduled_harq(self, harq_feedback: int | torch.Tensor) -> None:
+        """Resolve a HARQ outcome that arrives on a non-scheduled slot.
+
+        This runs the *feedback half* of :meth:`SALAD.__call__` -- the
+        SINR-estimator update, integral-error update and ACK/NACK
+        history update performed by
+        :meth:`SALAD._process_harq_feedback` -- and then pops the
+        resolved entries from ``mcs_unackned``. It deliberately does
+        NOT run ``_mcs_selection`` or append a new ``mcs_unackned``
+        entry: nothing is transmitted on a non-scheduled slot.
+
+        Splitting the feedback half off like this keeps SALAD's FIFO
+        invariant intact (each transmitted MCS is resolved by exactly
+        one ACK/NACK, in order) without mutating the vendored SALAD
+        source. ``MISSING`` (-1) feedback converts to an empty
+        ``is_nack`` list and is a no-op, so the common case (a non-DL
+        slot carrying nothing) costs nothing.
+        """
+        is_nack_list = self._harq_to_is_nack_list(harq_feedback)
+        if not is_nack_list:
+            return
+        salad = self._salad
+        if len(is_nack_list) > len(salad.mcs_unackned):
+            raise ValueError(
+                "unscheduled HARQ feedback exceeds the unacknowledged-MCS "
+                f"FIFO depth: len(is_nack)={len(is_nack_list)}, "
+                f"len(mcs_unackned)={len(salad.mcs_unackned)}. The runner's "
+                "HARQ carry is out of sync with SALAD's transmission record."
+            )
+        self._run_harq_feedback_update(is_nack_list)
+        # Pop the resolved entries, mirroring the
+        # ``mcs_unackned[len(is_nack):]`` slice in SALAD.__call__ -- but
+        # without the trailing ``+ [mcs]`` append, since no MCS is
+        # selected on a non-scheduled slot.
+        salad.mcs_unackned = salad.mcs_unackned[len(is_nack_list) :]
+
+    def _run_harq_feedback_update(self, is_nack_list: list[int]) -> None:
+        """Run :meth:`SALAD._process_harq_feedback` for resolved HARQ.
+
+        Vanilla SALAD's student estimator works in absolute SINR, so
+        no transient offset is needed here. :class:`SALADCQILinkAdapter`
+        overrides this to apply the ``gamma_rep`` shift, exactly as its
+        scheduled path does.
+        """
+        self._salad._process_harq_feedback(is_nack_list)
 
     # ------------------------------------------------------------------
     # Coercion helpers (numpy/python <-> torch)
@@ -632,11 +695,18 @@ class SALADCQILinkAdapter(SALADLinkAdapter):
 
         scheduled = self._scalarize_num_allocated_re(num_allocated_re) > 0
         if not scheduled:
-            # State must stay quiescent on unscheduled slots: no
-            # SALAD call, no offset rotation, no RNG consumption.
-            # We deliberately do NOT update ``_last_offset_applied_db``
-            # because no MCS was selected at this slot's gamma_rep --
-            # the cache reflects the most recent *applied* offset.
+            # No MCS is transmitted on an unscheduled slot, so there is
+            # no _mcs_selection, no offset rotation and no probing-RNG
+            # consumption -- and ``_last_offset_applied_db`` is left
+            # untouched (it reflects the most recent *applied* offset).
+            # But a real HARQ outcome for the previous scheduled
+            # transmission can still be carried here, and it must be
+            # consumed: see SALADLinkAdapter.select_mcs and
+            # _consume_unscheduled_harq for why dropping it desyncs
+            # SALAD's mcs_unackned FIFO. The _run_harq_feedback_update
+            # override below replays the feedback half under the
+            # gamma_rep offset that transmission was selected with.
+            self._consume_unscheduled_harq(harq_feedback)
             return self._wrap_mcs(self._fill_mcs_value)
 
         # Resolve the offset. ``None`` means re-use the last applied
@@ -668,6 +738,31 @@ class SALADCQILinkAdapter(SALADLinkAdapter):
         mcs_5g_nr = int(self._sigmoid_params.mcs_index[mcs_row])
         self._last_mcs_5g_nr = mcs_5g_nr
         return self._wrap_mcs(mcs_5g_nr)
+
+    def _run_harq_feedback_update(self, is_nack_list: list[int]) -> None:
+        """Replay SALAD's feedback half under the ``gamma_rep`` offset.
+
+        The student-estimator gradient step inside
+        :meth:`SALAD._process_harq_feedback` is evaluated at
+        ``self._student.sinr``. On a scheduled slot :meth:`select_mcs`
+        transiently shifts the student to the effective SINR
+        (``gamma_rep + gamma_tilde``) for exactly that reason. A HARQ
+        outcome arriving on a non-scheduled slot belongs to the most
+        recent scheduled transmission, which was selected under
+        ``self._last_offset_applied_db`` -- so we replay the feedback
+        half under that same offset, then restore the bare
+        ``gamma_tilde``. The try/finally guarantees the student is
+        restored even if SALAD raises mid-update, matching the
+        exception-safety contract of the scheduled path.
+        """
+        applied_offset = float(self._last_offset_applied_db)
+        if applied_offset != 0.0:
+            self._student.sinr = float(self._student.sinr) + applied_offset
+        try:
+            self._salad._process_harq_feedback(is_nack_list)
+        finally:
+            if applied_offset != 0.0:
+                self._student.sinr = float(self._student.sinr) - applied_offset
 
 
 # ---------------------------------------------------------------------------

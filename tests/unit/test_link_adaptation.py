@@ -712,3 +712,130 @@ def test_salad_does_not_advance_mcs_unackned_when_not_scheduled(
         )
 
     assert len(adapter._salad.mcs_unackned) == initial_len
+
+
+# ---------------------------------------------------------------------------
+# Non-scheduled slot HARQ consumption (Sprint 9.7 Phase B)
+#
+# The two tests above guard the "non-scheduled slot carrying MISSING
+# feedback" case. The offline runner's TDD pattern also produces a
+# distinct case: the HARQ outcome of the LAST DL slot of every TDD
+# period is delivered (via the runner's delta=1 carry,
+# ``state.last_harq_feedback``) to the FIRST non-DL slot of the gap.
+# That carried value is a *real* ACK/NACK, not MISSING. ``select_mcs``
+# must consume it -- running only the feedback half of SALAD's update
+# and popping the resolved ``mcs_unackned`` entry -- because the
+# runner overwrites the carry with MISSING once that slot is stepped.
+#
+# Dropping it (the pre-Sprint-9.7 behaviour) left one ``mcs_unackned``
+# entry unresolved per period; the FIFO grew without bound and
+# ``SALAD._process_harq_feedback`` -- which pairs ``is_nack`` with
+# ``mcs_unackned[:len(is_nack)]``, the OLDEST entries -- then attributed
+# every later HARQ outcome to a progressively staler MCS, corrupting
+# the student-SINR gradient and the bias-score history.
+# ---------------------------------------------------------------------------
+
+
+#: The offline runner's TDD slot pattern -- see
+#: ``src/harness/offline_runner.py`` ``SchedulingConfig.tdd_pattern``.
+#: 28 DL + 1 special + 11 UL, period 40. SALAD's adapter is only
+#: invoked-with-effect on the "D" slots.
+_TDD_PATTERN: tuple[str, ...] = ("D",) * 28 + ("S",) + ("U",) * 11
+
+
+@pytestmark_salad
+def test_salad_consumes_real_harq_on_non_scheduled_slot(
+    salad_pdsch_table1_cbs2000: SaladSigmoidParams,
+) -> None:
+    """A non-scheduled slot carrying a real ACK/NACK must resolve a
+    pending ``mcs_unackned`` entry instead of dropping the feedback.
+
+    Regression target: the pre-Sprint-9.7 ``select_mcs`` early-return
+    discarded ``harq_feedback`` on every non-scheduled slot, so the
+    HARQ outcome of the last DL slot of each TDD period was lost.
+    """
+    from link_adaptation.salad import SALADLinkAdapter
+
+    adapter = SALADLinkAdapter(sigmoid_params=salad_pdsch_table1_cbs2000, seed=0)
+
+    # Prime one scheduled slot: SALAD selects + queues one MCS.
+    adapter.select_mcs(
+        num_allocated_re=100,
+        sinr_eff_db_reported=5.0,
+        harq_feedback=-1,  # MISSING -- nothing in flight yet
+    )
+    assert len(adapter._salad.mcs_unackned) == 1
+    assert adapter.n_acks_seen == 0
+
+    # A non-scheduled slot carrying the real ACK for that transmission
+    # (exactly what the runner's delta=1 carry delivers on the first
+    # non-DL slot of a TDD gap). It must be consumed.
+    adapter.select_mcs(
+        num_allocated_re=0,  # not scheduled
+        sinr_eff_db_reported=5.0,
+        harq_feedback=1,  # ACK for the primed slot's transmission
+    )
+    assert (
+        adapter.n_acks_seen == 1
+    ), "A real ACK carried on a non-scheduled slot must be consumed, not dropped."
+    # The pending entry is resolved and popped; no new MCS is appended
+    # because nothing is transmitted on a non-scheduled slot.
+    assert len(adapter._salad.mcs_unackned) == 0, (
+        "Consuming the carried HARQ must pop the resolved mcs_unackned "
+        "entry without appending a new one."
+    )
+
+
+@pytestmark_salad
+def test_salad_mcs_unackned_bounded_under_tdd_pattern(
+    salad_pdsch_table1_cbs2000: SaladSigmoidParams,
+) -> None:
+    """Driven through the runner's real TDD pattern with a delta=1
+    HARQ carry, SALAD's ``mcs_unackned`` FIFO must stay bounded at 1.
+
+    This is the end-to-end regression test for the Sprint 9.7 Phase B
+    feedback-pairing desync. Pre-fix the FIFO grew by one entry every
+    40-slot period (reaching depth 5 over a 200-slot shard); post-fix
+    it is resolved every slot and every DL transmission's HARQ outcome
+    reaches SALAD exactly once.
+    """
+    from link_adaptation.salad import SALADLinkAdapter
+
+    adapter = SALADLinkAdapter(
+        sigmoid_params=salad_pdsch_table1_cbs2000,
+        sinr_init_db=10.0,
+        seed=17,
+    )
+    rng = np.random.default_rng(99)
+
+    n_slots = 200  # one offline-runner shard == 5 TDD periods
+    last_harq = -1
+    fifo_depths: list[int] = []
+    n_dl_slots = 0
+    for t in range(n_slots):
+        is_dl = _TDD_PATTERN[t % len(_TDD_PATTERN)] == "D"
+        adapter.select_mcs(
+            num_allocated_re=100 if is_dl else 0,
+            sinr_eff_db_reported=15.0,
+            harq_feedback=int(last_harq),
+        )
+        fifo_depths.append(len(adapter._salad.mcs_unackned))
+        if is_dl:
+            n_dl_slots += 1
+            # The runner draws a Bernoulli HARQ outcome on DL slots and
+            # carries it forward; non-DL slots carry MISSING (-1).
+            last_harq = int(rng.random() > 0.1)
+        else:
+            last_harq = -1
+
+    assert max(fifo_depths) == 1, (
+        f"mcs_unackned must stay bounded at 1 under the TDD pattern; "
+        f"observed max depth {max(fifo_depths)} (pre-fix this grew "
+        f"unbounded, ~1 per TDD period)."
+    )
+    # Every DL transmission's HARQ outcome must reach SALAD exactly once.
+    assert adapter.n_acks_seen + adapter.n_nacks_seen == n_dl_slots, (
+        f"SALAD saw {adapter.n_acks_seen + adapter.n_nacks_seen} HARQ "
+        f"outcomes but {n_dl_slots} DL slots were transmitted; the "
+        f"per-period last-DL-slot outcome is being dropped."
+    )

@@ -667,3 +667,127 @@ def test_cqi_unscheduled_slot_does_not_advance_state(
     assert (
         int(cqi.last_mcs) == last_mcs_after_scheduled
     ), "Unscheduled slots must not modify last_mcs."
+
+
+# ---------------------------------------------------------------------------
+# Non-scheduled slot HARQ consumption (Sprint 9.7 Phase B)
+#
+# ``test_cqi_unscheduled_slot_does_not_advance_state`` above covers the
+# non-scheduled + MISSING-feedback case. The runner's TDD pattern also
+# delivers a *real* ACK/NACK -- the outcome of the last DL slot of each
+# period -- to the first non-DL slot of the gap. SALAD-CQI must consume
+# it, just like vanilla SALAD, or its student estimator (gamma_tilde)
+# is fed a desynced ``mcs_unackned`` FIFO. Because the gradient step
+# inside ``SALAD._process_harq_feedback`` is evaluated at the student
+# SINR, the CQI variant replays that feedback half under the
+# ``gamma_rep`` offset the transmission was selected with -- see
+# ``SALADCQILinkAdapter._run_harq_feedback_update``.
+# ---------------------------------------------------------------------------
+
+
+#: The offline runner's TDD slot pattern (28 DL + 1 special + 11 UL).
+_TDD_PATTERN: tuple[str, ...] = ("D",) * 28 + ("S",) + ("U",) * 11
+
+
+def test_cqi_consumes_real_harq_on_non_scheduled_slot(
+    salad_pdsch_table1_cbs2000: SaladSigmoidParams,
+) -> None:
+    """A non-scheduled slot carrying a real ACK/NACK must resolve a
+    pending ``mcs_unackned`` entry and update the student estimator.
+
+    Regression target: the pre-Sprint-9.7 CQI ``select_mcs``
+    early-return discarded ``harq_feedback`` on non-scheduled slots,
+    so the gamma_tilde student never saw the per-period last-DL-slot
+    outcome.
+    """
+    if not _HAVE_SALAD:
+        pytest.skip("third_party/salad/ not initialized")
+
+    from link_adaptation.salad import SALADCQILinkAdapter
+
+    cqi = SALADCQILinkAdapter(
+        sigmoid_params=salad_pdsch_table1_cbs2000,
+        bler_target=0.1,
+        sinr_init_db=0.0,  # gamma_tilde cold-start
+        seed=SEED,
+    )
+
+    # Prime one scheduled slot so an MCS is queued and an offset is
+    # applied; capture the bare gamma_tilde afterwards.
+    cqi.select_mcs(
+        num_allocated_re=NUM_RE,
+        sinr_eff_db_reported=CONST_GAMMA_REP_DB,
+        harq_feedback=-1,
+    )
+    assert len(cqi._salad.mcs_unackned) == 1
+    gamma_tilde_before = float(cqi._student.sinr)
+
+    # A non-scheduled slot carrying the real NACK for that
+    # transmission. It must be consumed: the entry is popped and the
+    # student gamma_tilde takes its gradient step.
+    cqi.select_mcs(
+        num_allocated_re=0,  # not scheduled
+        sinr_eff_db_reported=CONST_GAMMA_REP_DB,
+        harq_feedback=0,  # NACK for the primed slot's transmission
+    )
+    assert cqi.n_nacks_seen == 1, "A real NACK carried on a non-scheduled slot must be consumed."
+    assert len(cqi._salad.mcs_unackned) == 0, (
+        "Consuming the carried HARQ must pop the resolved mcs_unackned "
+        "entry without appending a new one."
+    )
+    assert float(cqi._student.sinr) != gamma_tilde_before, (
+        "The student gamma_tilde must take its gradient step when a "
+        "real HARQ outcome is consumed on a non-scheduled slot."
+    )
+    # The offset cache must still reflect the last *applied* offset --
+    # the non-scheduled slot applies no new offset of its own.
+    assert float(cqi.last_offset_applied_db) == CONST_GAMMA_REP_DB
+
+
+def test_cqi_mcs_unackned_bounded_under_tdd_pattern(
+    salad_pdsch_table1_cbs2000: SaladSigmoidParams,
+) -> None:
+    """Driven through the runner's TDD pattern with a delta=1 HARQ
+    carry, SALAD-CQI's ``mcs_unackned`` FIFO must stay bounded at 1.
+
+    The CQI end-to-end analogue of
+    ``test_salad_mcs_unackned_bounded_under_tdd_pattern``.
+    """
+    if not _HAVE_SALAD:
+        pytest.skip("third_party/salad/ not initialized")
+
+    from link_adaptation.salad import SALADCQILinkAdapter
+
+    cqi = SALADCQILinkAdapter(
+        sigmoid_params=salad_pdsch_table1_cbs2000,
+        sinr_init_db=0.0,
+        seed=17,
+    )
+    rng = np.random.default_rng(99)
+
+    n_slots = 200  # one offline-runner shard == 5 TDD periods
+    last_harq = -1
+    fifo_depths: list[int] = []
+    n_dl_slots = 0
+    for t in range(n_slots):
+        is_dl = _TDD_PATTERN[t % len(_TDD_PATTERN)] == "D"
+        cqi.select_mcs(
+            num_allocated_re=NUM_RE if is_dl else 0,
+            sinr_eff_db_reported=CONST_GAMMA_REP_DB,
+            harq_feedback=int(last_harq),
+        )
+        fifo_depths.append(len(cqi._salad.mcs_unackned))
+        if is_dl:
+            n_dl_slots += 1
+            last_harq = int(rng.random() > 0.1)
+        else:
+            last_harq = -1
+
+    assert max(fifo_depths) == 1, (
+        f"SALAD-CQI mcs_unackned must stay bounded at 1 under the TDD "
+        f"pattern; observed max depth {max(fifo_depths)}."
+    )
+    assert cqi.n_acks_seen + cqi.n_nacks_seen == n_dl_slots, (
+        f"SALAD-CQI saw {cqi.n_acks_seen + cqi.n_nacks_seen} HARQ "
+        f"outcomes but {n_dl_slots} DL slots were transmitted."
+    )
