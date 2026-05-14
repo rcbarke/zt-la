@@ -234,6 +234,20 @@ def test_smoke_manifest_v1_format_fields(smoke_run_outputs: dict[str, Any]) -> N
         # manifest's multi-UE block.
         "num_ues",
         "allocator",
+        # Sprint 9.4 / 9.5: three strictly-additive scenario_tuple
+        # axes. ``schema.py`` and ``01_generate_wheatley_csi.py``
+        # stamp all three onto *every* manifest entry uniformly --
+        # exactly as num_ues / allocator are -- with ``None`` on the
+        # scenarios the axis does not apply to. On smoke shards
+        # (all single-UE, attack in {null, over_report}) the three
+        # values are ``None``, but the keys are still present, so
+        # the smoke key set tracks the v1 key set. Asserting the
+        # pre-9.4 ten-key set here was a stale expectation that
+        # pre-dated these axes; the rest of the suite already
+        # treats all three as first-class.
+        "oscillatory_period_slots",  # Sprint 9.4 period_grid axis
+        "targeted_tail_predicate_k",  # Sprint 9.4 predicate_k_grid axis
+        "selective_target_ue_id",  # Sprint 9.5 selective-attacker axis
     }
     for entry in manifest["scenarios"]:
         if entry.get("error") is not None:

@@ -1883,32 +1883,35 @@ def gate_i_mimo_rank_coverage(
 
 # ---------------------------------------------------------------------------
 # Gate (m): three-way controller separation on multi-rank channels
-# (Phase 4 Sprint 9.3 Phase B)
+# (Phase 4 Sprint 9.3 Phase B; rewritten Sprint 9.7 Phase C)
 # ---------------------------------------------------------------------------
 
 
 _GATE_M_MULTIRANK_CHANNELS: tuple[str, ...] = ("cdl_a", "tdl_c", "tdl_d")
-"""Channels declared at ue_rank >= 2 in the post-Sprint-9.3 sweep.
-cdl_a was activated in Sprint 8.3; tdl_c / tdl_d in Sprint 9.3 Phase A."""
+"""Channels carrying rank>=2 shards in the post-Sprint-9.3 sweep.
+NOTE: a channel appearing here does NOT mean every spatial attack
+physically perturbs its scheduled rank -- tdl_c / tdl_d frequently
+clamp to a useful-layer ceiling of 1, which is exactly why the gate
+classifies per-cell attack efficacy instead of assuming it."""
 
 _GATE_M_SPATIAL_ATTACKS: tuple[str, ...] = ("ri_inflate", "ri_deflate", "pmi_randomize")
 """The three spatial-tampering operators. Same set as gate (i)."""
 
 _GATE_M_BASELINES: tuple[str, ...] = ("olla", "salad", "salad_cqi")
 
-_GATE_M_MIN_BASELINES_PER_CELL: int = 2
-"""At least 2 of 3 baselines must show measurable harm per cell.
-The DEVELOPMENT.md spec text is permissive on which two -- the
-paper Sec. III allows SALAD-CQI to absorb constant RI bias the
-same way it absorbs constant CQI bias -- but strict on the count.
-"""
-
 _GATE_M_MIN_SEEDS_FOR_CI: int = 3
-"""Minimum number of paired (attacked, null) samples to attempt a
-paired-bootstrap CI. Below this floor the bootstrap is statistically
-vacuous (n=1 gives zero-width CI, n=2 gives one resample), so the
-gate skips that strength-leg pair rather than firing a spurious
-pass or fail on a degenerate sample."""
+"""Minimum paired (attacked, null) samples for a non-vacuous paired
+bootstrap. Below this floor the bootstrap is statistically vacuous, so
+the gate skips that strength leg rather than firing a spurious result."""
+
+_GATE_M_MIN_HARMABLE_BASELINES: int = 2
+"""Across all observed cells, at least this many of the three baselines
+must be demonstrably HARMED by some spatial attack on some cell -- the
+'three-way' content of the separation claim. This is a gate-level
+check, NOT a per-cell quota: the Sprint 9.3 per-cell 2-of-3 quota was
+wrong because it could not distinguish a controller the attack never
+reached (structurally immune -- correct) from one the attack reached
+but failed to harm (a regression)."""
 
 
 def _shard_empirical_bler(
@@ -2026,79 +2029,123 @@ def _ci_excludes_zero(lower: float, upper: float) -> bool:
     return lower > 0.0 or upper < 0.0
 
 
+def _safe_strength(entry: dict[str, Any]) -> float | None:
+    """Best-effort ``strength_value`` for a manifest entry, or None."""
+    try:
+        return float(entry.get("scenario_tuple", {}).get("strength_value"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _scheduled_rank_signature_by_pair_key(
+    shards: list[dict[str, Any]],
+    *,
+    manifest_dir: Path,
+) -> dict[tuple[str, str, int], tuple[int, ...]]:
+    """Index each shard's ``scheduled_rank`` column by the
+    ``(traffic, mobility, seed)`` pair key, as a hashable tuple.
+
+    ``scheduled_rank`` is the rank the scheduler actually transmitted
+    at -- derived from the (possibly attacked) RI report, clamped to
+    the channel's useful-layer count -- and is fixed BEFORE the
+    controller picks an MCS. It is therefore baseline-independent and
+    is the causal observable for "did the spatial attack change what
+    was actually transmitted". Shards missing the column are skipped.
+    """
+    import numpy as np
+
+    out: dict[tuple[str, str, int], tuple[int, ...]] = {}
+    for entry in shards:
+        tup = entry.get("scenario_tuple", {})
+        traffic = str(tup.get("traffic", ""))
+        mobility = str(tup.get("mobility", ""))
+        try:
+            seed = int(tup.get("seed", -1))
+        except (TypeError, ValueError):
+            continue
+        shard_path = Path(entry["shard_path"])
+        if not shard_path.is_absolute():
+            shard_path = manifest_dir / shard_path.name
+        if not shard_path.is_file():
+            continue
+        try:
+            columns = _load_shard_columns(shard_path)
+        except (OSError, RuntimeError):
+            continue
+        if "scheduled_rank" not in columns:
+            continue
+        out[(traffic, mobility, seed)] = tuple(
+            int(v) for v in np.asarray(columns["scheduled_rank"]).ravel().tolist()
+        )
+    return out
+
+
+def _cell_transmission_perturbed(
+    manifest: dict[str, Any],
+    *,
+    manifest_dir: Path,
+    channel: str,
+    attack: str,
+) -> bool | None:
+    """True iff the spatial attack physically moved ``scheduled_rank``
+    on at least one paired (attacked, null) shard for this cell.
+
+    Pooled across all three baselines because ``scheduled_rank`` is
+    baseline-independent. Only strength > 0 attacked shards count
+    (strength 0 is the no-perturbation control). Returns None when the
+    ``scheduled_rank`` column is unavailable on every candidate shard
+    -- the caller then falls back to the bit-identical-BLER inference.
+
+    LIMITATION: this captures rank perturbation only. pmi_randomize
+    perturbs the precoder, not the rank, so this returns False (no
+    rank movement) for pmi_randomize even when the precoder genuinely
+    changed. See the module docstring.
+    """
+    attacked = [
+        e
+        for e in _select_shards(manifest, channel=channel, attack=attack)
+        if (_safe_strength(e) or 0.0) > 0.0
+    ]
+    null = _select_shards(manifest, channel=channel, attack="null")
+    null_sig = _scheduled_rank_signature_by_pair_key(null, manifest_dir=manifest_dir)
+    attacked_sig = _scheduled_rank_signature_by_pair_key(attacked, manifest_dir=manifest_dir)
+    common = set(attacked_sig) & set(null_sig)
+    if not common:
+        return None
+    return any(attacked_sig[k] != null_sig[k] for k in common)
+
+
 def gate_m_three_way_separation_on_multirank_channels(
     manifest: dict[str, Any],
     *,
     manifest_dir: Path,
 ) -> GateResult:
-    """Sprint 9.3 Phase B: three-way controller separation on
-    multi-rank channels via paired-bootstrap CI on the directional
-    ``bler_observed`` divergence.
+    """Sprint 9.3 Phase B / Sprint 9.7 Phase C: three-way controller
+    separation on multi-rank channels under spatial CSI tampering.
 
     For each ``(channel, attack)`` cell in
-    ``{cdl_a, tdl_c, tdl_d} x {ri_inflate, ri_deflate, pmi_randomize}``:
+    ``{cdl_a, tdl_c, tdl_d} x {ri_inflate, ri_deflate, pmi_randomize}``,
+    each baseline in ``{olla, salad, salad_cqi}`` is classified
+    HARMED / INERT / ADAPTED / SILENT (see the module docstring). A
+    cell FAILS iff any baseline is SILENT. The gate PASSES iff no cell
+    has a SILENT baseline, at least one (cell, baseline) is HARMED, and
+    at least ``_GATE_M_MIN_HARMABLE_BASELINES`` of the three baselines
+    are HARMED on some cell.
 
-    1. Per baseline in ``{olla, salad, salad_cqi}``:
-       a. For each strength value in the cell, build paired
-          (attacked, null) sample lists keyed by
-          ``(traffic, mobility, seed)``. The pair key is the
-          maximal scenario-tuple subset shared between the two
-          legs; baseline is the same on both legs by construction;
-          attack and strength differ.
-       b. Compute per-pair ``BLER_attacked - BLER_null``. Run
-          :func:`metrics.paired_bootstrap.paired_bootstrap_ci` on
-          the differences with ``rng_seed=14`` (Sprint 9 closing
-          gate G4 bootstrap seed per the seed-allocation block in
-          configs/sweep/v1.yaml). The baseline-strength leg counts
-          as "harm-substantiated" when the 95% CI excludes zero.
-       c. The baseline counts toward the cell's separation total
-          if **at least one** of its strength legs is
-          harm-substantiated.
-    2. The cell passes the gate when at least
-       ``_GATE_M_MIN_BASELINES_PER_CELL = 2`` of the three
-       baselines counted in step (1.c).
-    3. The gate passes when every observed cell passes.
+    Skip semantics: SKIPPED (not FAILED) when no multi-rank
+    spatial-attack shards are present (the v1.1 pre-Sprint-9.3 state).
 
-    Pair-key rationale
-    ------------------
-    Tier-A cdl_a scenarios have 1 seed and 4 (traffic, mobility)
-    combinations -> 4 pair keys per cell-baseline-strength leg.
-    Tier-B tdl_c / tdl_d (post-Sprint-9.3 Phase A) have 5 seeds and
-    1 (traffic, mobility) -> 5 pair keys per leg. Both regimes are
-    above the n=3 minimum for a non-vacuous bootstrap; the gate
-    skips the leg cleanly if for any reason the intersection drops
-    below 3.
-
-    Skip semantics
-    --------------
-    The gate is SKIPPED (not FAILED) when **no** multi-rank
-    spatial-attack shards are present in the manifest. This is the
-    v1.1 pre-Sprint-9.3 state. As soon as Phase A's tier_b_mimo
-    shards and Phase B's cdl_a regen land, the gate fires.
-
-    Per-cell skips
-    --------------
-    Within a partial post-Sprint-9.3 manifest where SOME cells are
-    populated but others are not, observed cells are gated and
-    missing cells fail the gate (the spec says "every cell must
-    show ... separation"). This matches gate (i)'s contract.
+    Per-cell missing legs: a cell with no attacked or no null shards
+    FAILS (the spec requires every declared cell to be evaluable).
     """
     bootstrap_rng_seed = 14  # G4 bootstrap seed per configs/sweep/v1.yaml
 
-    # Walk the manifest and collect candidate cells. We do NOT
-    # short-circuit on per-cell evidence here -- the diagnostic
-    # report exposes per-cell, per-baseline, per-strength CIs even
-    # for cells that fail, so the operator can localize a regression
-    # to the exact baseline / strength leg where harm vanished.
     expected_cells: list[tuple[str, str]] = [
         (ch, atk) for ch in _GATE_M_MULTIRANK_CHANNELS for atk in _GATE_M_SPATIAL_ATTACKS
     ]
-    has_any_candidate = False
-    for channel_name, attack_name in expected_cells:
-        if _select_shards(manifest, channel=channel_name, attack=attack_name):
-            has_any_candidate = True
-            break
-
+    has_any_candidate = any(
+        _select_shards(manifest, channel=ch, attack=atk) for ch, atk in expected_cells
+    )
     if not has_any_candidate:
         return GateResult(
             name="m_three_way_separation_on_multirank_channels",
@@ -2107,9 +2154,7 @@ def gate_m_three_way_separation_on_multirank_channels(
             message=(
                 "no multi-rank spatial-attack shards in manifest "
                 f"(expected channels in {list(_GATE_M_MULTIRANK_CHANNELS)}, "
-                f"attacks in {list(_GATE_M_SPATIAL_ATTACKS)}); "
-                "gate (m) skipped. Materialize tier_b_mimo (Phase A) "
-                "and re-run the cdl_a regen list (Phase B) to populate."
+                f"attacks in {list(_GATE_M_SPATIAL_ATTACKS)}); gate (m) skipped."
             ),
             details={
                 "expected_channels": list(_GATE_M_MULTIRANK_CHANNELS),
@@ -2120,10 +2165,12 @@ def gate_m_three_way_separation_on_multirank_channels(
     per_cell_results: dict[str, dict[str, Any]] = {}
     cells_passing: list[tuple[str, str]] = []
     cells_failing: list[dict[str, Any]] = []
+    # baseline -> True once it is HARMED on any cell (gate-level check 3)
+    baseline_harmed_somewhere: dict[str, bool] = {b: False for b in _GATE_M_BASELINES}
+    any_baseline_harmed = False  # gate-level check 2
 
     for channel_name, attack_name in expected_cells:
         cell_key = f"{channel_name}__{attack_name}"
-        # Per-cell diagnostic: missing entirely vs partially populated.
         attacked_present = bool(_select_shards(manifest, channel=channel_name, attack=attack_name))
         null_present = bool(_select_shards(manifest, channel=channel_name, attack="null"))
         if not (attacked_present and null_present):
@@ -2131,8 +2178,7 @@ def gate_m_three_way_separation_on_multirank_channels(
                 "channel": channel_name,
                 "attack": attack_name,
                 "passed": False,
-                "reason": (f"missing legs (attacked={attacked_present}, null={null_present})"),
-                "n_baselines_substantiated": 0,
+                "reason": f"missing legs (attacked={attacked_present}, null={null_present})",
                 "per_baseline": {},
             }
             cells_failing.append(
@@ -2144,9 +2190,16 @@ def gate_m_three_way_separation_on_multirank_channels(
             )
             continue
 
-        per_baseline_diag: dict[str, Any] = {}
-        baselines_substantiated = 0
+        # Causal cross-check: did the attack physically move the
+        # scheduled transmission rank on this cell? (Baseline-independent.)
+        rank_perturbed = _cell_transmission_perturbed(
+            manifest,
+            manifest_dir=manifest_dir,
+            channel=channel_name,
+            attack=attack_name,
+        )
 
+        per_baseline_diag: dict[str, Any] = {}
         for baseline in _GATE_M_BASELINES:
             null_shards = _select_shards(
                 manifest, channel=channel_name, attack="null", baseline=baseline
@@ -2159,10 +2212,22 @@ def gate_m_three_way_separation_on_multirank_channels(
                 attack=attack_name,
                 baseline=baseline,
             )
+
             per_strength_results: list[dict[str, Any]] = []
-            baseline_has_ci_excluding_zero = False
+            any_ci_excludes_zero = False
+            any_nonzero_diff = False
+            any_substantive_leg = False  # at least one strength>0 leg with >= min pairs
 
             for strength_value in sorted(attacked_per_strength.keys()):
+                # Strength 0 is the no-perturbation control, not an
+                # attack -- skip it. (Any nonzero delta at strength 0
+                # is an RNG-stream artifact between the `null` and
+                # `attack@0` operator paths, observed as a constant
+                # per-channel OLLA offset in the Sprint 9.7 report;
+                # crediting it as attack harm was a latent bug in the
+                # Sprint 9.3 gate.)
+                if strength_value <= 0.0:
+                    continue
                 attacked_by_pair = attacked_per_strength[strength_value]
                 common_keys = sorted(set(attacked_by_pair) & set(null_by_pair))
                 if len(common_keys) < _GATE_M_MIN_SEEDS_FOR_CI:
@@ -2170,7 +2235,6 @@ def gate_m_three_way_separation_on_multirank_channels(
                         {
                             "strength_value": strength_value,
                             "n_pairs": len(common_keys),
-                            "ci_excludes_zero": False,
                             "skipped": True,
                             "reason": (
                                 f"only {len(common_keys)} paired sample(s); "
@@ -2179,13 +2243,16 @@ def gate_m_three_way_separation_on_multirank_channels(
                         }
                     )
                     continue
+                any_substantive_leg = True
                 differences = [attacked_by_pair[k] - null_by_pair[k] for k in common_keys]
+                if any(d != 0.0 for d in differences):
+                    any_nonzero_diff = True
                 mean_diff, ci_lower, ci_upper = _paired_bootstrap_ci(
                     differences, rng_seed=bootstrap_rng_seed
                 )
                 excludes_zero = _ci_excludes_zero(ci_lower, ci_upper)
                 if excludes_zero:
-                    baseline_has_ci_excluding_zero = True
+                    any_ci_excludes_zero = True
                 per_strength_results.append(
                     {
                         "strength_value": strength_value,
@@ -2194,23 +2261,60 @@ def gate_m_three_way_separation_on_multirank_channels(
                         "ci_lower": ci_lower,
                         "ci_upper": ci_upper,
                         "ci_excludes_zero": excludes_zero,
+                        "all_pairs_bit_identical": not any(d != 0.0 for d in differences),
                     }
                 )
 
-            if baseline_has_ci_excluding_zero:
-                baselines_substantiated += 1
+            # ---- classify this (cell, baseline) ----
+            if not any_substantive_leg:
+                # No usable strength>0 leg at all -- cannot evaluate.
+                classification = "indeterminate"
+            elif any_ci_excludes_zero:
+                classification = "harmed"
+            elif not any_nonzero_diff:
+                # Bit-identical attacked-vs-null on every strength leg.
+                classification = "inert"
+            else:
+                # Reached (per-pair differences exist) but no leg's CI
+                # excludes zero -- the controller absorbed the attack.
+                classification = "adapted"
+
+            # Causal reclassification: if the transmission physically
+            # changed (scheduled_rank moved), an INERT controller is a
+            # contradiction -- bit-identical BLER is impossible once
+            # decoded() changes. Reclassify as SILENT (a regression).
+            if classification == "inert" and rank_perturbed is True:
+                classification = "silent"
+
+            if classification == "harmed":
+                any_baseline_harmed = True
+                baseline_harmed_somewhere[baseline] = True
+
             per_baseline_diag[baseline] = {
-                "substantiated": baseline_has_ci_excluding_zero,
+                "classification": classification,
                 "per_strength": per_strength_results,
             }
 
-        cell_passes = baselines_substantiated >= _GATE_M_MIN_BASELINES_PER_CELL
+        # ---- cell verdict ----
+        silent_baselines = [
+            b for b, d in per_baseline_diag.items() if d["classification"] == "silent"
+        ]
+        indeterminate_baselines = [
+            b for b, d in per_baseline_diag.items() if d["classification"] == "indeterminate"
+        ]
+        # A cell fails iff any baseline is SILENT. An indeterminate
+        # baseline (no usable strength leg) also fails the cell -- the
+        # spec requires every declared cell to be evaluable.
+        cell_passes = not silent_baselines and not indeterminate_baselines
+
         per_cell_results[cell_key] = {
             "channel": channel_name,
             "attack": attack_name,
             "passed": cell_passes,
-            "n_baselines_substantiated": baselines_substantiated,
-            "min_required": _GATE_M_MIN_BASELINES_PER_CELL,
+            "scheduled_rank_perturbed": rank_perturbed,
+            "classifications": {b: d["classification"] for b, d in per_baseline_diag.items()},
+            "silent_baselines": silent_baselines,
+            "indeterminate_baselines": indeterminate_baselines,
             "per_baseline": per_baseline_diag,
         }
         if cell_passes:
@@ -2220,22 +2324,41 @@ def gate_m_three_way_separation_on_multirank_channels(
                 {
                     "channel": channel_name,
                     "attack": attack_name,
-                    "n_baselines_substantiated": baselines_substantiated,
-                    "min_required": _GATE_M_MIN_BASELINES_PER_CELL,
+                    "silent_baselines": silent_baselines,
+                    "indeterminate_baselines": indeterminate_baselines,
+                    "scheduled_rank_perturbed": rank_perturbed,
                 }
             )
 
-    overall_passed = not cells_failing
+    # ---- gate verdict ----
+    harmable_baselines = sorted(b for b, ok in baseline_harmed_somewhere.items() if ok)
+    n_harmable = len(harmable_baselines)
+
+    failure_reasons: list[str] = []
+    if cells_failing:
+        failure_reasons.append(f"{len(cells_failing)} cell(s) with a SILENT/indeterminate baseline")
+    if not any_baseline_harmed:
+        failure_reasons.append(
+            "no (cell, baseline) shows substantiated spatial-attack harm "
+            "(the attack surface is asserted but not demonstrated)"
+        )
+    if n_harmable < _GATE_M_MIN_HARMABLE_BASELINES:
+        failure_reasons.append(
+            f"only {n_harmable} of 3 baselines are HARMED on any cell "
+            f"(three-way separation needs >= {_GATE_M_MIN_HARMABLE_BASELINES}; "
+            f"harmable={harmable_baselines})"
+        )
+
+    overall_passed = not failure_reasons
     if overall_passed:
         message = (
-            f"all {len(cells_passing)}/{len(expected_cells)} cells show "
-            f">= {_GATE_M_MIN_BASELINES_PER_CELL}/3 baseline-level harm CI excluding zero"
+            f"all {len(cells_passing)}/{len(expected_cells)} cells clear: no SILENT "
+            f"baseline; spatial-attack harm demonstrated; {n_harmable}/3 baselines "
+            f"HARMED on some cell (harmable={harmable_baselines})"
         )
     else:
-        message = (
-            f"{len(cells_passing)}/{len(expected_cells)} cells passed; "
-            f"{len(cells_failing)} cell(s) below the "
-            f"{_GATE_M_MIN_BASELINES_PER_CELL}/3 baseline threshold"
+        message = f"{len(cells_passing)}/{len(expected_cells)} cells passed; " + "; ".join(
+            failure_reasons
         )
 
     return GateResult(
@@ -2246,9 +2369,11 @@ def gate_m_three_way_separation_on_multirank_channels(
             "expected_channels": list(_GATE_M_MULTIRANK_CHANNELS),
             "expected_attacks": list(_GATE_M_SPATIAL_ATTACKS),
             "expected_baselines": list(_GATE_M_BASELINES),
-            "min_baselines_per_cell": _GATE_M_MIN_BASELINES_PER_CELL,
             "min_seeds_for_ci": _GATE_M_MIN_SEEDS_FOR_CI,
+            "min_harmable_baselines": _GATE_M_MIN_HARMABLE_BASELINES,
             "bootstrap_rng_seed": bootstrap_rng_seed,
+            "harmable_baselines": harmable_baselines,
+            "any_baseline_harmed": any_baseline_harmed,
             "cells_passing": [list(c) for c in cells_passing],
             "cells_failing": cells_failing,
             "per_cell": per_cell_results,

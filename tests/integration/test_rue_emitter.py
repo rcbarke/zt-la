@@ -121,10 +121,20 @@ _REAL_V1_RELEASE = (
 # ---------------------------------------------------------------------------
 
 
-def _real_v1_is_lfs_pointer() -> bool:
-    """Return ``True`` iff the real v1 release archive on disk is an
-    LFS pointer stub (the default state on a fresh clone without
-    ``git lfs pull``).
+def _real_v1_release_unavailable() -> bool:
+    """Return ``True`` iff the real *frozen* v1 release is not on disk
+    in a loadable state, so the opt-in full-data reproduction tests
+    should self-skip rather than hard-fail.
+
+    Skips on three benign, expected preconditions: a missing release
+    archive; a release archive or sibling ``manifest.json`` that is
+    still a git-lfs pointer stub; or a sibling ``manifest.json`` that
+    is real JSON but **not frozen** -- the legitimate post-regen /
+    pre-re-freeze window the Sprint 9.3+/9.5 ``--regen-list`` workflow
+    leaves the manifest in until the closing re-freeze runs. A
+    manifest that *is* frozen but fails a deeper integrity check is
+    deliberately not covered here -- that is genuine corruption and
+    must hard-fail.
 
     Mirrored from ``test_attack_impact_replay`` so this test file
     can be moved or run in isolation without forcing the Phase-4
@@ -136,7 +146,25 @@ def _real_v1_is_lfs_pointer() -> bool:
         head = _REAL_V1_RELEASE.read_bytes()[:64]
     except OSError:
         return True
-    return head.startswith(b"version https://git-lfs.github.com/spec/")
+    if head.startswith(b"version https://git-lfs.github.com/spec/"):
+        return True
+
+    manifest_path = _REAL_V1_RELEASE.parent.parent / "manifest.json"
+    if not manifest_path.is_file():
+        return True
+    try:
+        with manifest_path.open("rb") as fh:
+            manifest_head = fh.read(64)
+    except OSError:
+        return True
+    if manifest_head.startswith(b"version https://git-lfs.github.com/spec/"):
+        return True
+
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return True
+    return manifest.get("frozen") is not True
 
 
 def _build_synthetic_rue_release(
@@ -839,11 +867,12 @@ class TestGateAReproduction:
         emitter aggregates over Tier-A shards too and the per-seed
         list grows beyond the 5 shards the anchor was computed on.
         """
-        if _real_v1_is_lfs_pointer():
+        if _real_v1_release_unavailable():
             pytest.skip(
-                "real v1 release archive is an LFS pointer stub; "
-                "run 'git lfs pull' to enable the gate-(a) anchor "
-                "reproduction test."
+                "no loadable frozen v1 release on disk (LFS pointer stub, "
+                "or manifest in the post-regen / pre-re-freeze state); "
+                "run 'git lfs pull' and 'freeze_v1_release.py' to enable "
+                "the gate-(a) anchor reproduction test."
             )
 
         release = load_frozen_release(_REAL_V1_RELEASE)

@@ -82,7 +82,7 @@ _stamp_manifest_as_frozen = _replay_test._stamp_manifest_as_frozen
 _write_synthetic_release_archive = _replay_test._write_synthetic_release_archive
 
 _REAL_V1_RELEASE = _replay_test._REAL_V1_RELEASE
-_real_v1_is_lfs_pointer = _replay_test._real_v1_is_lfs_pointer
+_real_v1_release_unavailable = _replay_test._real_v1_release_unavailable
 
 _CONFIGS_ROOT = _REPO_ROOT / "configs"
 
@@ -1141,8 +1141,12 @@ class TestRealV11ReleaseClassification:
     """
 
     @pytest.mark.skipif(
-        _real_v1_is_lfs_pointer(),
-        reason="real v1 release archive is an LFS pointer stub; run 'git lfs pull'",
+        _real_v1_release_unavailable(),
+        reason=(
+            "no loadable frozen v1 release on disk (LFS pointer stub, or "
+            "manifest in the post-regen / pre-re-freeze state); run "
+            "'git lfs pull' and 'freeze_v1_release.py'"
+        ),
     )
     def test_v11_flat_cells_classify_completely(self) -> None:
         release = load_frozen_release(_REAL_V1_RELEASE)
@@ -1159,8 +1163,12 @@ class TestRealV11ReleaseClassification:
         assert observed_classes.issubset(set(VERDICT_CLASSES))
 
     @pytest.mark.skipif(
-        _real_v1_is_lfs_pointer(),
-        reason="real v1 release archive is an LFS pointer stub; run 'git lfs pull'",
+        _real_v1_release_unavailable(),
+        reason=(
+            "no loadable frozen v1 release on disk (LFS pointer stub, or "
+            "manifest in the post-regen / pre-re-freeze state); run "
+            "'git lfs pull' and 'freeze_v1_release.py'"
+        ),
     )
     def test_vanilla_salad_csi_only_legs_byte_equal_null_legs(self) -> None:
         release = load_frozen_release(_REAL_V1_RELEASE)
