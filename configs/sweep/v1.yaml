@@ -163,12 +163,26 @@ rank_selection_policy: "trust"
 # preferred-PMI sidecar surrogate also uses seed 16 so calibration
 # and sidecar generation share one reproducibility anchor). Seed
 # 12 is dedicated to the Sprint 9.4 regen pass (the four-axis
-# cross-product extension regen RNG; reserved here so a future
-# sprint cannot accidentally collide with the Sprint 9.4 shards
-# that get written under --resume).
+# Seed allocation for Sprint 9.2 / 9.4 / 9.5 follow-on calibration
+# runs. Seeds 0..8 are claimed through Sprints 1..5; seed 16 is
+# dedicated to the Sprint 9.2 MILCOM 2025 Fig. 7 case 9 calibration
+# test (the preferred-PMI sidecar surrogate also uses seed 16 so
+# calibration and sidecar generation share one reproducibility
+# anchor). Seed 12 is dedicated to the Sprint 9.4 regen pass.
+# Sprint 9.5 claims seeds 13 (Phase A diagnostic RNG) and 14
+# (Sprint 9 closing gate G4 bootstrap, reused for gate (l)). Seed
+# 15 is reserved for the Sprint 9.6 figure-rebuild paired-bootstrap
+# CIs. Seeds 17-19 are reserved for the Sprint 9.5 Phase B/C regen
+# RNGs (one per selective target UE in the urban_canyon_multiue
+# 4-vehicle scene; the 4th UE shares seed 4 from the v1.1
+# multi-UE seed list so the existing Sprint 5 lockstep paired
+# anchors remain valid).
 seed_allocation:
   sprint_9_2_milcom_calibration: 16
   sprint_9_4_regen_rng: 12
+  sprint_9_5_phase_a_diagnostic: 13
+  sprint_9_5_g4_bootstrap: 14
+  sprint_9_6_figure_paired_bootstrap: 15
 
 # -----------------------------------------------------------------
 # Sprint 9.4 cardinality bookkeeping
@@ -205,6 +219,39 @@ seed_allocation:
 # test ``test_sweep_materializer.py::TestV1Sweep::
 # test_v1_cardinality_in_budget`` pins this to the [5000, 10000]
 # envelope.
+#
+# -----------------------------------------------------------------
+# Sprint 9.5 cardinality bookkeeping
+# -----------------------------------------------------------------
+# Phase A (urban_canyon_multiue null-leg fix). Re-materializes the
+# 136 existing lockstep multi-UE shards under the post-fix channel
+# YAML; net new scenarios = 0 (only the per-shard shard_sha256
+# rolls forward, the scenario_ids are byte-equal to v1.1).
+#
+# Phase B (selective-attacker CSI tampering). Tier-A
+# tier_a_multiue_selective_csi block: 1 channel * 4 target UEs *
+# 3 CSI-only attacks * (default strengths-per-attack) * 3
+# baselines * 2 allocators * 5 seeds. Conservatively bounded at:
+#   * over_report  -- 4 strengths {3,6,9,12} * 4 UEs * 3 bl * 2 alloc * 5 sd = 480
+#   * under_report -- 4 strengths {3,6,9,12} * 4 UEs * 3 bl * 2 alloc * 5 sd = 480
+#   * oscillatory  -- 4 amps * 4 UEs * 3 bl * 2 alloc * 5 sd = 480
+# Plus 1 null leg per (UE, baseline, allocator, seed) which the
+# materializer elides via the null-leg dedup rule (the lockstep
+# null shards from tier_a_multiue serve as the paired reference).
+# Phase B subtotal: 480 + 480 + 480 = 1,440.
+#
+# Phase C (selective-attacker spatial tampering). Tier-A
+# tier_a_multiue_selective_spatial block: same shape with 2
+# spatial attacks (ri_inflate, pmi_randomize):
+#   * ri_inflate    -- 3 strengths * 4 UEs * 3 bl * 2 alloc * 5 sd = 360
+#   * pmi_randomize -- 2 codebook entries * 4 UEs * 3 bl * 2 alloc * 5 sd = 240
+# Phase C subtotal: 600. Conditional on G7 + Phase A + Phase B
+# preconditions; ships at 0 if any precondition fails.
+#
+# Total post-9.5 v1.yaml cardinality (with both phases active):
+# ~8,886 (post-9.4 6,846 + Phase B 1,440 + Phase C 600). Stays
+# inside the [5000, 10000] envelope; the cardinality unit test
+# does not require any test edits.
 
 # Mobility profiles. Inline because there are only two and they
 # materialize as overrides on the channel YAMLs' ``min_speed`` /
@@ -525,6 +572,145 @@ tier_b_mimo:
 # seed assignment is inspectable and a future v2 sweep can
 # override it without touching tier_b.
 seeds_tier_b_mimo:
+  - 0
+  - 1
+  - 2
+  - 3
+  - 4
+
+
+# ---------------------------------------------------------------------
+# Phase 4 Sprint 9.5 Phase B/C -- selective-attacker multi-UE blocks
+# ---------------------------------------------------------------------
+# Phase B (CSI-only) and Phase C (RI/PMI spatial) extend the
+# tier_a_multiue surface with the per-UE differentiated attacker
+# convention. Each block iterates the selective_target_ue_ids axis
+# as the outermost materializer loop: for every (target_ue_id,
+# allocator, attack, baseline, seed) tuple the runner builds a
+# UEContext where only the targeted UE carries the attack operator
+# and the other UEs see NullAttack (the spared-UE path). This is
+# the realistic adversarial model paper Sec. III references and
+# Phase 4 Sprint 9.5 Phase B/C materialize.
+#
+# The lockstep tier_a_multiue block above remains in place
+# unchanged (every UE in those shards carries the same operator),
+# so the v1.1 paired-leg analyses and gate (e) PF-vs-RR fairness
+# checks continue to operate against their original anchors. The
+# selective blocks below add new (channel x target_ue_id x attack
+# x ...) scenario tuples that materialize alongside the lockstep
+# shards under disjoint scenario_ids (the ``sel_ue_<N>`` segment).
+
+# Sprint 9.5 Phase B: per-UE differentiated CSI tampering.
+# Cardinality: 1 ch x 4 target UEs x 3 CSI attacks x (4 strengths
+# per attack) x 3 baselines x 2 allocators x 5 seeds = 1,440
+# scenarios. Phase B precondition: Sprint 9.5 Phase A passing
+# (the urban_canyon_multiue null-leg fix). If Phase A is not yet
+# green, leave the channels list empty (the materializer returns
+# zero rows) and the lockstep tier_a_multiue block carries the
+# multi-UE block alone.
+tier_a_multiue_selective_csi:
+  num_ues: 4
+
+  # Phase A-fixed urban_canyon_multiue channel.
+  channels:
+    - urban_canyon_multiue
+
+  # Selective-attacker target UE axis. One spec per UE in {0,1,2,3}
+  # (the 4 vehicle UEs the trajectory bank materializes). For each
+  # target, only that UE's attack operator is built from the spec;
+  # the other three UEs see NullAttack (the spared-UE path).
+  selective_target_ue_ids:
+    - 0
+    - 1
+    - 2
+    - 3
+
+  # CSI-only attacks. The null leg is intentionally omitted because
+  # the materializer's null-leg dedup rule (_materialize_tier
+  # skips selective shards for the null attack) would collapse it
+  # to the lockstep null leg in tier_a_multiue above. Phase B's
+  # paired-leg reference IS the lockstep null leg.
+  attacks:
+    - over_report
+    - under_report
+    - oscillatory
+
+  baselines:
+    - olla
+    - salad
+    - salad_cqi
+
+  allocators:
+    - pf
+    - round_robin
+
+  traffic:
+    - urllc_low_rate_udp
+
+  mobility:
+    - stationary
+
+# Sprint 9.5 Phase C: per-UE differentiated RI/PMI tampering.
+# CONDITIONAL on (Sprint 9.2 G7 + Phase A + Phase B null-leg non-
+# flatness). When Phase C is not yet enabled, leave the channels
+# list empty (commented out below) and the materializer returns
+# zero rows for this block. Activating Phase C also requires
+# uncommenting ``ue_rank: 2`` and ``codebook_name: type1_4port``
+# in ``configs/channels/urban_canyon_multiue.yaml``; the
+# precondition assertion lives in
+# ``scripts/infra/check_dataset.py::gate_l`` (which fires on the
+# materialized Phase C shards once they exist).
+#
+# Cardinality when activated: 1 ch x 4 target UEs x
+# (3 ri_inflate strengths + 2 pmi codebook entries) x 3 baselines
+# x 2 allocators x 5 seeds = 600 scenarios.
+tier_a_multiue_selective_spatial:
+  num_ues: 4
+
+  # Empty channels list = block disabled. Uncomment the
+  # urban_canyon_multiue line below to activate Phase C once
+  # the preconditions (G7 + Phase A + Phase B) all hold.
+  channels: []
+  # channels:
+  #   - urban_canyon_multiue
+
+  selective_target_ue_ids:
+    - 0
+    - 1
+    - 2
+    - 3
+
+  attacks:
+    - ri_inflate
+    - pmi_randomize
+
+  baselines:
+    - olla
+    - salad
+    - salad_cqi
+
+  allocators:
+    - pf
+    - round_robin
+
+  traffic:
+    - urllc_low_rate_udp
+
+  mobility:
+    - stationary
+
+
+# Sprint 9.5 Phase B/C seed list. Five seeds per the Phase B spec
+# (DEVELOPMENT.md Sprint 9.5 Phase B). The selective-attacker
+# block uses more seeds than the lockstep tier_a_multiue block
+# (2 seeds) because the per-UE differentiated analysis needs a
+# wider seed budget to support the paired bootstrap CIs in gate
+# (l) and the SelectiveJainSummary in
+# src/attacks/impact/jain_fairness.py. The materializer
+# fallback in materialize_sweep is: if this list is absent the
+# materializer reuses seeds_tier_a_multiue above; we set the
+# list explicitly here so the assignment is inspectable.
+seeds_tier_a_multiue_selective:
   - 0
   - 1
   - 2

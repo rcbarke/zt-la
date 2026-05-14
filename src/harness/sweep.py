@@ -224,6 +224,19 @@ class ScenarioSpec:
     # elides their segments when ``None`` (matching v1.1 form).
     oscillatory_period_slots: int | None = None
     targeted_tail_predicate_k: int | None = None
+    # Phase 4 Sprint 9.5 Phase B/C axis. ``None`` (the default) is
+    # the v1.1 lockstep-tampering sentinel: every UE in the multi-
+    # UE shard carries the same attack operator. An integer
+    # ``selective_target_ue_id`` in ``[0, num_ues)`` flags the
+    # selective-attacker convention: only the targeted UE carries
+    # the attack operator; every other UE sees a ``NullAttack``.
+    # Single-UE scenarios MUST have ``selective_target_ue_id ==
+    # None`` (the materializer never sets it for ``num_ues == 1``),
+    # so the byte-equality contract for the Sprint 9.4 / pre-Sprint-9.5
+    # single-UE manifest holds verbatim. The scenario_id formatter
+    # elides the segment when ``None`` so v1.1 lockstep multi-UE
+    # scenario_ids are byte-equal to their pre-Sprint-9.5 form.
+    selective_target_ue_id: int | None = None
 
     @property
     def scenario_id(self) -> str:
@@ -240,14 +253,12 @@ class ScenarioSpec:
         collide with each other or with their single-UE
         counterparts.
 
-        Sprint 9.4 contract: when the two new axes (
-        ``oscillatory_period_slots``, ``targeted_tail_predicate_k``)
-        are ``None`` or equal to their YAML-documented defaults
-        (4 and 3 respectively), the ID is byte-identical to the
-        pre-Sprint-9.4 form (since v1.1 only materialized those
-        defaults). Non-default values append ``osc_period_<N>`` /
-        ``tt_k_<N>`` segments so the new and v1.1 shards do not
-        collide on disk.
+        Sprint 9.5 contract: when ``selective_target_ue_id is None``
+        (the lockstep default for every v1.1 multi-UE scenario),
+        the ID is byte-identical to the pre-Sprint-9.5 form. A
+        non-None integer appends a ``sel_ue_<N>`` segment so the
+        selective-attacker shards never collide with the lockstep
+        v1.1 multi-UE shards on disk.
         """
         return scenario_id(
             tier=self.tier,
@@ -263,6 +274,7 @@ class ScenarioSpec:
             allocator=self.allocator,
             oscillatory_period_slots=self.oscillatory_period_slots,
             targeted_tail_predicate_k=self.targeted_tail_predicate_k,
+            selective_target_ue_id=self.selective_target_ue_id,
         )
 
     @property
@@ -454,6 +466,7 @@ def scenario_id(
     allocator: str | None = None,
     oscillatory_period_slots: int | None = None,
     targeted_tail_predicate_k: int | None = None,
+    selective_target_ue_id: int | None = None,
 ) -> str:
     """Build the canonical scenario-ID string.
 
@@ -482,6 +495,13 @@ def scenario_id(
     default value), and the new non-default scenarios get
     disambiguator segments that cannot collide with any v1.1
     scenario_id.
+
+    Sprint 9.5 Phase B/C adds the ``selective_target_ue_id`` axis
+    for the selective-attacker multi-UE block. ``None`` (the
+    lockstep-tampering sentinel) elides the segment, preserving
+    byte-equality with every v1.1 lockstep multi-UE scenario_id.
+    An integer appends a ``sel_ue_<N>`` segment so the selective
+    shards never collide with the lockstep shards on disk.
     """
     sval = _format_strength_value(strength_value)
     parts = [
@@ -517,6 +537,12 @@ def scenario_id(
         and int(targeted_tail_predicate_k) != _TT_PREDICATE_K_DEFAULT
     ):
         parts.append(f"tt_k_{int(targeted_tail_predicate_k)}")
+    # Sprint 9.5: selective-attacker segment. ``None`` is the
+    # lockstep-tampering sentinel; the segment is elided so v1.1
+    # lockstep multi-UE scenario_ids are byte-equal to their pre-
+    # Sprint-9.5 form. An integer appends the segment.
+    if selective_target_ue_id is not None:
+        parts.append(f"sel_ue_{int(selective_target_ue_id)}")
     raw = "__".join(parts)
     return _sanitize_id(raw)
 
@@ -928,9 +954,29 @@ class _TierBlock:
     * ``allocators`` -- list of allocator names (``["pf",
       "round_robin"]``) that the materializer expands as a Cartesian
       axis. Empty for single-UE blocks (no allocator axis).
+
+    Sprint 9.5 Phase B/C adds one more optional axis used only by
+    the selective-attacker multi-UE blocks
+    (``tier_a_multiue_selective_csi`` and
+    ``tier_a_multiue_selective_spatial`` in the sweep YAML):
+
+    * ``selective_target_ue_ids`` -- list of per-block target-UE
+      indices. Empty (the default) preserves Sprint 8 lockstep
+      semantics: the materializer iterates the allocator and attack
+      axes once with no selective axis and stamps
+      ``selective_target_ue_id=None`` on every spec. A non-empty
+      list adds a Cartesian axis: for every (allocator, attack,
+      ..., seed) tuple the materializer emits one spec per
+      ``target_ue_id`` in the list with that integer stamped onto
+      the spec. The null leg is special-cased to skip the
+      selective axis (a "null on target UE only" run is byte-
+      equivalent to the all-UE null lockstep run, so the
+      materializer collapses the null leg to a single
+      ``selective_target_ue_id=None`` spec to avoid duplicate
+      shards).
     """
 
-    name: str  # "A", "B", or "A_multiue"
+    name: str  # "A", "B", "A_multiue", "A_multiue_selective_csi", or "A_multiue_selective_spatial"
     channels: list[str] = field(default_factory=list)
     attacks: list[Any] = field(default_factory=list)
     baselines: list[str] = field(default_factory=list)
@@ -939,6 +985,10 @@ class _TierBlock:
     seeds: list[int] = field(default_factory=list)
     num_ues: int = 1
     allocators: list[str] = field(default_factory=list)
+    # Phase 4 Sprint 9.5 Phase B/C. Empty list preserves the v1.1
+    # lockstep convention; a non-empty list activates the
+    # selective-attacker materialization axis.
+    selective_target_ue_ids: list[int] = field(default_factory=list)
 
 
 def _build_tier_block(
@@ -953,6 +1003,11 @@ def _build_tier_block(
     Single-UE blocks (``tier_a`` / ``tier_b``) never set these, so
     their materialization is byte-equivalent to Sprint 7. The
     multi-UE block (``tier_a_multiue``) sets both.
+
+    Sprint 9.5 Phase B/C reads one more optional field:
+    ``selective_target_ue_ids`` (default ``[]``). Empty preserves
+    the v1.1 lockstep convention; a non-empty list of UE indices
+    activates the selective-attacker materialization axis.
     """
     if raw_block is None:
         raw_block = {}
@@ -966,6 +1021,7 @@ def _build_tier_block(
         seeds=[int(s) for s in seeds],
         num_ues=int(raw_block.get("num_ues", 1)),
         allocators=list(raw_block.get("allocators") or []),
+        selective_target_ue_ids=[int(u) for u in (raw_block.get("selective_target_ue_ids") or [])],
     )
 
 
@@ -1041,6 +1097,34 @@ def _materialize_tier(
     # bookkeeping only.
     allocator_axis: list[str | None] = [None] if int(tier.num_ues) == 1 else list(tier.allocators)
 
+    # Sprint 9.5 Phase B/C: selective-attacker axis. An empty list
+    # (the default for the v1.1 ``tier_a_multiue`` block) collapses
+    # to ``[None]`` so the lockstep materialization is byte-equal
+    # to the pre-Sprint-9.5 form. A non-empty list (the new
+    # ``tier_a_multiue_selective_csi`` / ``..._spatial`` blocks)
+    # iterates one integer per target UE as the outermost loop,
+    # producing one spec per (target_ue_id, ...) tuple. Single-UE
+    # tiers never set this; the materializer collapses the axis to
+    # ``[None]`` and the field stays ``None`` on every spec.
+    selective_axis: list[int | None]
+    if int(tier.num_ues) > 1 and tier.selective_target_ue_ids:
+        # Validate the indices fall inside [0, num_ues). A YAML
+        # that declares ``selective_target_ue_ids: [4]`` on a
+        # num_ues=4 block (valid indices 0..3) is a bug; fail fast
+        # at materialization rather than producing shards whose
+        # runner-side dispatch would silently skip the operator.
+        for ue_idx in tier.selective_target_ue_ids:
+            if int(ue_idx) < 0 or int(ue_idx) >= int(tier.num_ues):
+                raise SweepLoadError(
+                    f"sweep materializer: tier {tier.name} declares "
+                    f"selective_target_ue_ids={tier.selective_target_ue_ids!r} but "
+                    f"index {ue_idx} is out of range for num_ues={tier.num_ues} "
+                    f"(valid indices are 0..{int(tier.num_ues) - 1})."
+                )
+        selective_axis = [int(u) for u in tier.selective_target_ue_ids]
+    else:
+        selective_axis = [None]
+
     # Strip the public-facing "_multiue" suffix from the tier name
     # so produced specs carry tier="A" (matching Sprint 7's tier
     # vocabulary). The multi-UE-ness is recoverable from the spec's
@@ -1054,48 +1138,63 @@ def _materialize_tier(
     # Sprint 8: the allocator axis sits between channels and attacks
     # so multi-UE specs are grouped by (channel, allocator) for
     # downstream stratified analyses.
+    # Sprint 9.5: the selective-target-UE axis sits OUTSIDE the
+    # allocator axis so selective-attacker shards are grouped by
+    # (channel, target_ue_id, allocator, attack, ...) which is the
+    # natural stratification for the per-UE differentiated analysis
+    # in jain_fairness.py.
     for ch_name in tier.channels:
         ch_cfg = channel_cache[ch_name]
-        for allocator_name in allocator_axis:
-            for attack_entry in tier.attacks:
-                atk_name, override = _resolve_attack_entry(attack_entry)
-                atk_cfg, _ = attack_cache[atk_name]
-                for bl_name in tier.baselines:
-                    bl_cfg = baseline_cache[bl_name]
-                    for tr_name in tier.traffic:
-                        tr_cfg = traffic_cache[tr_name]
-                        for mob_name in tier.mobility:
-                            if mob_name not in mobility_index:
-                                raise SweepLoadError(
-                                    f"sweep materializer: tier {tier.name} references "
-                                    f"unknown mobility profile {mob_name!r}; declared "
-                                    f"profiles are {sorted(mobility_index)!r}"
-                                )
-                            mobility = mobility_index[mob_name]
-                            ch_cfg_overlaid, overlay = _maybe_overlay_mobility(ch_cfg, mobility)
-                            for seed in tier.seeds:
-                                scenarios.extend(
-                                    _expand_strength_axis(
-                                        tier=tier_letter,
-                                        channel_name=ch_name,
-                                        channel_cfg=ch_cfg_overlaid,
-                                        attack_name=atk_name,
-                                        attack_cfg=atk_cfg,
-                                        attack_override=override,
-                                        baseline_name=bl_name,
-                                        baseline_cfg=bl_cfg,
-                                        traffic_name=tr_name,
-                                        traffic_cfg=tr_cfg,
-                                        mobility_name=mob_name,
-                                        mobility_overlay=overlay,
-                                        seed=int(seed),
-                                        n_slots=int(n_slots),
-                                        hdf5_compression=hdf5_compression,
-                                        output_root=output_root,
-                                        num_ues=int(tier.num_ues),
-                                        allocator=allocator_name,
+        for selective_ue_id in selective_axis:
+            for allocator_name in allocator_axis:
+                for attack_entry in tier.attacks:
+                    atk_name, override = _resolve_attack_entry(attack_entry)
+                    atk_cfg, _ = attack_cache[atk_name]
+                    # Sprint 9.5 Phase B/C: the "null on target UE
+                    # only" leg is byte-equivalent to the all-UE
+                    # null lockstep leg, so we elide the selective
+                    # ID for null attacks. This avoids producing
+                    # one-per-target duplicate null shards. Caller
+                    # diagnostics (Jain spared-UE CIs) reference
+                    # the matched lockstep null leg explicitly.
+                    effective_sel = None if str(atk_name) == "null" else selective_ue_id
+                    for bl_name in tier.baselines:
+                        bl_cfg = baseline_cache[bl_name]
+                        for tr_name in tier.traffic:
+                            tr_cfg = traffic_cache[tr_name]
+                            for mob_name in tier.mobility:
+                                if mob_name not in mobility_index:
+                                    raise SweepLoadError(
+                                        f"sweep materializer: tier {tier.name} references "
+                                        f"unknown mobility profile {mob_name!r}; declared "
+                                        f"profiles are {sorted(mobility_index)!r}"
                                     )
-                                )
+                                mobility = mobility_index[mob_name]
+                                ch_cfg_overlaid, overlay = _maybe_overlay_mobility(ch_cfg, mobility)
+                                for seed in tier.seeds:
+                                    scenarios.extend(
+                                        _expand_strength_axis(
+                                            tier=tier_letter,
+                                            channel_name=ch_name,
+                                            channel_cfg=ch_cfg_overlaid,
+                                            attack_name=atk_name,
+                                            attack_cfg=atk_cfg,
+                                            attack_override=override,
+                                            baseline_name=bl_name,
+                                            baseline_cfg=bl_cfg,
+                                            traffic_name=tr_name,
+                                            traffic_cfg=tr_cfg,
+                                            mobility_name=mob_name,
+                                            mobility_overlay=overlay,
+                                            seed=int(seed),
+                                            n_slots=int(n_slots),
+                                            hdf5_compression=hdf5_compression,
+                                            output_root=output_root,
+                                            num_ues=int(tier.num_ues),
+                                            allocator=allocator_name,
+                                            selective_target_ue_id=effective_sel,
+                                        )
+                                    )
     return scenarios
 
 
@@ -1119,6 +1218,7 @@ def _expand_strength_axis(
     output_root: str,
     num_ues: int = 1,
     allocator: str | None = None,
+    selective_target_ue_id: int | None = None,
 ) -> list[ScenarioSpec]:
     """Inner-most axis: expand strength_grid (or codebook_sweep).
 
@@ -1153,8 +1253,16 @@ def _expand_strength_axis(
     default axis values together guarantee that v1.1 shards
     stay byte-equal.
 
-    PMI branch (codebook_sweep) is untouched -- the Sprint 9.4
-    axes are not relevant to spatial-attack operators.
+    PMI branch (codebook_sweep) is untouched by the Sprint 9.4
+    axes but IS forwarded the Sprint 9.5
+    ``selective_target_ue_id`` because PMI tampering is one of the
+    Phase C attacks.
+
+    Sprint 9.5 Phase B/C forwards the ``selective_target_ue_id``
+    field onto every produced spec. ``None`` (the default)
+    preserves v1.1 byte-equality; an integer marks the spec as
+    a selective-attacker scenario where only one UE in the multi-
+    UE shard carries the attack operator.
     """
     strength_field = str(attack_cfg.get("strength_field", "strength_db"))
 
@@ -1196,6 +1304,7 @@ def _expand_strength_axis(
                     output_root=output_root,
                     num_ues=int(num_ues),
                     allocator=allocator,
+                    selective_target_ue_id=selective_target_ue_id,
                 )
             )
         return out
@@ -1288,6 +1397,7 @@ def _expand_strength_axis(
                         allocator=allocator,
                         oscillatory_period_slots=spec_period,
                         targeted_tail_predicate_k=spec_k,
+                        selective_target_ue_id=selective_target_ue_id,
                     )
                 )
     return out
@@ -1341,6 +1451,16 @@ def materialize_sweep(
     # tier_a_multiue at all" contract working without forcing a
     # placeholder seed list.
     seeds_a_multiue = list(sweep_cfg.get("seeds_tier_a_multiue") or seeds_a)
+    # Sprint 9.5 Phase B/C: distinct seed list for the selective-
+    # attacker multi-UE blocks. Defaults to the lockstep multi-UE
+    # seeds if absent so a sweep YAML that adds the selective
+    # blocks without spelling out the seeds still materializes.
+    # The Phase B spec (DEVELOPMENT.md Sprint 9.5 Phase B) calls
+    # for 5 seeds on the selective block; the v1.yaml block sets
+    # this explicitly to ``[0, 1, 2, 3, 4]``.
+    seeds_a_multiue_selective = list(
+        sweep_cfg.get("seeds_tier_a_multiue_selective") or seeds_a_multiue
+    )
     # Sprint 9.3 Phase A: distinct seed list for the Tier-B MIMO
     # block. Defaults to the single-UE Tier-B seeds if absent so a
     # sweep YAML that adds a tier_b_mimo block without spelling out
@@ -1373,6 +1493,31 @@ def materialize_sweep(
     # change the existing tier_b scenario set under any future
     # regen).
     tier_b_mimo = _build_tier_block("B_mimo", sweep_cfg.get("tier_b_mimo"), seeds_b_mimo)
+
+    # Sprint 9.5 Phase B/C: two new tier blocks for the selective-
+    # attacker multi-UE materialization. ``tier_a_multiue_selective_csi``
+    # carries Phase B's CSI-only attacks (over_report, under_report,
+    # oscillatory) on the rebuilt urban_canyon_multiue channel with
+    # the selective-attacker convention; only the targeted UE
+    # carries the operator, the other UEs see ``NullAttack``.
+    # ``tier_a_multiue_selective_spatial`` carries Phase C's
+    # RI/PMI attacks (ri_inflate, pmi_randomize) on the rank-2
+    # urban_canyon_multiue (ue_rank=2 enabled in the channel YAML).
+    # Phase C is conditional: if its preconditions (G7, Phase A,
+    # Phase B null-leg non-flatness) do not all hold, the operator
+    # leaves the selective_spatial block empty in v1.yaml and the
+    # block materializes to zero rows (empty channels list ->
+    # ``_materialize_tier`` returns []).
+    tier_a_multiue_selective_csi = _build_tier_block(
+        "A_multiue_selective_csi",
+        sweep_cfg.get("tier_a_multiue_selective_csi"),
+        seeds_a_multiue_selective,
+    )
+    tier_a_multiue_selective_spatial = _build_tier_block(
+        "A_multiue_selective_spatial",
+        sweep_cfg.get("tier_a_multiue_selective_spatial"),
+        seeds_a_multiue_selective,
+    )
 
     scenarios: list[ScenarioSpec] = []
     scenarios.extend(
@@ -1408,6 +1553,30 @@ def materialize_sweep(
     scenarios.extend(
         _materialize_tier(
             tier_b_mimo,
+            configs_root=configs_root,
+            mobility_index=mobility_index,
+            n_slots=n_slots,
+            hdf5_compression=hdf5_compression,
+            output_root=output_root,
+        )
+    )
+    # Sprint 9.5 Phase B/C selective blocks. Order matches the
+    # natural dependency: Phase B (CSI) before Phase C (spatial)
+    # so a partial-regen reviewer reads the manifest in dependency
+    # order.
+    scenarios.extend(
+        _materialize_tier(
+            tier_a_multiue_selective_csi,
+            configs_root=configs_root,
+            mobility_index=mobility_index,
+            n_slots=n_slots,
+            hdf5_compression=hdf5_compression,
+            output_root=output_root,
+        )
+    )
+    scenarios.extend(
+        _materialize_tier(
+            tier_a_multiue_selective_spatial,
             configs_root=configs_root,
             mobility_index=mobility_index,
             n_slots=n_slots,

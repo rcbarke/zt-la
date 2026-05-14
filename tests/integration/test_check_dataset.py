@@ -2144,15 +2144,17 @@ class TestGateJ:
 
 
 class TestRunAllGates:
-    def test_run_all_returns_eleven_results(self, tmp_path: Path) -> None:
+    def test_run_all_returns_thirteen_results(self, tmp_path: Path) -> None:
         path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[])
         results, manifest = check_dataset.run_all_gates(path)
-        # 11 gates total: Phase-3 gates (a)-(g), Sprint 7-RCA-B2
+        # 13 gates total: Phase-3 gates (a)-(g), Sprint 7-RCA-B2
         # gate (h) scenario_id_uniqueness, Sprint 9.3 Phase A gate
         # (i) mimo_rank_coverage, Sprint 9.3 Phase B gate (m)
-        # three_way_separation_on_multirank_channels, and Sprint
-        # 9.4 gate (j) extended_strength_monotonicity.
-        assert len(results) == 11
+        # three_way_separation_on_multirank_channels, Sprint
+        # 9.4 gate (j) olla_nack_transition, and Sprint 9.5 gates
+        # (k) urban_canyon_multiue_null_threshold + (l)
+        # per_ue_differentiated_separation.
+        assert len(results) == 13
         assert manifest["sweep_name"] == "synth"
 
     def test_writes_report_with_summary(self, tmp_path: Path) -> None:
@@ -2165,13 +2167,14 @@ class TestRunAllGates:
         # Sprint 8.3: gates (c), (d), (g) FAIL (rather than SKIP) on
         # missing-data conditions. Sprint 7-RCA-B2: gate (h) added.
         # Sprint 9.3 Phase A: gate (i) added. Sprint 9.3 Phase B:
-        # gate (m) added. Sprint 9.4: gate (j) added; total is now
-        # 11. The pass+skip+fail sum is the right invariant -- every
-        # gate emits exactly one result.
+        # gate (m) added. Sprint 9.4: gate (j) added. Sprint 9.5
+        # gates (k) and (l) added; total is now 13. The
+        # pass+skip+fail sum is the right invariant -- every gate
+        # emits exactly one result.
         total = (
             report["summary"]["passed"] + report["summary"]["skipped"] + report["summary"]["failed"]
         )
-        assert total == 11
+        assert total == 13
         assert "gates" in report
 
     def test_main_returns_one_when_required_data_missing(self, tmp_path: Path) -> None:

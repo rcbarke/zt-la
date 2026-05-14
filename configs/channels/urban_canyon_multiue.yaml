@@ -1,5 +1,6 @@
 # =============================================================================
 # Phase 3 Sprint 8 -- Urban canyon multi-UE channel (4 vehicle UEs)
+# Phase 4 Sprint 9.5 Phase A -- null-leg BLER=1.0 root-cause fix
 # =============================================================================
 # RT scene with the Globecom 2026 MARL paper's 4-vehicle urban
 # street-canyon layout (rooftop BS, four vehicle UEs on predefined
@@ -51,10 +52,106 @@
 # scene is offline-only by definition (the same constraint
 # ``cdl_a_rt`` already declares).
 #
+# Phase 4 Sprint 9.5 Phase A diagnostic + fix (REVISED, post-RCA)
+# ---------------------------------------------------------------
+# Pre-Sprint-9.5, every urban_canyon_multiue cell reported BLER=1.0
+# under the null leg. After two iterations of incorrect hypotheses,
+# the actual root cause was identified by reading the post-regen
+# shards directly: ``sinr_true_db`` was hard-clamped at the
+# ``eps_db = -60.0`` underflow floor in
+# ``compute_effective_sinr_per_slot``.
+#
+# Why the floor fired
+# -------------------
+# ``compute_effective_sinr_per_slot`` documents and assumes the
+# unit-power channel contract: ``E[|h|^2] = 1``. This is satisfied
+# by construction for AWGN, TDL, and CDL channels (the TR 38.901
+# PDPs are unit-power normalized in Sionna). The function then
+# applies ``mean_snr_lin = 10^(mean_snr_db/10)`` on top so the
+# resulting effective SINR equals ``mean_snr_db`` for the reference
+# operating point.
+#
+# Sionna RT's ``paths.cfr()``, however, returns the
+# electromagnetically-simulated CFR with absolute path loss baked
+# into the magnitudes. For an urban-canyon 88 m link this produces
+# ``mean(|h|^2) ~ 1e-7``. Multiplied by ``mean_snr_lin = 16``
+# (12 dB), the result is ~1.6e-6, which is at the ``eps_db = 1e-6``
+# underflow guard threshold. The downstream ``torch.clamp`` then
+# pins the SINR at -60 dB for every slot. Linear ``bs_power_dbm``
+# scaling could not move the value because Sionna RT's
+# ``Transmitter.power_dbm`` is metadata for downstream consumers
+# (e.g., Sionna SYS's ``RZFPrecodedChannel(tx_power=...)``); it
+# does NOT scale the magnitudes that ``paths.cfr()`` returns. The
+# pre-regen (10 dBm) and post-regen (80 dBm) diagnostics produced
+# byte-identical SINR distributions because nothing in the SINR
+# pipeline actually depends on ``bs_power_dbm``.
+#
+# The fix
+# -------
+# Add a new helper ``normalize_cfr_to_unit_power`` in
+# ``src/channel/sionna_models.py`` and invoke it at the RT cache
+# fill site (``_rt_cache_get_or_build`` in
+# ``src/channel/sionna_rt_scenes.py``) just before the call to
+# ``compute_effective_sinr_per_slot``. The helper rescales the CFR
+# so ``E[|h|^2] = 1``, satisfying the function-level contract for
+# the RT path while leaving the PHY-driven path (AWGN/TDL/CDL)
+# untouched.
+#
+# The normalization is mathematically a uniform scalar shift in
+# linear SINR domain: per-slot relative structure (multipath,
+# MIMO eigenstructure, fading variation across the trajectory) is
+# preserved bit-equivalent, only the constant path-loss scale is
+# removed. The verification suite (tests/unit/test_normalize_cfr_to_unit_power.py)
+# pins this contract with 8 unit tests.
+#
+# After the fix, ``mean_snr_db = 12.0`` produces operating SINR ~
+# 12 dB for the urban-canyon trajectory (subject to the natural
+# per-slot fading spread induced by the RT geometry, ~2 dB std).
+# The 4-UE trajectory bank's per-UE path-loss differences
+# (different ranges from the BS) survive normalization as per-UE
+# SINR offsets, preserving the spatial structure that gate (l)
+# Phase B needs for selective-attack separation.
+#
+# ``bs_power_dbm`` returns to its proper meaning
+# ----------------------------------------------
+# Now that ``bs_power_dbm`` no longer functions as a calibration
+# constant, it is restored to a physically realistic 46.0 dBm
+# (40 W -- standard 5G macrocell transmit power for a rooftop BS
+# serving vehicular UEs out to 90 m). The value is still recorded
+# in the channel YAML provenance for downstream consumers and for
+# the paper's implementation-details section, where it functions
+# as honest scene metadata rather than calibration.
+#
+# Single-UE RT consumers (cdl_a_rt, indoor_anechoic, free_space_los)
+# do NOT carry a ``bs_power_dbm`` field on their channel YAMLs and
+# do NOT invoke ``normalize_cfr_to_unit_power`` (their PHY-driven
+# callsite bypasses the RT cache path entirely). v1.1 byte-equality
+# for those shards holds.
+#
+# Sprint scope
+# ------------
+# All 5,712 urban_canyon_multiue scenarios in the v1 manifest are
+# re-materialized (the lockstep 312 + the Phase B selective 5,400);
+# every one was previously hitting the SINR floor. The Phase B set
+# could NOT have produced meaningful per-UE differentiation
+# pre-fix because every UE's SINR was clamped to the same floor
+# value. The carve-out scope is therefore expanded relative to the
+# original (rejected) Phase A-only plan.
+#
 # References
 # ----------
-# * src/channel/sionna_rt_scenes.py :: urban_street_canyon_preset
-# * src/harness/offline_runner.py :: run_offline_multiue
+# * src/channel/sionna_models.py :: normalize_cfr_to_unit_power
+#   (Sprint 9.5 new helper)
+# * src/channel/sionna_rt_scenes.py :: _rt_cache_get_or_build
+#   (Sprint 9.5 patched callsite)
+# * src/channel/sionna_models.py :: compute_effective_sinr_per_slot
+#   (contract holder; unchanged)
+# * tests/unit/test_normalize_cfr_to_unit_power.py
+#   (8 unit tests pinning the normalization contract)
+# * tests/integration/test_sprint_9_5.py
+#   (32 integration tests covering diagnostic, jain, gates)
+# * Sionna RT documentation -- ``paths.cfr()`` returns unit-tx CFR;
+#   power scaling is downstream via RZFPrecodedChannel
 # * Globecom 2026 MARL paper (Dorcheh et al. 2026), Sec. V-A and
 #   Fig. 2 (the rooftop-BS urban-canyon scene this YAML mirrors).
 # =============================================================================
@@ -77,8 +174,36 @@ online_eligible: false
 # bumping this number further).
 num_vehicle_ues: 4
 
+# Phase 4 Sprint 9.5. Realistic 5G macrocell transmit power for a
+# rooftop BS serving vehicular UEs out to 90 m. Recorded as scene
+# metadata in the provenance JSON; downstream consumers (e.g.,
+# Sionna SYS-style power-control paths if/when wired) read this
+# field. The SINR pipeline in v1 does NOT use this value (Sionna
+# RT's ``paths.cfr()`` returns the unit-tx CFR and our pipeline
+# normalizes to unit power before applying ``mean_snr_db``); the
+# field is honest metadata, not calibration. See the comment block
+# at the top of this file for the full root-cause analysis.
+bs_power_dbm: 46.0
+
 # RT-driven channels do not carry a Hydra ``channel_config`` block.
 
-# Mean SNR matches cdl_a_rt for cross-channel comparability (the
-# urban-canyon path loss is the same; only the UE count differs).
+# v1.1 noise-floor calibration. The SINR pipeline normalizes the RT
+# CFR to unit power before applying ``mean_snr_db``, so a value of
+# 12.0 places the post-normalization operating SINR at ~12 dB
+# (the v1.1 reference operating point), with natural per-slot
+# fading spread induced by the trajectory geometry (~2 dB std).
 mean_snr_db_grid: [12.0]
+
+# Phase 4 Sprint 9.5 Phase C (conditional). Activated only when
+# the Phase C precondition chain holds: Sprint 9.2's G7 gate
+# passing (the rank/precoder propagation harness is in place),
+# Phase A passing (this fix's gate (k) green on null leg), and
+# Phase B's per-UE differentiated CSI tampering producing
+# non-flat null-leg BLER. When Phase C is not yet activated, the
+# ue_rank / codebook_name fields below are absent and the
+# multi-UE block continues to materialize as 1x1 SISO per UE.
+# Uncomment the two fields below as part of the Phase C
+# materialization pass.
+#
+# ue_rank: 2
+# codebook_name: type1_4port

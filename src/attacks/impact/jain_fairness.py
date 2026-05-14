@@ -86,12 +86,20 @@ __all__ = [
     "DEFAULT_JAIN_ALLOCATORS",
     "DEFAULT_JAIN_ATTACKS",
     "DEFAULT_JAIN_RNG_SEED",
+    "DEFAULT_SELECTIVE_JAIN_ATTACKS",
+    "DEFAULT_SELECTIVE_JAIN_RNG_SEED",
     "JainFairnessSummary",
     "PerCellJain",
+    "SelectiveJainCell",
+    "SelectiveJainSummary",
     "compute_per_cell_jain",
+    "compute_per_cell_jain_selective",
     "emit_jain_fairness_table",
+    "emit_jain_fairness_selective_table",
     "per_ue_allocated_re",
+    "per_ue_delivered_bits_spared_only",
     "prb_jain_index",
+    "spared_jain_index",
 ]
 
 
@@ -156,6 +164,58 @@ _HEADLINE_FORM_PRB: str = "prb"
 to all-zero delivered-bits Jain (the v1 4-UE shared-cell operating
 point), so the headline falls back to the PRB-allocation Jain CI.
 This mirrors Phase 3 gate (e)'s degraded-mode contract.
+"""
+
+
+# Phase 4 Sprint 9.5 Phase B/C constants ---------------------------------------
+
+DEFAULT_SELECTIVE_JAIN_RNG_SEED: int = 9
+"""Bootstrap RNG seed for the selective-attacker Jain CI.
+
+Re-uses the Sprint 5 Jain seed (9) because the selective_attacker
+table is a Sprint 9.5 extension of the same Sprint 5 emitter
+surface; both bootstrap streams are independent because
+:func:`paired_bootstrap_ci` re-derives a fresh
+``np.random.default_rng(rng_seed)`` per call. Sharing the seed
+preserves the cross-table reproducibility audit trail without
+introducing a new RNG allocation.
+"""
+
+
+DEFAULT_SELECTIVE_JAIN_ATTACKS: tuple[str, ...] = (
+    "null",
+    "over_report",
+    "under_report",
+    "oscillatory",
+    "ri_inflate",
+    "pmi_randomize",
+)
+"""Phase 9.5 selective-attacker attack axis.
+
+Phase B covers the three CSI-only attacks
+(over_report, under_report, oscillatory); Phase C extends to the
+two spatial attacks (ri_inflate, pmi_randomize). The null leg is
+included for the paired-leg matched reference. The lockstep
+``harq_tamper`` attack is intentionally excluded because the
+HARQ-feedback channel is per-UE in the multi-UE runner already;
+a "selective HARQ tamper" attack is operationally indistinguishable
+from a lockstep HARQ tamper on a single UE, so we don't double-
+count it.
+"""
+
+
+_SELECTIVE_TABLE_SCHEMA_VERSION: str = "p4s9_5.v1"
+"""Sprint-9.5 selective-attacker table schema version. Bumped
+on incompatible changes to :class:`SelectiveJainCell` /
+:class:`SelectiveJainSummary` on-disk shape.
+"""
+
+
+_LOCKSTEP_SENTINEL: int = -1
+"""Sentinel ``selective_target_ue_id`` value used in the on-disk
+JSON to mark a cell as the v1.1 lockstep reference (no selective
+target). JSON-null would be ambiguous with "unknown"; -1 is
+unambiguously "lockstep" because every real UE index is >= 0.
 """
 
 
@@ -256,6 +316,71 @@ def prb_jain_index(window: Any) -> float:
         return 0.0
     re_vec = [re_by_ue[k] for k in sorted(re_by_ue.keys())]
     return jains_index(re_vec)
+
+
+# Phase 4 Sprint 9.5 Phase B/C -- selective-attacker helpers --------------------
+
+
+def per_ue_delivered_bits_spared_only(
+    window: Any,
+    *,
+    target_ue_id: int,
+) -> dict[int, float]:
+    """Aggregate delivered-bits per spared UE in a selective-attacker
+    multi-UE trace.
+
+    Wrapper around :func:`metrics.fairness.per_ue_delivered_bits`
+    that drops the entry for ``target_ue_id`` before returning. The
+    spared subset is the "fairness floor" reference that the
+    Phase 9.5 selective-attacker analysis pins against: a successful
+    selective attack should depress the targeted UE's delivered bits
+    while the spared UEs continue at near-honest goodput, so their
+    Jain index stays close to 1.0 even as the cell-wide index falls.
+
+    Parameters
+    ----------
+    window
+        Multi-UE trace as a record list or column dict.
+    target_ue_id
+        The UE the selective attacker targeted. Removed from the
+        returned dict; if it does not appear in the trace, the dict
+        is returned unchanged.
+
+    Returns
+    -------
+    dict[int, float]
+        ``{ue_id: delivered_bits}`` restricted to UEs *other than*
+        ``target_ue_id``. Empty when the trace has no spared UEs
+        (degenerate single-UE-in-multi-UE-shard case).
+    """
+    from metrics.fairness import per_ue_delivered_bits
+
+    bits = per_ue_delivered_bits(window)
+    bits.pop(int(target_ue_id), None)
+    return bits
+
+
+def spared_jain_index(window: Any, *, target_ue_id: int) -> float:
+    """Jain's fairness index over the spared-UE delivered-bits
+    subset of a selective-attacker multi-UE trace.
+
+    The headline metric for Phase 9.5 Phase B/C: under a successful
+    selective attack, the cell-wide Jain index falls (the attacker
+    skews PF allocation away from the attacked UE) while the spared-
+    UE Jain stays near 1.0. Reporting the two side-by-side
+    distinguishes "the attack hurt the cell but fairness across the
+    other UEs is preserved" from "the attack hurt the whole cell".
+
+    Returns ``1.0`` for the degenerate case where only one spared UE
+    remains (Jain n=1 convention), and ``0.0`` for the no-spared-UE
+    case (the diagnostic should never reach this branch on a 4-UE
+    multi-UE shard, but the contract is well-defined for any input).
+    """
+    bits_by_ue = per_ue_delivered_bits_spared_only(window, target_ue_id=int(target_ue_id))
+    if not bits_by_ue:
+        return 0.0
+    bits_vec = [bits_by_ue[k] for k in sorted(bits_by_ue.keys())]
+    return jains_index(bits_vec)
 
 
 # ---------------------------------------------------------------------------
@@ -883,6 +1008,405 @@ def emit_jain_fairness_table(
     )
 
     return {"jain_fairness": table_path, "index": index_path}
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 Sprint 9.5 Phase B/C -- Selective-attacker per-cell Jain
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SelectiveJainCell:
+    """One ``(allocator, attack, target_ue_id)`` selective-attacker
+    Jain cell.
+
+    Carries both the cell-wide Jain (over all 4 UEs in the trace,
+    including the attacked one) and the spared-only Jain (over the
+    3 UEs that did NOT carry the operator). Under a successful
+    selective attack the cell-wide form falls while the spared form
+    stays near 1.0; this is the load-bearing distinction Phase B
+    and Phase C report.
+
+    Attributes
+    ----------
+    allocator
+        ``"pf"`` or ``"round_robin"``. Cell coordinate.
+    attack
+        Attack identifier. Cell coordinate.
+    target_ue_id
+        The UE the selective attacker targeted. ``-1`` (
+        :data:`_LOCKSTEP_SENTINEL`) marks a cell that mixes lockstep
+        and selective shards (the diagnostic returns no such cells
+        by construction; the sentinel exists for the on-disk JSON's
+        consistency).
+    n_shards
+        Number of selective-attacker shards that contributed.
+    n_shards_skipped
+        Selected shards skipped because they lacked required columns
+        or had zero PRB allocation.
+    shard_ids
+        Sorted scenario IDs of contributing shards.
+    cell_jain_per_shard, cell_jain_ci
+        Per-shard cell-wide delivered-bits Jain (over all 4 UEs)
+        and the bootstrap CI on the mean. The "cell-wide hurt"
+        signature.
+    spared_jain_per_shard, spared_jain_ci
+        Per-shard spared-only delivered-bits Jain (over the 3 UEs
+        that did NOT carry the operator) and the bootstrap CI on
+        the mean. The "fairness floor" signature.
+    bootstrap_*
+        Bootstrap parameters carried for reproducibility.
+    """
+
+    allocator: str
+    attack: str
+    target_ue_id: int
+    n_shards: int
+    n_shards_skipped: int = 0
+    shard_ids: list[str] = field(default_factory=list)
+
+    cell_jain_per_shard: list[float] = field(default_factory=list)
+    cell_jain_ci: BootstrapCI | None = None
+
+    spared_jain_per_shard: list[float] = field(default_factory=list)
+    spared_jain_ci: BootstrapCI | None = None
+
+    bootstrap_n_resamples: int = DEFAULT_BOOTSTRAP_N
+    bootstrap_ci_level: float = DEFAULT_CI_LEVEL
+    bootstrap_rng_seed: int = DEFAULT_SELECTIVE_JAIN_RNG_SEED
+
+
+@dataclass(frozen=True)
+class SelectiveJainSummary:
+    """Top-level container for the selective-attacker Jain table."""
+
+    schema_version: str
+    release_manifest_sha256: str
+    release_short_sha: str
+    release_sweep_name: str
+    release_schema_version: str
+    release_n_scenarios: int
+    release_frozen_at: str
+    bootstrap_n_resamples: int
+    bootstrap_ci_level: float
+    bootstrap_rng_seed: int
+    cells: list[SelectiveJainCell]
+    tier: str | None = None
+
+
+def _select_selective_shards(
+    release: FrozenRelease,
+    *,
+    allocator: str,
+    attack: str,
+    target_ue_id: int,
+    tier: str | None,
+) -> list[dict[str, Any]]:
+    """Filter the release for one selective-attacker cell.
+
+    Selection: ``num_ues > 1``, ``allocator == <allocator>``,
+    ``attack == <attack>``, AND
+    ``selective_target_ue_id == <target_ue_id>``. The last filter
+    is the Phase 9.5 disambiguator: a lockstep v1.1 multi-UE shard
+    has ``selective_target_ue_id == None`` in its scenario_tuple
+    and is excluded; a Phase B / Phase C selective shard has the
+    integer field and is included only when the field matches the
+    requested target.
+    """
+    out: list[dict[str, Any]] = []
+    for entry in release.manifest.get("scenarios", []):
+        if entry.get("error") is not None:
+            continue
+        if tier is not None and entry.get("tier") != tier:
+            continue
+        tup = entry.get("scenario_tuple", {})
+        if int(tup.get("num_ues", 1)) <= 1:
+            continue
+        if tup.get("allocator") != allocator:
+            continue
+        if tup.get("attack") != attack:
+            continue
+        sel = tup.get("selective_target_ue_id")
+        if sel is None:
+            continue
+        if int(sel) != int(target_ue_id):
+            continue
+        out.append(entry)
+    out.sort(key=lambda e: str(e.get("scenario_id", "")))
+    return out
+
+
+def compute_per_cell_jain_selective(
+    release: FrozenRelease,
+    *,
+    allocator: str,
+    attack: str,
+    target_ue_id: int,
+    n_resamples: int = DEFAULT_BOOTSTRAP_N,
+    ci_level: float = DEFAULT_CI_LEVEL,
+    rng_seed: int = DEFAULT_SELECTIVE_JAIN_RNG_SEED,
+    tier: str | None = "A",
+) -> SelectiveJainCell:
+    """Compute the cell-wide / spared-only Jain CIs for one
+    selective-attacker cell.
+
+    For each shard matching the cell, loads the HDF5 columns,
+    computes both the cell-wide delivered-bits Jain (via
+    :func:`metrics.fairness.per_ue_jain_index`) and the spared-only
+    Jain (via :func:`spared_jain_index`), and aggregates the per-
+    shard sample vectors into bootstrap CIs on the means.
+
+    The bootstrap RNG seed is shared across the two forms because
+    :func:`paired_bootstrap_ci` re-derives a fresh
+    ``np.random.default_rng(rng_seed)`` per call. The two forms are
+    fully independent statistics on the same per-shard samples.
+
+    Empty cells (``n_shards == 0``) are emitted with nan CIs so
+    the JSON shape stays stable across partial sweeps.
+    """
+    from metrics.fairness import per_ue_jain_index
+
+    candidates = _select_selective_shards(
+        release,
+        allocator=allocator,
+        attack=attack,
+        target_ue_id=target_ue_id,
+        tier=tier,
+    )
+
+    if not candidates:
+        nan_ci = BootstrapCI(
+            mean=float("nan"),
+            lower=float("nan"),
+            upper=float("nan"),
+            n_resamples=int(n_resamples),
+            ci_level=float(ci_level),
+        )
+        return SelectiveJainCell(
+            allocator=allocator,
+            attack=attack,
+            target_ue_id=int(target_ue_id),
+            n_shards=0,
+            n_shards_skipped=0,
+            shard_ids=[],
+            cell_jain_per_shard=[],
+            cell_jain_ci=nan_ci,
+            spared_jain_per_shard=[],
+            spared_jain_ci=nan_ci,
+            bootstrap_n_resamples=int(n_resamples),
+            bootstrap_ci_level=float(ci_level),
+            bootstrap_rng_seed=int(rng_seed),
+        )
+
+    import numpy as np
+
+    shard_ids: list[str] = []
+    cell_per_shard: list[float] = []
+    spared_per_shard: list[float] = []
+    n_skipped = 0
+
+    for entry in candidates:
+        shard_path = Path(entry["shard_path"])
+        if not shard_path.is_absolute():
+            shard_path = release.manifest_dir / shard_path.name
+        if not shard_path.is_file():
+            n_skipped += 1
+            continue
+
+        columns = _load_shard_columns(shard_path)
+        if (
+            "ue_id" not in columns
+            or "num_allocated_re" not in columns
+            or "decoded" not in columns
+            or "code_rate" not in columns
+        ):
+            n_skipped += 1
+            continue
+
+        if float(np.asarray(columns["num_allocated_re"]).sum()) == 0.0:
+            n_skipped += 1
+            continue
+
+        cell_j = float(per_ue_jain_index(columns))
+        spared_j = float(spared_jain_index(columns, target_ue_id=int(target_ue_id)))
+
+        shard_ids.append(str(entry.get("scenario_id", "")))
+        cell_per_shard.append(cell_j)
+        spared_per_shard.append(spared_j)
+
+    cell_ci = paired_bootstrap_ci(
+        cell_per_shard,
+        n_resamples=int(n_resamples),
+        ci_level=float(ci_level),
+        rng_seed=int(rng_seed),
+    )
+    spared_ci = paired_bootstrap_ci(
+        spared_per_shard,
+        n_resamples=int(n_resamples),
+        ci_level=float(ci_level),
+        rng_seed=int(rng_seed),
+    )
+
+    return SelectiveJainCell(
+        allocator=allocator,
+        attack=attack,
+        target_ue_id=int(target_ue_id),
+        n_shards=len(shard_ids),
+        n_shards_skipped=n_skipped,
+        shard_ids=shard_ids,
+        cell_jain_per_shard=cell_per_shard,
+        cell_jain_ci=cell_ci,
+        spared_jain_per_shard=spared_per_shard,
+        spared_jain_ci=spared_ci,
+        bootstrap_n_resamples=int(n_resamples),
+        bootstrap_ci_level=float(ci_level),
+        bootstrap_rng_seed=int(rng_seed),
+    )
+
+
+def _selective_cell_to_jsonable(cell: SelectiveJainCell) -> dict[str, Any]:
+    base = asdict(cell)
+    base["shard_ids"] = list(map(str, cell.shard_ids))
+    base["cell_jain_per_shard"] = _sanitize_float_list(cell.cell_jain_per_shard)
+    base["spared_jain_per_shard"] = _sanitize_float_list(cell.spared_jain_per_shard)
+    base["cell_jain_ci"] = _ci_to_jsonable(cell.cell_jain_ci)
+    base["spared_jain_ci"] = _ci_to_jsonable(cell.spared_jain_ci)
+    return base
+
+
+def _selective_summary_to_jsonable(summary: SelectiveJainSummary) -> dict[str, Any]:
+    return {
+        "schema_version": summary.schema_version,
+        "release": {
+            "manifest_sha256": summary.release_manifest_sha256,
+            "short_sha": summary.release_short_sha,
+            "sweep_name": summary.release_sweep_name,
+            "schema_version": summary.release_schema_version,
+            "n_scenarios": summary.release_n_scenarios,
+            "frozen_at": summary.release_frozen_at,
+        },
+        "bootstrap": {
+            "n_resamples": int(summary.bootstrap_n_resamples),
+            "ci_level": float(summary.bootstrap_ci_level),
+            "rng_seed": int(summary.bootstrap_rng_seed),
+        },
+        "tier": summary.tier,
+        "cells": [_selective_cell_to_jsonable(c) for c in summary.cells],
+    }
+
+
+def emit_jain_fairness_selective_table(
+    release: FrozenRelease,
+    *,
+    output_dir: Path,
+    allocators: tuple[str, ...] = DEFAULT_JAIN_ALLOCATORS,
+    attacks: tuple[str, ...] = DEFAULT_SELECTIVE_JAIN_ATTACKS,
+    target_ue_ids: tuple[int, ...] = (0, 1, 2, 3),
+    n_resamples: int = DEFAULT_BOOTSTRAP_N,
+    ci_level: float = DEFAULT_CI_LEVEL,
+    rng_seed: int = DEFAULT_SELECTIVE_JAIN_RNG_SEED,
+    tier: str | None = "A",
+) -> dict[str, Path]:
+    """Emit ``<output_dir>/rq1/jain_fairness_selective.json``.
+
+    Walks the Cartesian product
+    ``allocators x attacks x target_ue_ids`` and emits one
+    :class:`SelectiveJainCell` per (allocator, attack, target_ue_id)
+    cell. The null attack is special-cased: under the materializer's
+    convention (``_materialize_tier``), the null leg has
+    ``selective_target_ue_id == None`` (lockstep), so the null
+    cells in this table will always have ``n_shards == 0``. We
+    still emit them so the JSON shape covers the full cube.
+
+    Defaults select the 4 vehicle UEs (0, 1, 2, 3) the
+    urban_canyon_multiue trajectory bank materializes. A
+    partial-sweep YAML that uses a subset can override.
+
+    Returns
+    -------
+    dict[str, Path]
+        ``{"jain_fairness_selective": <path>, "index": <path>}``.
+    """
+    out_root = Path(output_dir).resolve()
+    table_dir = out_root / "rq1"
+    table_dir.mkdir(parents=True, exist_ok=True)
+
+    cells: list[SelectiveJainCell] = []
+    for allocator in sorted(allocators):
+        cells = [
+            compute_per_cell_jain_selective(
+                release,
+                allocator=allocator,
+                attack=attack,
+                target_ue_id=int(target_ue_id),
+                n_resamples=n_resamples,
+                ci_level=ci_level,
+                rng_seed=rng_seed,
+                tier=tier,
+            )
+            for attack in sorted(attacks)
+            for target_ue_id in sorted(target_ue_ids)
+        ]
+
+    summary = SelectiveJainSummary(
+        schema_version=_SELECTIVE_TABLE_SCHEMA_VERSION,
+        release_manifest_sha256=release.manifest_sha256,
+        release_short_sha=release.short_sha,
+        release_sweep_name=release.sweep_name,
+        release_schema_version=release.schema_version,
+        release_n_scenarios=release.n_scenarios,
+        release_frozen_at=release.frozen_at,
+        bootstrap_n_resamples=int(n_resamples),
+        bootstrap_ci_level=float(ci_level),
+        bootstrap_rng_seed=int(rng_seed),
+        cells=cells,
+        tier=tier,
+    )
+
+    table_path = table_dir / "jain_fairness_selective.json"
+    table_path.write_text(
+        json.dumps(_selective_summary_to_jsonable(summary), sort_keys=True, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    n_with_shards = sum(1 for c in cells if c.n_shards > 0)
+    index_payload: dict[str, Any] = {
+        "schema_version": _SELECTIVE_TABLE_SCHEMA_VERSION,
+        "release": {
+            "manifest_sha256": release.manifest_sha256,
+            "short_sha": release.short_sha,
+            "sweep_name": release.sweep_name,
+            "schema_version": release.schema_version,
+            "n_scenarios": release.n_scenarios,
+            "frozen_at": release.frozen_at,
+        },
+        "bootstrap": {
+            "n_resamples": int(n_resamples),
+            "ci_level": float(ci_level),
+            "rng_seed": int(rng_seed),
+        },
+        "tier": tier,
+        "axes": {
+            "allocators": list(allocators),
+            "attacks": list(attacks),
+            "target_ue_ids": list(int(u) for u in target_ue_ids),
+        },
+        "files": [
+            {
+                "filename": "jain_fairness_selective.json",
+                "sha256": _sha256_of_file(table_path),
+                "n_cells": len(cells),
+                "n_cells_with_shards": int(n_with_shards),
+            }
+        ],
+    }
+    index_path = table_dir / "jain_fairness_selective_index.json"
+    index_path.write_text(
+        json.dumps(index_payload, sort_keys=True, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    return {"jain_fairness_selective": table_path, "index": index_path}
 
 
 # ---------------------------------------------------------------------------

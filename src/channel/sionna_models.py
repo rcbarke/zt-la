@@ -66,6 +66,7 @@ __all__ = [
     "TDLConfig",
     "compute_effective_sinr_per_slot",
     "generate_cfr",
+    "normalize_cfr_to_unit_power",
     "subcarrier_frequencies_for_grid",
 ]
 
@@ -705,6 +706,100 @@ def _per_re_sinr_lin(h_freq: torch.Tensor, mean_snr_lin: float) -> torch.Tensor:
     # (slots=0, ut=1, ofdm_sym=5, subcarrier=6).
     abs_sq_mean = abs_sq.mean(dim=(2, 3, 4))
     return abs_sq_mean * float(mean_snr_lin)
+
+
+def normalize_cfr_to_unit_power(h_freq: torch.Tensor) -> torch.Tensor:
+    """Rescale a 7-D CFR so that ``E[|h|^2] == 1`` over the full tensor.
+
+    Sprint 9.5 Phase A revised. The function-level contract for
+    :func:`compute_effective_sinr_per_slot` states that the channel
+    must satisfy ``E[|h|^2] = 1`` so that ``mean_snr_db`` correctly
+    parameterizes the operating SINR. This contract is satisfied by
+    construction for the PHY-driven channels (AWGN, TDL, CDL: the
+    TR 38.901 PDPs are unit-power normalized in Sionna), but
+    *not* by Sionna RT's ``paths.cfr()``, which returns CFR values
+    with absolute path loss baked in. Without normalization, the
+    RT-driven SINR pipeline produces values pinned at the ``eps_db``
+    underflow floor (-60 dB by default) because
+    ``mean(|h|^2) * mean_snr_lin`` underflows for typical
+    urban-canyon geometries.
+
+    The normalization preserves:
+      * relative path delays and Doppler structure
+      * MIMO eigenstructure across (num_ut_ant, num_bs_ant)
+      * per-slot fading variation across the trajectory
+      * cross-UE spatial correlation patterns
+
+    It removes only:
+      * the absolute electromagnetic scale (path loss / receive
+        power magnitude)
+
+    Path loss is the constant component of the channel; multipath
+    structure and trajectory-induced fading are the genuine physics
+    we want to preserve, and they survive unit-power normalization
+    intact. The resulting channel is the "shape-equivalent"
+    counterpart of an idealized unit-power channel with the same
+    geometric structure.
+
+    Parameters
+    ----------
+    h_freq
+        7-D complex CFR with the canonical layout described by
+        :data:`CFR_SHAPE_DOC`. Typically the output of
+        :func:`channel.sionna_rt_scenes.generate_rt_cfr`.
+
+    Returns
+    -------
+    torch.Tensor
+        Rescaled CFR with the same shape and dtype as ``h_freq``,
+        satisfying ``mean(|h_normalized|^2) == 1`` over the full
+        tensor (subject to floating-point precision).
+
+    Raises
+    ------
+    ValueError
+        If ``h_freq`` is not the canonical 7-D shape.
+
+    Notes
+    -----
+    Bit-equivalence guarantee for PHY-driven callers: this function
+    is only invoked from the RT cache fill site
+    (``sionna_rt_scenes._rt_cache_get_or_build``). The PHY-driven
+    callsite (``SionnaPHYDrivenSinrSource._regenerate``) passes
+    ``h_freq`` straight to :func:`compute_effective_sinr_per_slot`
+    unmodified, so AWGN/TDL/CDL shards remain byte-equal to v1.1.
+    """
+    import torch as _torch
+
+    if h_freq.dim() != CANONICAL_CFR_NDIM:
+        raise ValueError(
+            f"normalize_cfr_to_unit_power expects a {CANONICAL_CFR_NDIM}-D "
+            f"CFR with layout {CFR_SHAPE_DOC}; got {h_freq.dim()}-D shape "
+            f"{tuple(h_freq.shape)}."
+        )
+
+    # Compute the mean |h|^2 over every element of the tensor. Use a
+    # float64 accumulator so we do not lose precision when the input
+    # magnitudes are very small (which is exactly the regime Sionna
+    # RT produces). The final scaling preserves the input dtype.
+    abs_sq = h_freq.real.square() + h_freq.imag.square()
+    mean_abs_sq = abs_sq.to(_torch.float64).mean()
+
+    # Guard against a pathologically zero channel (e.g., a UE in a
+    # complete shadowing null). A zero channel produces zero output
+    # regardless of normalization; return the input unchanged rather
+    # than divide by zero. The downstream eps_db clamp in
+    # compute_effective_sinr_per_slot will catch this case and pin
+    # the SINR to the floor, which is the correct semantics.
+    if float(mean_abs_sq) <= 0.0:
+        return h_freq
+
+    # Apply 1/sqrt(mean(|h|^2)) so that the normalized channel
+    # satisfies mean(|h_normalized|^2) == 1. The scalar is computed
+    # in float64 and cast back to the channel's dtype to preserve
+    # the input precision contract.
+    scale = (1.0 / mean_abs_sq.sqrt()).to(h_freq.real.dtype)
+    return h_freq * scale
 
 
 def compute_effective_sinr_per_slot(

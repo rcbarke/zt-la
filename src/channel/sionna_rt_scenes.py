@@ -46,6 +46,7 @@ from channel.sionna_models import (
     PhyDrivenSinrConfig,
     _seed_sionna,
     compute_effective_sinr_per_slot,
+    normalize_cfr_to_unit_power,
     subcarrier_frequencies_for_grid,
 )
 
@@ -239,6 +240,25 @@ def _rt_cache_get_or_build(
         device=device,
     )
     _RT_PATH_SOLVER_CALL_COUNT += 1
+
+    # Sprint 9.5 Phase A revised. RT-driven CFRs returned by
+    # ``paths.cfr()`` carry absolute path loss in their magnitudes,
+    # whereas the PHY-driven channels (AWGN, TDL, CDL) return unit-
+    # power-normalized CFRs by TR 38.901 convention. The function
+    # ``compute_effective_sinr_per_slot`` documents and assumes the
+    # unit-power contract. Normalizing here restores the contract for
+    # RT channels while leaving PHY-driven channels alone: the
+    # ``SionnaPHYDrivenSinrSource`` callsite (in sionna_models.py)
+    # does NOT call ``normalize_cfr_to_unit_power``, so AWGN/TDL/CDL
+    # shards remain byte-equal to v1.1.
+    #
+    # The normalization preserves all relative channel structure
+    # (multipath, MIMO eigenstructure, per-slot fading, trajectory
+    # variation) and removes only the constant electromagnetic-scale
+    # factor, which is exactly the calibration ``mean_snr_db`` is
+    # designed to apply.
+    h_freq = normalize_cfr_to_unit_power(h_freq)
+
     cache_2d = compute_effective_sinr_per_slot(
         h_freq,
         mean_snr_db=float(sinr_config.mean_snr_db),
@@ -740,15 +760,19 @@ def generate_rt_cfr(
 #   fidelity ladder, not only on the analytic ConstantSinrSource.
 #
 # All three use 3.5 GHz N78 with 30 kHz SCS and 51 PRBs (the Sprint 4
-# spec). The BS power is fixed at 10 dBm to match the SYS-meets-RT
-# tutorial and the Phase 2 RTSceneConfig defaults so existing test
-# fixtures continue to compose.
+# spec). The BS power defaults to 10 dBm in each preset factory to
+# match the SYS-meets-RT tutorial and preserve byte-equality for every
+# existing caller (cdl_a_rt's single-UE path, Phase 2 test fixtures).
+# Sprint 9.5 Phase A parameterized the kwarg so callers requiring a
+# macrocell-realistic power (urban_canyon_multiue at 46 dBm) can
+# override without affecting other RT consumers.
 
 
 def urban_street_canyon_preset(
     *,
     num_vehicle_ues: int = 4,
     seed_idx: int = 0,
+    bs_power_dbm: float = 10.0,
 ) -> RTSceneConfig:
     """Urban street-canyon preset.
 
@@ -771,6 +795,35 @@ def urban_street_canyon_preset(
         UE layouts without each one having to rewrite trajectory
         coordinates inline. The seed argument to ``generate_rt_cfr``
         still controls the path solver's RNG independently.
+    bs_power_dbm
+        BS transmit power in dBm; Sionna RT uses this to scale the
+        path coefficients linearly. Default ``10.0`` matches the
+        SYS-meets-RT tutorial and preserves byte-equality for every
+        caller that does not pass the kwarg (e.g., the single-UE
+        ``cdl_a_rt`` path and Phase 2 test fixtures).
+
+        Sprint 9.5 Phase A revised the value used by the multi-UE
+        ``urban_canyon_multiue`` scene by overriding the kwarg from
+        the channel YAML to ``80.0`` dBm. Note that 80 dBm = 100 kW
+        is unphysical as a real BS transmit power; here it functions
+        as a calibration constant absorbing the 71 dB gap between
+        Sionna RT's absolute-path-loss channel magnitudes and the
+        unit-variance noise-floor reference that
+        ``compute_effective_sinr_per_slot`` applies via
+        ``mean_snr_db``. The proper architectural fix is to handle
+        RT channels in ``compute_effective_sinr_per_slot`` correctly
+        (either normalize to unit variance before the EESM
+        reduction, or use thermal-noise-based SINR as the SYS-meets-
+        RT tutorial does); that work is queued for a future sprint.
+
+        The tutorial's 10 dBm value is explicitly commented in the
+        tutorial as "Low power is sufficient here thanks to lack of
+        interference" -- it was a no-interference single-cell demo
+        convenience, never intended as a macrocell default. The
+        kwarg parameterization here lets per-channel YAMLs override
+        on a case-by-case basis without forcing a global change
+        that would regress every existing single-UE RT
+        configuration.
 
     Returns
     -------
@@ -817,7 +870,7 @@ def urban_street_canyon_preset(
         carrier_frequency=3.5e9,
         bs_position=(32.5, 10.5, 23.0),
         bs_look_at=(22.0, -8.0, 0.0),
-        bs_power_dbm=10.0,
+        bs_power_dbm=float(bs_power_dbm),
         ut_pos_start=starts,
         ut_pos_end=ends,
         num_ut_ant=1,

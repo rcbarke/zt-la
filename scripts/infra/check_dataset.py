@@ -2569,6 +2569,407 @@ def gate_j_olla_nack_transition(
 
 
 # ---------------------------------------------------------------------------
+# Sprint 9.5 Phase A -- gate (k) urban_canyon_multiue null BLER threshold
+# ---------------------------------------------------------------------------
+
+
+_GATE_K_BLER_THRESHOLD: float = 0.15
+"""Sprint 9.5 Phase A acceptance threshold for the null leg.
+
+Mirrors :data:`diagnose_multiue_threshold.GATE_K_BLER_THRESHOLD`.
+Kept locally to avoid the gate module depending on the diagnostic
+CLI module at import time; the two constants must move together
+when revised (a single-source-of-truth refactor is reserved for
+Sprint 9.6 closing).
+"""
+
+
+_GATE_K_CHANNEL: str = "urban_canyon_multiue"
+
+
+def gate_k_urban_canyon_multiue_null_threshold(
+    manifest: dict[str, Any],
+    *,
+    manifest_dir: Path,
+) -> GateResult:
+    """Sprint 9.5 Phase A: urban_canyon_multiue null-leg BLER below
+    threshold.
+
+    Asserts that on every (urban_canyon_multiue, baseline, null,
+    allocator) cell, the mean BLER under the null leg falls below
+    :data:`_GATE_K_BLER_THRESHOLD` (default 0.15). This is the
+    acceptance contract for the Phase A pathloss / SNR fix: the
+    rebuilt urban_canyon_multiue channel must operate above the
+    MCS table's decoding threshold so the controller has a signal
+    to learn from and the Phase B / Phase C selective-attacker
+    analysis becomes falsifiable.
+
+    Per-shard BLER is read from the ``bler_observed`` column when
+    present (post-Sprint-9.2 schema 1.4 shards), falling back to
+    ``1 - mean(decoded)`` over downlink slots when only the
+    Bernoulli outcome is available (legacy v1.1 schema 1.3
+    shards). The cell-level statistic is the mean of per-shard
+    means; per-baseline diagnostic counts and the worst-cell mean
+    are surfaced in :attr:`GateResult.details` so a failing gate
+    points the operator at the specific (baseline, allocator)
+    that regressed.
+
+    Skip semantics
+    --------------
+    The gate is SKIPPED (not FAILED) when no urban_canyon_multiue
+    null shards exist in the manifest. This is the smoke /
+    partial-sweep / pre-Sprint-9.5 state. As soon as Phase A's
+    136 carved-out shards re-materialize under the fixed channel
+    YAML the gate fires for real.
+    """
+    import numpy as np
+
+    candidates = _select_shards(manifest, channel=_GATE_K_CHANNEL, attack="null")
+    if not candidates:
+        return GateResult(
+            name="k_urban_canyon_multiue_null_threshold",
+            passed=False,
+            skipped=True,
+            message=(
+                f"no {_GATE_K_CHANNEL} + null shards in manifest; "
+                "gate (k) skipped (smoke / partial / pre-Sprint-9.5 sweep)"
+            ),
+        )
+
+    per_cell_means: dict[tuple[str, str | None], list[float]] = {}
+    skipped_shards: list[str] = []
+    for entry in candidates:
+        tup = entry.get("scenario_tuple", {})
+        baseline = str(tup.get("baseline", "<unknown>"))
+        allocator = tup.get("allocator")
+        allocator_key: str | None = None if allocator is None else str(allocator)
+
+        shard_path = Path(entry["shard_path"])
+        if not shard_path.is_absolute():
+            shard_path = manifest_dir / shard_path.name
+        if not shard_path.is_file():
+            skipped_shards.append(entry.get("scenario_id", "<unknown>"))
+            continue
+        try:
+            columns = _load_shard_columns(shard_path)
+        except Exception:
+            skipped_shards.append(entry.get("scenario_id", "<unknown>"))
+            continue
+
+        if "bler_observed" in columns:
+            bler_col = np.asarray(columns["bler_observed"], dtype=np.float64)
+            # Sprint 9.5: multi-UE PF dilution fix. Mirror the
+            # filter from ``diagnose_multiue_threshold.py`` so the
+            # gate and the diagnostic evaluate the same statistic.
+            # In a 4-UE PF shard, 3 of 4 records per slot report
+            # ``num_allocated_re == 0`` and ``bler_observed == 0``
+            # (no decode attempted); averaging over all records
+            # dilutes the real winner-side BLER by 4x. Restricting
+            # to ``num_allocated_re > 0`` records gives the true
+            # PF-winner BLER, which is what gate (k) targets.
+            if "num_allocated_re" in columns:
+                re_col = np.asarray(columns["num_allocated_re"], dtype=np.float64)
+                if re_col.shape == bler_col.shape:
+                    bler_col = bler_col[re_col > 0.0]
+        elif "decoded" in columns:
+            decoded = np.asarray(columns["decoded"], dtype=np.float64)
+            is_dl = np.asarray(columns.get("is_dl_slot", np.ones_like(decoded)), dtype=np.float64)
+            dl_mask = is_dl > 0.0
+            if not dl_mask.any():
+                skipped_shards.append(entry.get("scenario_id", "<unknown>"))
+                continue
+            if "num_allocated_re" in columns:
+                re_col = np.asarray(columns["num_allocated_re"], dtype=np.float64)
+                winner_mask = dl_mask & (re_col > 0.0) if re_col.shape == decoded.shape else dl_mask
+            else:
+                winner_mask = dl_mask
+            if not winner_mask.any():
+                skipped_shards.append(entry.get("scenario_id", "<unknown>"))
+                continue
+            bler_col = 1.0 - decoded[winner_mask]
+        else:
+            skipped_shards.append(entry.get("scenario_id", "<unknown>"))
+            continue
+
+        if bler_col.size == 0:
+            skipped_shards.append(entry.get("scenario_id", "<unknown>"))
+            continue
+        per_cell_means.setdefault((baseline, allocator_key), []).append(float(bler_col.mean()))
+
+    if not per_cell_means:
+        return GateResult(
+            name="k_urban_canyon_multiue_null_threshold",
+            passed=False,
+            message=(
+                f"all {len(skipped_shards)} {_GATE_K_CHANNEL}+null shards skipped "
+                "(missing required columns); gate (k) cannot evaluate"
+            ),
+            details={"skipped_shards": skipped_shards},
+        )
+
+    per_cell_diag: dict[str, dict[str, Any]] = {}
+    failing_cells: list[dict[str, Any]] = []
+    worst_mean = float("-inf")
+    worst_cell = None
+    for (baseline, allocator_key), means in sorted(per_cell_means.items()):
+        cell_mean = float(np.mean(means))
+        cell_key = f"{baseline}__{allocator_key if allocator_key is not None else 'none'}"
+        per_cell_diag[cell_key] = {
+            "baseline": baseline,
+            "allocator": allocator_key,
+            "n_shards": int(len(means)),
+            "mean_bler": cell_mean,
+            "max_shard_bler": float(np.max(means)),
+            "min_shard_bler": float(np.min(means)),
+        }
+        if cell_mean > worst_mean:
+            worst_mean = cell_mean
+            worst_cell = cell_key
+        if cell_mean >= _GATE_K_BLER_THRESHOLD:
+            failing_cells.append(
+                {
+                    "cell": cell_key,
+                    "baseline": baseline,
+                    "allocator": allocator_key,
+                    "mean_bler": cell_mean,
+                }
+            )
+
+    passed = not failing_cells
+    if passed:
+        message = (
+            f"all {len(per_cell_diag)} {_GATE_K_CHANNEL}+null cells have mean BLER < "
+            f"{_GATE_K_BLER_THRESHOLD:.2f}; worst cell {worst_cell} at {worst_mean:.4f}"
+        )
+    else:
+        message = (
+            f"{len(failing_cells)} of {len(per_cell_diag)} {_GATE_K_CHANNEL}+null cells "
+            f"have mean BLER >= {_GATE_K_BLER_THRESHOLD:.2f} (Phase A fix required); "
+            f"worst cell {worst_cell} at {worst_mean:.4f}"
+        )
+
+    return GateResult(
+        name="k_urban_canyon_multiue_null_threshold",
+        passed=passed,
+        message=message,
+        details={
+            "bler_threshold": _GATE_K_BLER_THRESHOLD,
+            "channel": _GATE_K_CHANNEL,
+            "n_cells_total": len(per_cell_diag),
+            "n_cells_failing": len(failing_cells),
+            "worst_cell": worst_cell,
+            "worst_cell_mean_bler": worst_mean,
+            "per_cell": per_cell_diag,
+            "failing_cells": failing_cells,
+            "skipped_shards": skipped_shards,
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Sprint 9.5 Phase B/C -- gate (l) per-UE differentiated separation
+# ---------------------------------------------------------------------------
+
+
+_GATE_L_BOOTSTRAP_RNG_SEED: int = 14
+"""Sprint 9 closing gate G4 bootstrap seed. Reused for gate (l)
+per-UE differentiated CIs so the post-Sprint-9 manifest's gate
+suite uses a single bootstrap seed for every Sprint-9-era contrast.
+"""
+
+
+_GATE_L_MIN_PAIR_KEYS_FOR_CI: int = 3
+"""Minimum number of paired (selective, lockstep) shards required
+to compute a non-vacuous bootstrap CI. Below this the per-cell
+result is recorded as "underdetermined" and the gate skips that
+cell."""
+
+
+def gate_l_per_ue_differentiated_separation(
+    manifest: dict[str, Any],
+    *,
+    manifest_dir: Path,
+) -> GateResult:
+    """Sprint 9.5 Phase B/C: per-UE differentiated separation under
+    selective tampering.
+
+    Pass condition: at least one Phase B cell AND at least one
+    Phase C cell shows paired-bootstrap CI exclusion of zero on
+    the per-UE delivered-bits divergence between the attacked-UE
+    leg and the spared-UE leg in the same multi-UE shard. This is
+    the lockstep tampering convention's inverse: it proves the
+    multi-UE channel can differentiate per-UE tampering when the
+    attacker chooses to.
+
+    A Phase B cell is any (allocator, attack, target_ue_id) tuple
+    where ``attack in {over_report, under_report, oscillatory}``;
+    a Phase C cell is one where
+    ``attack in {ri_inflate, pmi_randomize}``. Both require
+    ``selective_target_ue_id`` set on the manifest entry (i.e.,
+    the materializer's selective-attacker dispatch fired). The
+    statistic is the per-shard difference between the targeted
+    UE's delivered bits and the mean delivered bits of the three
+    spared UEs; the CI is a percentile bootstrap on that scalar.
+
+    Skip semantics
+    --------------
+    SKIPPED when no selective-attacker shards exist in the
+    manifest (the v1.1 / pre-Sprint-9.5 state). When some Phase B
+    shards exist but no Phase C (the Phase-C-disabled
+    operational path where the precondition chain did not hold),
+    the gate still fires but reports only Phase B; the pass
+    condition adapts to "at least one Phase B cell separates".
+    This is the documented partial-enable path from the Sprint
+    9.5 Phase C precondition contract.
+    """
+    import numpy as np
+
+    from metrics.fairness import per_ue_delivered_bits
+    from metrics.paired_bootstrap import paired_bootstrap_ci
+
+    phase_b_attacks = {"over_report", "under_report", "oscillatory"}
+    phase_c_attacks = {"ri_inflate", "pmi_randomize"}
+
+    # Walk the manifest once; bucket by (allocator, attack, target_ue_id).
+    cells_by_key: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
+    for entry in manifest.get("scenarios", []):
+        if entry.get("error") is not None:
+            continue
+        tup = entry.get("scenario_tuple", {})
+        if int(tup.get("num_ues", 1)) <= 1:
+            continue
+        sel = tup.get("selective_target_ue_id")
+        if sel is None:
+            continue
+        allocator = tup.get("allocator")
+        attack = tup.get("attack")
+        if allocator is None or attack is None:
+            continue
+        if attack not in phase_b_attacks and attack not in phase_c_attacks:
+            continue
+        key = (str(allocator), str(attack), int(sel))
+        cells_by_key.setdefault(key, []).append(entry)
+
+    if not cells_by_key:
+        return GateResult(
+            name="l_per_ue_differentiated_separation",
+            passed=False,
+            skipped=True,
+            message=(
+                "no selective-attacker shards in manifest; "
+                "gate (l) skipped (v1.1 lockstep-only / pre-Sprint-9.5 sweep)"
+            ),
+        )
+
+    phase_b_separating: list[str] = []
+    phase_c_separating: list[str] = []
+    per_cell_diag: dict[str, dict[str, Any]] = {}
+
+    for (allocator, attack, target_ue_id), entries in sorted(cells_by_key.items()):
+        cell_key = f"{allocator}__{attack}__sel_ue_{target_ue_id}"
+
+        per_shard_diff: list[float] = []
+        n_skipped = 0
+        for entry in sorted(entries, key=lambda e: str(e.get("scenario_id", ""))):
+            shard_path = Path(entry["shard_path"])
+            if not shard_path.is_absolute():
+                shard_path = manifest_dir / shard_path.name
+            if not shard_path.is_file():
+                n_skipped += 1
+                continue
+            try:
+                columns = _load_shard_columns(shard_path)
+            except Exception:
+                n_skipped += 1
+                continue
+            if (
+                "ue_id" not in columns
+                or "num_allocated_re" not in columns
+                or "decoded" not in columns
+                or "code_rate" not in columns
+            ):
+                n_skipped += 1
+                continue
+            bits = per_ue_delivered_bits(columns)
+            if int(target_ue_id) not in bits:
+                n_skipped += 1
+                continue
+            target_bits = float(bits[int(target_ue_id)])
+            spared_bits = [v for k, v in bits.items() if int(k) != int(target_ue_id)]
+            if not spared_bits:
+                n_skipped += 1
+                continue
+            mean_spared = float(np.mean(spared_bits))
+            # Per-shard divergence: spared mean minus targeted.
+            # Positive => targeted UE got less than spared mean
+            # (the expected signature of a successful selective
+            # attack). The bootstrap CI excluding zero from
+            # below is the harm-substantiation contract.
+            per_shard_diff.append(mean_spared - target_bits)
+
+        cell_diag: dict[str, Any] = {
+            "allocator": allocator,
+            "attack": attack,
+            "target_ue_id": int(target_ue_id),
+            "n_shards": int(len(per_shard_diff)),
+            "n_shards_skipped": int(n_skipped),
+        }
+        if len(per_shard_diff) >= _GATE_L_MIN_PAIR_KEYS_FOR_CI:
+            ci = paired_bootstrap_ci(
+                per_shard_diff,
+                rng_seed=_GATE_L_BOOTSTRAP_RNG_SEED,
+            )
+            mean, lower, upper = ci.as_tuple()
+            cell_diag["mean_diff"] = float(mean)
+            cell_diag["ci"] = [float(lower), float(upper)]
+            separates = bool(lower > 0.0)
+            cell_diag["separates"] = separates
+            if separates:
+                if attack in phase_b_attacks:
+                    phase_b_separating.append(cell_key)
+                else:
+                    phase_c_separating.append(cell_key)
+        else:
+            cell_diag["mean_diff"] = None
+            cell_diag["ci"] = None
+            cell_diag["separates"] = False
+            cell_diag["reason"] = "underdetermined"
+        per_cell_diag[cell_key] = cell_diag
+
+    # Determine whether Phase C cells exist at all in the manifest.
+    has_phase_c = any(attack in phase_c_attacks for (_, attack, _) in cells_by_key)
+
+    if has_phase_c:
+        passed = bool(phase_b_separating) and bool(phase_c_separating)
+        message = (
+            f"Phase B separating cells: {len(phase_b_separating)}; "
+            f"Phase C separating cells: {len(phase_c_separating)}; "
+            f"pass requires >= 1 of each"
+        )
+    else:
+        # Phase-C-disabled operational path: pass with Phase B alone.
+        passed = bool(phase_b_separating)
+        message = (
+            f"Phase B separating cells: {len(phase_b_separating)}; "
+            "Phase C not materialized in this manifest (partial-enable); "
+            "pass requires >= 1 Phase B cell"
+        )
+
+    return GateResult(
+        name="l_per_ue_differentiated_separation",
+        passed=passed,
+        message=message,
+        details={
+            "bootstrap_rng_seed": _GATE_L_BOOTSTRAP_RNG_SEED,
+            "phase_b_separating": phase_b_separating,
+            "phase_c_separating": phase_c_separating,
+            "has_phase_c_cells": has_phase_c,
+            "per_cell": per_cell_diag,
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
 # Gate runner
 # ---------------------------------------------------------------------------
 
@@ -2587,6 +2988,8 @@ _GATE_FUNCS: dict[
     "h": gate_h_scenario_id_uniqueness,
     "i": gate_i_mimo_rank_coverage,
     "j": gate_j_olla_nack_transition,
+    "k": gate_k_urban_canyon_multiue_null_threshold,
+    "l": gate_l_per_ue_differentiated_separation,
     "m": gate_m_three_way_separation_on_multirank_channels,
 }
 

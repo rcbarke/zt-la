@@ -367,10 +367,20 @@ def _build_provenance(
         # allocator name. Single-UE scenarios skip this so gate (g)
         # byte-equality holds for every Sprint 7 shard the v1 sweep
         # carries forward.
-        resolved_config["multiue"] = {
+        multiue_block: dict[str, Any] = {
             "num_ues": int(spec.num_ues),
             "allocator": spec.allocator,
         }
+        # Sprint 9.5 byte-equality contract: the
+        # ``selective_target_ue_id`` field is stamped into the
+        # provenance only when set (i.e. on Phase B / Phase C
+        # selective shards). v1.1 lockstep multi-UE shards never
+        # carry the field, so the multiue block stays byte-equal
+        # to its pre-Sprint-9.5 form for the byte-equality carve-
+        # out scope.
+        if spec.selective_target_ue_id is not None:
+            multiue_block["selective_target_ue_id"] = int(spec.selective_target_ue_id)
+        resolved_config["multiue"] = multiue_block
     return {
         "scenario_id": spec.scenario_id,
         "schema_version": SCHEMA_VERSION,
@@ -494,6 +504,13 @@ def _summary_from_existing_artifacts(
         # attack so downstream replay can stratify by period / k.
         "oscillatory_period_slots": spec.oscillatory_period_slots,
         "targeted_tail_predicate_k": spec.targeted_tail_predicate_k,
+        # Sprint 9.5 Phase B/C axis. ``None`` on every lockstep
+        # multi-UE scenario (the v1.1 sentinel) and on every
+        # single-UE scenario (no multi-UE axis); int on selective-
+        # attacker scenarios so the per-UE differentiated analysis
+        # in attacks.impact.jain_fairness and gate (l) can
+        # stratify without re-reading the manifest.
+        "selective_target_ue_id": spec.selective_target_ue_id,
     }
     return {
         "scenario_id": spec.scenario_id,
@@ -808,6 +825,8 @@ def _run_one_scenario(
                 # for documentation).
                 "oscillatory_period_slots": spec.oscillatory_period_slots,
                 "targeted_tail_predicate_k": spec.targeted_tail_predicate_k,
+                # Sprint 9.5 axis (see success-path scenario_tuple).
+                "selective_target_ue_id": spec.selective_target_ue_id,
             },
             "error": f"{type(exc).__name__}: {exc}",
         }
@@ -963,6 +982,8 @@ def _run_one_scenario(
         # attack so downstream replay can stratify by period / k.
         "oscillatory_period_slots": spec.oscillatory_period_slots,
         "targeted_tail_predicate_k": spec.targeted_tail_predicate_k,
+        # Sprint 9.5 axis (selective-attacker target UE).
+        "selective_target_ue_id": spec.selective_target_ue_id,
     }
 
     return {
@@ -1200,7 +1221,18 @@ def _execute_multiue_scenario(
             "wired. Add a multi-UE-aware factory in src/channel/sionna_rt_scenes.py "
             "before extending the multi-UE block to other scenes."
         )
-    scene_config = urban_street_canyon_preset(num_vehicle_ues=int(spec.num_ues))
+    # Sprint 9.5 Phase A: per-channel BS transmit power. Defaults to
+    # 10.0 dBm (the urban_street_canyon_preset factory's tutorial-
+    # copy default) so any multi-UE channel YAML that does not
+    # declare ``bs_power_dbm`` materializes byte-equivalent to its
+    # pre-Sprint-9.5 form. urban_canyon_multiue.yaml overrides to
+    # 46.0 dBm (40 W -- realistic 5G macrocell) to close the
+    # operating-SINR gap the Phase A diagnostic surfaced.
+    bs_power_dbm = float(spec.channel_cfg.get("bs_power_dbm", 10.0))
+    scene_config = urban_street_canyon_preset(
+        num_vehicle_ues=int(spec.num_ues),
+        bs_power_dbm=bs_power_dbm,
+    )
     resource_grid = _build_default_resource_grid()
     sinr_config = _build_sinr_config(spec)
 
@@ -1209,6 +1241,19 @@ def _execute_multiue_scenario(
     # per-UE instances via the Sprint 5 cache because the partition
     # key does not include ue_id; only the column index into the
     # cached [num_slots, num_ut] SINR matrix differs.
+    # Phase 4 Sprint 9.5 Phase B/C: selective-attacker dispatch.
+    # When ``spec.selective_target_ue_id is None`` (the v1.1
+    # lockstep default), every UE carries the same attack operator
+    # built from ``spec`` -- byte-equivalent to Sprint 8. When the
+    # field carries an integer, only the matching UE gets the
+    # ``_build_attack(spec)`` operator and every other UE sees a
+    # ``NullAttack`` (the no-op operator). This is the "selective
+    # attacker" convention from paper Sec. III: only the targeted
+    # UE reports adversarially while the spared UEs continue to
+    # report honest channel state.
+    from attacks import NullAttack
+
+    selective_target = spec.selective_target_ue_id
     ue_contexts: list[UEContext] = []
     for ue_idx in range(int(spec.num_ues)):
         ue_source = SionnaRTSinrSource(
@@ -1219,15 +1264,23 @@ def _execute_multiue_scenario(
             sinr_config=sinr_config,
             ue_id=int(ue_idx),
         )
-        # Sprint 8 lockstep convention: every UE carries the same
-        # attack operator. The reporter and controller are still
-        # per-UE so each UE has its own measurement-noise RNG and
-        # its own controller state (OLLA offset, SALAD student
-        # SINR, etc.).
+        # The reporter and controller are always per-UE so each UE
+        # has its own measurement-noise RNG and its own controller
+        # state (OLLA offset, SALAD student SINR, etc.).
         ue_reporter = HonestCSIReport(
             HonestCSIReportConfig(sigma_meas_db=0.0, seed=int(spec.seed) + int(ue_idx))
         )
-        ue_attack = _build_attack(spec)
+        if selective_target is None or int(selective_target) == int(ue_idx):
+            # Lockstep path: every UE gets the configured attack.
+            # Selective path: this is the targeted UE.
+            ue_attack = _build_attack(spec)
+        else:
+            # Selective path: this UE is spared. The NullAttack is
+            # the no-op operator that returns the honest report
+            # unchanged. This UE's measurement-noise RNG, OLLA
+            # offset, and controller state evolve independently of
+            # the targeted UE's adversarial trace.
+            ue_attack = NullAttack()
         ue_controller = _build_controller(spec, sigmoid_params=sigmoid_params)
         four_stage = _resolve_four_stage_scheduler_args(
             spec, preferred_pmi_cache=preferred_pmi_cache
@@ -1298,6 +1351,18 @@ def _execute_multiue_scenario(
             "online_eligible": spec.online_eligible,
             "num_ues": int(spec.num_ues),
             "allocator": spec.allocator,
+            # Phase 4 Sprint 9.5: round-trip the selective-attacker
+            # target into the trace metadata so downstream analysis
+            # (jain_fairness selective_attacker mode, the gate (l)
+            # per-UE differentiated separation gate) can stratify
+            # without re-reading the manifest. ``None`` (the v1.1
+            # lockstep default) maps to JSON ``null`` and is
+            # transparently filtered out by the metadata writer.
+            "selective_target_ue_id": (
+                int(spec.selective_target_ue_id)
+                if spec.selective_target_ue_id is not None
+                else None
+            ),
         },
     )
     _ = np  # silence unused-import warning
@@ -1621,6 +1686,20 @@ def _build_rt_driven_sinr_source(spec: ScenarioSpec, *, np_random_seed: int) -> 
             f"{spec.channel_name!r}; expected one of {sorted(registry)!r}."
         )
     scene_config = registry[scene_preset]()
+    # Sprint 9.5 Phase A: per-channel BS transmit power override.
+    # The registry callables return :class:`RTSceneConfig` instances
+    # with the preset factory's default ``bs_power_dbm=10.0`` (the
+    # SYS-meets-RT tutorial value). When a single-UE RT channel YAML
+    # carries an explicit ``bs_power_dbm`` field, we apply it via
+    # ``dataclasses.replace`` -- the dataclass is frozen so direct
+    # field mutation is not available. YAMLs without the field
+    # inherit the factory default and remain byte-equivalent to
+    # their pre-Sprint-9.5 form.
+    bs_power_dbm = spec.channel_cfg.get("bs_power_dbm")
+    if bs_power_dbm is not None:
+        from dataclasses import replace as _dc_replace
+
+        scene_config = _dc_replace(scene_config, bs_power_dbm=float(bs_power_dbm))
     resource_grid = _build_default_resource_grid()
     return SionnaRTSinrSource(
         scene_config=scene_config,

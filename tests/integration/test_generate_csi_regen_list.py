@@ -114,6 +114,13 @@ class _StubSpec:
     allocator: str | None = None
     n_slots: int = 50
     online_eligible: bool = False
+    # Sprint 9.4 + 9.5 axes. Default ``None`` is the v1.1-byte-
+    # equality sentinel the runner stamps verbatim onto the
+    # scenario_tuple; the regen-path tests do not exercise these
+    # axes, so default-None is sufficient for stub duck-typing.
+    oscillatory_period_slots: int | None = None
+    targeted_tail_predicate_k: int | None = None
+    selective_target_ue_id: int | None = None
 
 
 def _write_artifact_pair(output_root: Path, scenario_id: str) -> tuple[Path, Path]:

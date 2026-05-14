@@ -88,6 +88,11 @@ class _SyntheticSpec:
     exposes; the runner consumes ``channel_cfg`` (for the multi-rank
     decision), ``channel_name`` (for sidecar-cache lookup), and the
     usual identity fields.
+
+    Sprint 9.4 + 9.5 axes (``oscillatory_period_slots``,
+    ``targeted_tail_predicate_k``, ``selective_target_ue_id``)
+    default to ``None`` -- the v1.1-byte-equality sentinel the
+    runner's scenario_tuple stamps verbatim.
     """
 
     scenario_id: str
@@ -110,6 +115,9 @@ class _SyntheticSpec:
     traffic_cfg: dict[str, Any] = field(default_factory=dict)
     mobility_cfg: dict[str, Any] = field(default_factory=dict)
     hdf5_compression: str | None = "gzip"
+    oscillatory_period_slots: int | None = None
+    targeted_tail_predicate_k: int | None = None
+    selective_target_ue_id: int | None = None
 
 
 def _multirank_spec_cdl_a() -> _SyntheticSpec:

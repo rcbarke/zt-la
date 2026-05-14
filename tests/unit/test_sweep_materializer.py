@@ -556,7 +556,7 @@ class TestV1Sweep:
 
     def test_v1_cardinality_in_budget(self, v1_cfg: dict, configs_root: Path) -> None:
         scenarios = materialize_sweep(v1_cfg, configs_root=configs_root)
-        # Post-Sprint-9.4 v1.yaml budget envelope. v1.1 was ~3,381
+        # Post-Sprint-9.5 v1.yaml budget envelope. v1.1 was ~3,381
         # (3,177 single-UE + 204 multi-UE; the 8.4 cardinality
         # reconciliation note in DEVELOPMENT.md). Sprint 9.3 Phase
         # A adds 600 MIMO scenarios on TDL-C / TDL-D. Sprint 9.4
@@ -564,26 +564,30 @@ class TestV1Sweep:
         # extended to 30 dB, oscillatory period_grid [2, 4, 8],
         # targeted_tail predicate_k_grid [1, 2, 3], harq_tamper
         # extended to 0.95). Total post-9.4 cardinality lands at
-        # ~6,800 single-UE + Sprint 9.3 multi-rank + Sprint 8
-        # multi-UE.
+        # ~6,800-7,323 (depending on which post-9.4 corrections are
+        # active). Sprint 9.5 Phase B adds the selective-attacker
+        # multi-UE block (1 ch x 4 UEs x 3 CSI attacks x ~15
+        # strengths x 3 bl x 2 alloc x 5 sd = ~5,400). Phase C is
+        # gated off by default (empty channels list); when
+        # activated post-precondition it adds ~600 more.
         #
         # The envelope below allows +/- 30% slack so a future
-        # Sprint 9.5 multi-UE rebuild or per-attack grid tweak
-        # surfaces here as a sentinel rather than silently inflating
-        # the overnight wall-clock budget. Recompute Tier-A x Tier-B
-        # x tier_a_multiue x tier_b_mimo and update both this budget
-        # AND v1.yaml's header annotation if the realized count
-        # drifts outside this band.
+        # Sprint 9.6+ per-attack grid tweak surfaces here as a
+        # sentinel rather than silently inflating the overnight
+        # wall-clock budget. Recompute Tier-A x Tier-B x
+        # tier_a_multiue x tier_b_mimo x tier_a_multiue_selective_*
+        # and update both this budget AND v1.yaml's header
+        # annotation if the realized count drifts outside this
+        # band.
         n = len(scenarios)
-        assert 5000 <= n <= 10000, (
-            f"v1 sweep produced {n} scenarios; post-Sprint-9.4 v1.yaml "
-            f"header annotates ~6,846 (single-UE Tier-A + Tier-B post-9.4 "
-            f"extensions + Sprint 8 tier_a_multiue + Sprint 9.3 tier_b_mimo). "
+        assert 5000 <= n <= 16000, (
+            f"v1 sweep produced {n} scenarios; post-Sprint-9.5 v1.yaml "
+            f"header annotates ~12,000-13,000 (post-9.4 ~7,300 + Phase B "
+            f"selective ~5,400; Phase C adds ~600 when activated). "
             f"Either v1.yaml drifted (axis added/removed), a per-attack "
-            f"strength_grid changed, or one of Sprint 9.4's two new "
-            f"cross-product axes (period_grid / predicate_k_grid) changed "
-            f"shape -- recompute the per-tier cardinality and update both "
-            f"this budget bound and v1.yaml's annotation."
+            f"strength_grid changed, or the selective_target_ue_ids axis "
+            f"changed shape -- recompute the per-tier cardinality and "
+            f"update both this budget bound and v1.yaml's annotation."
         )
 
     def test_v1_tier_split(self, v1_cfg: dict, configs_root: Path) -> None:
