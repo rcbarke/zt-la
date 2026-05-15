@@ -18,6 +18,7 @@ from metrics.fairness import (
     jains_index,
     per_ue_delivered_bits,
     per_ue_jain_index,
+    re_aggregate_jain_per_strength,
 )
 
 # ---------------------------------------------------------------------------
@@ -242,3 +243,212 @@ class TestPerUEJainIndex:
             "decoded": np.zeros(4, dtype=np.bool_),
         }
         assert per_ue_jain_index(cols) == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Sprint 10 Phase A -- re_aggregate_jain_per_strength
+# ---------------------------------------------------------------------------
+
+
+def _make_shard_id(
+    *,
+    channel: str = "urban_canyon_multiue_mimo",
+    attack: str = "ri_inflate",
+    strength_token: str = "strength_0",
+    baseline: str = "olla",
+    traffic: str = "urllc_low_rate_udp",
+    mobility: str = "stationary",
+    seed: int = 0,
+    nues: int = 4,
+    allocator: str = "pf",
+    sel_ue: int | None = None,
+    tier: str = "A",
+) -> str:
+    """Compose a synthetic scenario id matching the Phase 3 grammar."""
+    tokens = [
+        f"tier{tier}",
+        f"ch_{channel}",
+        f"atk_{attack}",
+        strength_token,
+        f"bl_{baseline}",
+        f"tr_{traffic}",
+        f"mob_{mobility}",
+        f"seed_{seed}",
+        f"nues_{nues}",
+        f"alloc_{allocator}",
+    ]
+    if sel_ue is not None:
+        tokens.append(f"sel_ue_{sel_ue}")
+    return "__".join(tokens)
+
+
+class TestReAggregateJainPerStrength:
+    """Sprint 10 Phase A unit tests for the per-strength Jain re-
+    aggregation helper. These pin the token-parser edge cases that
+    the figure pipeline depends on: variable strength-field prefixes
+    (``strength``, ``strength_db``, ``p_flip``, ``amplitude_db``),
+    dot-encoded-as-underscore float values, selective shard suffixes,
+    and channel / baseline filter selectivity.
+    """
+
+    def test_strength_field_strength_basic_grouping(self) -> None:
+        """ri_inflate (strength_field='strength') groups shards by
+        ``(allocator, strength_value)``."""
+        shard_ids = [
+            _make_shard_id(strength_token="strength_0", allocator="pf", seed=0),
+            _make_shard_id(strength_token="strength_0", allocator="pf", seed=1),
+            _make_shard_id(strength_token="strength_1", allocator="pf", seed=0),
+            _make_shard_id(strength_token="strength_1", allocator="round_robin", seed=0),
+        ]
+        jain = [0.99, 0.98, 0.72, 0.74]
+        out = re_aggregate_jain_per_strength(shard_ids, jain, strength_field="strength")
+        assert out == {
+            ("pf", 0.0): [0.99, 0.98],
+            ("pf", 1.0): [0.72],
+            ("round_robin", 1.0): [0.74],
+        }
+
+    def test_strength_field_strength_db_disambiguates_from_strength(self) -> None:
+        """A shard token of the form ``strength_db_15_0`` must NOT
+        match ``strength_field='strength'`` because the suffix
+        ``db_15_0`` does not parse as a float; the helper must skip
+        it. This is the load-bearing parser guard.
+        """
+        sid = _make_shard_id(strength_token="strength_db_15_0", channel="awgn")
+        out_strength = re_aggregate_jain_per_strength([sid], [0.42], strength_field="strength")
+        # Strength field='strength' finds no parsable token here.
+        assert out_strength == {}
+        # But strength_field='strength_db' resolves to 15.0.
+        out_db = re_aggregate_jain_per_strength([sid], [0.42], strength_field="strength_db")
+        assert out_db == {("pf", 15.0): [0.42]}
+
+    def test_strength_field_p_flip_dot_encoded(self) -> None:
+        """harq_tamper (strength_field='p_flip') parses
+        ``p_flip_0_25`` as ``0.25``."""
+        sid = _make_shard_id(strength_token="p_flip_0_25", attack="harq_tamper")
+        out = re_aggregate_jain_per_strength([sid], [0.5], strength_field="p_flip")
+        assert out == {("pf", 0.25): [0.5]}
+
+    def test_strength_field_amplitude_db_dot_encoded(self) -> None:
+        """oscillatory (strength_field='amplitude_db') parses
+        ``amplitude_db_6_0`` as ``6.0``."""
+        sid = _make_shard_id(strength_token="amplitude_db_6_0", attack="oscillatory")
+        out = re_aggregate_jain_per_strength([sid], [0.8], strength_field="amplitude_db")
+        assert out == {("pf", 6.0): [0.8]}
+
+    def test_channel_filter_selectivity(self) -> None:
+        """The optional ``channel_filter`` restricts contribution to
+        shards whose ch_ token matches exactly."""
+        shard_ids = [
+            _make_shard_id(channel="urban_canyon_multiue_mimo", seed=0),
+            _make_shard_id(channel="urban_canyon_multiue", seed=1),
+        ]
+        out = re_aggregate_jain_per_strength(
+            shard_ids,
+            [0.7, 0.9],
+            strength_field="strength",
+            channel_filter="urban_canyon_multiue_mimo",
+        )
+        # Only the rank-2 MIMO shard contributes.
+        assert out == {("pf", 0.0): [0.7]}
+
+    def test_baseline_filter_selectivity(self) -> None:
+        """The optional ``baseline_filter`` restricts contribution to
+        shards whose bl_ token matches exactly."""
+        shard_ids = [
+            _make_shard_id(baseline="olla", seed=0),
+            _make_shard_id(baseline="salad", seed=1),
+            _make_shard_id(baseline="salad_cqi", seed=2),
+        ]
+        out = re_aggregate_jain_per_strength(
+            shard_ids,
+            [0.7, 0.85, 0.85],
+            strength_field="strength",
+            baseline_filter="olla",
+        )
+        assert out == {("pf", 0.0): [0.7]}
+
+    def test_combined_channel_and_baseline_filters(self) -> None:
+        """Both filters compose with AND semantics."""
+        shard_ids = [
+            _make_shard_id(channel="urban_canyon_multiue_mimo", baseline="olla"),
+            _make_shard_id(channel="urban_canyon_multiue_mimo", baseline="salad"),
+            _make_shard_id(channel="urban_canyon_multiue", baseline="olla"),
+        ]
+        out = re_aggregate_jain_per_strength(
+            shard_ids,
+            [0.7, 0.85, 0.95],
+            strength_field="strength",
+            channel_filter="urban_canyon_multiue_mimo",
+            baseline_filter="olla",
+        )
+        assert out == {("pf", 0.0): [0.7]}
+
+    def test_selective_shard_id_suffix_ignored_for_grouping(self) -> None:
+        """The ``__sel_ue_<id>`` suffix is parsed into the token dict
+        but does NOT affect the (allocator, strength) grouping. Two
+        sel_ue shards at the same (alloc, strength) drop into the
+        same bin."""
+        shard_ids = [
+            _make_shard_id(sel_ue=0),
+            _make_shard_id(sel_ue=1),
+        ]
+        out = re_aggregate_jain_per_strength(shard_ids, [0.6, 0.65], strength_field="strength")
+        assert out == {("pf", 0.0): [0.6, 0.65]}
+
+    def test_malformed_shard_id_silently_skipped(self) -> None:
+        """A shard id with no parsable strength token is dropped
+        rather than raising. The figure pipeline relies on this so a
+        single malformed shard does not blow up the figure."""
+        good = _make_shard_id(strength_token="strength_0")
+        # Missing ``strength_<value>`` token entirely.
+        bad = (
+            "tierA__ch_awgn__atk_ri_inflate__bl_olla__"
+            "tr_urllc_low_rate_udp__mob_stationary__"
+            "seed_0__nues_4__alloc_pf"
+        )
+        out = re_aggregate_jain_per_strength([good, bad], [0.7, 0.5], strength_field="strength")
+        # Only the well-formed shard contributes.
+        assert out == {("pf", 0.0): [0.7]}
+
+    def test_missing_allocator_token_silently_skipped(self) -> None:
+        """A shard id with no ``alloc_`` token is dropped (the
+        helper's primary key is allocator)."""
+        bad = (
+            "tierA__ch_awgn__atk_ri_inflate__strength_0__bl_olla__"
+            "tr_urllc_low_rate_udp__mob_stationary__seed_0__nues_4"
+        )
+        out = re_aggregate_jain_per_strength([bad], [0.5], strength_field="strength")
+        assert out == {}
+
+    def test_mismatched_input_lengths_raises(self) -> None:
+        """``shard_ids`` and ``jain_per_shard`` must have the same
+        length; the helper raises ValueError otherwise (it cannot
+        guess the alignment)."""
+        with pytest.raises(ValueError, match="same length"):
+            re_aggregate_jain_per_strength(["sid"], [0.5, 0.6], strength_field="strength")
+
+    def test_bin_values_preserve_input_order(self) -> None:
+        """Within a bin, the value list preserves the order shards
+        appeared in the input. This is the contract the figure
+        builder relies on for paired-bootstrap consumption."""
+        shard_ids = [
+            _make_shard_id(seed=2),
+            _make_shard_id(seed=0),
+            _make_shard_id(seed=1),
+        ]
+        jain = [0.8, 0.7, 0.9]
+        out = re_aggregate_jain_per_strength(shard_ids, jain, strength_field="strength")
+        assert out == {("pf", 0.0): [0.8, 0.7, 0.9]}
+
+    def test_empty_inputs_return_empty_dict(self) -> None:
+        out = re_aggregate_jain_per_strength([], [], strength_field="strength")
+        assert out == {}
+
+    def test_zero_strength_value_parsed_correctly(self) -> None:
+        """``strength_0`` is a strength value of 0.0 (not absent).
+        The helper must treat 0 as a real bin, not as null."""
+        sid = _make_shard_id(strength_token="strength_0")
+        out = re_aggregate_jain_per_strength([sid], [0.99], strength_field="strength")
+        assert ("pf", 0.0) in out
+        assert out[("pf", 0.0)] == [0.99]

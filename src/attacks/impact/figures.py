@@ -1,4 +1,4 @@
-"""Phase 4 Sprint 6 -- Paper figure generation helpers (Fig. 3a, 3d).
+"""Phase 4 Sprint 6 / Sprint 10 -- Paper figure generation helpers.
 
 This module is the reusable helper layer behind
 ``scripts/10_make_paper_figures.py``. It owns four concerns:
@@ -18,26 +18,38 @@ This module is the reusable helper layer behind
    resolution, and an after-the-fact strip of any residual
    ``<metadata>`` /  ``<rdf:RDF>``  blocks that survive matplotlib's
    own metadata override.
-3. **Figure builders** (:func:`make_fig_3a`, :func:`make_fig_3d`) that
-   consume the loader output and produce the two paper-Sec.-VI Fig. 3
-   panels owed by Phase 4. Fig. 3(a) is the BLER / outage vs.
-   tampering-strength panel across the four attack families and the
-   three implemented baselines; Fig. 3(d) is the RUE family
-   (``rue_sched``, ``rue_good``, ``rue_waste``, ``delta_rue_good``).
-   Fig. 3(b) (throughput-BLER tradeoff under defenses) and Fig. 3(c)
-   (MCS / rank stability under oscillatory tampering) are deferred to
-   Phase 8 because they require the PPO-ZT-LA controller from Phase 7.
+3. **Figure builders**:
+
+   * Sprint 6 era (preserved for v95 regression only):
+     :func:`make_fig_3a_v95` and :func:`make_fig_3d_v95` regenerate
+     the pre-Sprint-10 Fig. 3(a) BLER/outage 2x4 grid and Fig. 3(d)
+     RUE 2x2 grid byte-for-byte. They are called only by the v95
+     bit-equality regression tests; the paper figure set has moved
+     on. ``make_fig_3d_v95`` is added in Sprint 10 Phase B.
+   * Sprint 10 era (the paper figures):
+     :func:`make_fig_1` is the multi-metric attack-success signature
+     catalog added in Sprint 10 Phase A (BLER / MCS variance /
+     recovery-time / multi-UE Jain across the four attack families,
+     one panel per family, the metric chosen per panel to be the
+     family-appropriate attack-success indicator).
+     :func:`make_fig_2` (Phase B) is the per-Tier-B-channel
+     three-way controller separation under constant CSI bias with a
+     bounded labeled saturation-knee window.
+     :func:`make_fig_2_supplementary` (Phase B) preserves the
+     Sprint 6 RUE 2x2 grid as a supplementary figure.
+
 4. **Metadata emission** (:func:`emit_fig_metadata`,
    :class:`FigureMetadata`) that records the source-table SHA-256s,
    the upstream RNG seeds, the matplotlib version, the SVG
    ``hashsalt``, and a deterministic timestamp. Sprint 7's G3 gate
    (every Sprint 1-6 output regenerable byte-for-byte from the
-   frozen v1 manifest) pins the ``fig_metadata.json`` checksum
-   directly.
+   frozen v1 manifest) and Sprint 10 Phase D's G8 gate (every
+   post-Sprint-10 artifact pinned to the post-Sprint-9.8 archive)
+   both consume the ``fig_metadata.json`` checksum directly.
 
 Bit-equality contract
 ---------------------
-The Sprint-6 acceptance gate is::
+The Sprint-6 acceptance gate (extended in Sprint 10 Phase A) is::
 
     scripts/10_make_paper_figures.py --check-bit-equality
 
@@ -54,14 +66,18 @@ same input release archive. The contract is:
   the SVG path is the one Sprint 7's G3 gate pins.
 * The ``fig_metadata.json`` records the canonicalized-SVG SHA-256
   alongside the source table digests, so a downstream consumer
-  (Sprint 7 G3 entry point) can verify the contract without
-  re-rendering the figure.
+  (Sprint 7 G3 entry point, Sprint 10 G8 entry point) can verify
+  the contract without re-rendering the figure.
 
 References
 ----------
-* ``DEVELOPMENT.md`` Phase 4 Sprint 6 -- the deliverable specification.
+* ``DEVELOPMENT.md`` Phase 4 Sprint 6 -- the deliverable specification
+  for Fig. 3(a) and Fig. 3(d), now preserved as v95 artifacts.
 * ``DEVELOPMENT.md`` Phase 4 Sprint 7 G3 -- the consumer of this
   module's bit-stable output.
+* ``DEVELOPMENT.md`` Phase 4 Sprint 10 Phase A -- the deliverable
+  specification for Fig. 1 (BLER / MCS variance / recovery time /
+  multi-UE Jain).
 * :mod:`attacks.impact.per_attack_metrics` -- Sprint 2 source.
 * :mod:`attacks.impact.rue_emitter` -- Sprint 3 source.
 * :mod:`attacks.impact.three_way_separation` -- Sprint 4 source.
@@ -81,16 +97,22 @@ from typing import Any
 __all__ = [
     "BIT_EQUALITY_TIMESTAMP",
     "DEFAULT_ATTACK_FAMILIES",
+    "DEFAULT_ATTACK_METRIC",
     "DEFAULT_BASELINES",
     "DEFAULT_CHANNELS",
+    "DEFAULT_CHANNELS_V95",
     "DEFAULT_RUE_PANELS",
+    "FIG_1_FILENAME_STEM",
     "FIG_3A_FILENAME_STEM",
     "FIG_3D_FILENAME_STEM",
     "FIG_METADATA_FILENAME",
+    "FIG_PANEL_1_AXES",
     "MATPLOTLIB_HASHSALT",
     "FigureMetadata",
     "PerAttackPoint",
     "RUEPoint",
+    "SignaturePoint",
+    "build_fig_1_signature_points",
     "build_fig_3a_points",
     "build_fig_3d_points",
     "canonicalize_svg_bytes",
@@ -101,7 +123,8 @@ __all__ = [
     "load_per_attack_metrics_dir",
     "load_rue_table",
     "load_three_way_separation",
-    "make_fig_3a",
+    "make_fig_1",
+    "make_fig_3a_v95",
     "make_fig_3d",
     "save_figure_canonically",
     "sha256_of_bytes",
@@ -143,9 +166,26 @@ DEFAULT_ATTACK_FAMILIES: tuple[str, ...] = (
 DEFAULT_BASELINES: tuple[str, ...] = ("olla", "salad", "salad_cqi")
 
 #: Sprint 6 default channel ordering (used by helpers that aggregate
-#: across channels with a stable sort). The four Tier-B / Tier-A
-#: channels paper-Sec.-V Table II names.
-DEFAULT_CHANNELS: tuple[str, ...] = ("awgn", "tdl_c", "tdl_d", "cdl_a")
+#: across channels with a stable sort). Sprint 10 Phase A extends this
+#: with the two ``urban_canyon_multiue*`` channels Sprint 9.8 added to
+#: the manifest, so the figure pipeline can reach the multi-UE Jain
+#: signal. The pre-Sprint-10 four-tuple is preserved as
+#: :data:`DEFAULT_CHANNELS_V95` for byte-equality regression on the
+#: Sprint 6 figure code path.
+DEFAULT_CHANNELS: tuple[str, ...] = (
+    "awgn",
+    "tdl_c",
+    "tdl_d",
+    "cdl_a",
+    "urban_canyon_multiue",
+    "urban_canyon_multiue_mimo",
+)
+
+#: Sprint 6 frozen channel tuple. Pinned for the v95 bit-equality
+#: regression test :func:`make_fig_3a_v95` so the pre-Sprint-10 Fig.
+#: 3(a) byte stream is reproducible even after Sprint 10 widens
+#: :data:`DEFAULT_CHANNELS`.
+DEFAULT_CHANNELS_V95: tuple[str, ...] = ("awgn", "tdl_c", "tdl_d", "cdl_a")
 
 #: Sprint 6 default RUE-panel ordering (top-left, top-right,
 #: bottom-left, bottom-right of Fig. 3d's 2x2 grid). Eq.-numbered to
@@ -168,6 +208,109 @@ DEFAULT_FAMILY_REPRESENTATIVE: dict[str, str] = {
     "oscillatory": "oscillatory",
     "targeted_tail": "targeted_tail",
     "spatial_harq": "ri_inflate",
+}
+
+#: Sprint 10 Phase A -- per-attack-family headline metric for Fig. 1.
+#:
+#: Each panel of Fig. 1 plots the metric that most cleanly resolves the
+#: family's attack-success signature: BLER cliff for ``cqi_sinr_bias``
+#: (the MCS-selection layer breaks), MCS variance for ``oscillatory``
+#: (the controller jitters at fixed BLER), recovery-time-after-onset
+#: for ``spatial_harq``/HARQ tamper (BLER drops as p_flip rises
+#: because the controller becomes throughput-useless rather than
+#: BLER-unsafe), and throughput Jain index for the spatial-RI surface
+#: that Phase A's 2x2 layout uses in place of ``targeted_tail`` for
+#: Panel (d). The mapping is intentionally a strict subset of
+#: :data:`DEFAULT_ATTACK_FAMILIES` because ``targeted_tail`` is
+#: displaced to Tables 1 and the discussion log in Phase C.
+DEFAULT_ATTACK_METRIC: dict[str, str] = {
+    "cqi_sinr_bias": "bler_mean",
+    "oscillatory": "mcs_variance",
+    "targeted_tail": "deadline_miss_prob",
+    "spatial_harq": "throughput_jain_mean",
+}
+
+#: Sprint 10 Phase A -- per-panel axis definition for Fig. 1.
+#:
+#: Each entry is keyed by panel label (``"a"``-``"d"``) and carries
+#: the cube coordinates and metric the panel plots. Panel (d) is the
+#: only entry that crosses the allocator axis and that reads from the
+#: ``jain_fairness.json`` cube rather than the per-attack-metrics
+#: cube. The ``"strength_field"`` value documents the expected unit
+#: on the x axis for the source per-cell table; it is informational
+#: (the figure builder reads ``strength_field`` from the per-cell
+#: record at render time).
+#:
+#: Channel choice per panel follows the Sprint 9.7 Phase C
+#: no-channel-averaging discipline: each panel uses the single channel
+#: where the family's signature is cleanest, and the per-channel
+#: universality evidence moves to Tables 1 and 3 in Phase C.
+FIG_PANEL_1_AXES: dict[str, dict[str, Any]] = {
+    "a": {
+        "title": "(a) CQI/SINR bias: BLER cliff",
+        "family": "cqi_sinr_bias",
+        "attack": "over_report",
+        "channel": "awgn",
+        "metric": "bler_mean",
+        "metric_ci_lower": "bler_ci_lower",
+        "metric_ci_upper": "bler_ci_upper",
+        "metric_per_seed": "bler_per_seed",
+        "strength_field": "strength_db",
+        "y_label": "BLER",
+        "x_label": "report-bias strength (dB)",
+        "source": "per_attack_metrics",
+    },
+    "b": {
+        "title": "(b) Oscillatory: MCS-variance jitter at fixed BLER",
+        "family": "oscillatory",
+        "attack": "oscillatory",
+        "channel": "awgn",
+        "metric": "mcs_variance",
+        # mcs_variance carries no native CI / per-seed array in the
+        # v1 emit -- the figure builder falls back to a mean-only
+        # line for this panel.
+        "metric_ci_lower": None,
+        "metric_ci_upper": None,
+        "metric_per_seed": None,
+        "strength_field": "amplitude_db",
+        "y_label": "MCS variance",
+        "x_label": "oscillation amplitude (dB)",
+        "source": "per_attack_metrics",
+    },
+    "c": {
+        "title": "(c) HARQ tampering: OLLA recovery time",
+        "family": "spatial_harq",
+        "attack": "harq_tamper",
+        "channel": "awgn",
+        "metric": "recovery_time_slots_mean",
+        # recovery_time_slots_per_seed IS emitted by Sprint 2; the
+        # figure builder uses it for a min/max informational ribbon.
+        "metric_ci_lower": None,
+        "metric_ci_upper": None,
+        "metric_per_seed": "recovery_time_slots_per_seed",
+        "strength_field": "p_flip",
+        "y_label": "recovery time (slots)",
+        "x_label": "HARQ tamper p_flip",
+        "source": "per_attack_metrics",
+    },
+    "d": {
+        "title": "(d) Spatial RI inflation: multi-UE Jain collapse",
+        "family": "spatial_harq",
+        "attack": "ri_inflate",
+        "channel": "urban_canyon_multiue_mimo",
+        "metric": "throughput_jain_mean",
+        # Jain index is read from jain_fairness.json's per-shard
+        # arrays via re_aggregate_jain_per_strength; no CI ribbon
+        # (the structural OLLA -> 0.72 collapse on rank-2 MIMO is
+        # the load-bearing signature, not a CI overlap claim).
+        "metric_ci_lower": None,
+        "metric_ci_upper": None,
+        "metric_per_seed": None,
+        "strength_field": "strength",
+        "y_label": "throughput Jain index",
+        "x_label": "RI inflation strength",
+        "source": "jain_fairness",
+    },
 }
 
 #: Per-baseline matplotlib color spec. RGB hex strings (no alpha) so
@@ -222,11 +365,51 @@ DEFAULT_FAMILY_TITLES: dict[str, str] = {
 }
 
 
-#: Sprint 6 schema version stamped into ``fig_metadata.json``. Bumped
-#: on incompatible changes to :class:`FigureMetadata`'s on-disk shape.
-_METADATA_SCHEMA_VERSION: str = "p4s6.v1"
+#: Per-allocator linestyle for Fig. 1 Panel (d). PF renders solid
+#: (the primary allocator paper Sec. V documents); round-robin
+#: renders dashed (the diagnostic-only secondary baseline). Distinct
+#: shapes here keep the figure readable in greyscale.
+DEFAULT_ALLOCATOR_LINESTYLES: dict[str, Any] = {
+    "pf": (0, ()),  # solid
+    "round_robin": (0, (5, 2)),  # dashed
+}
 
-#: Default file stem for the BLER / outage vs strength panel.
+#: Per-allocator legend label used in the Panel (d) legend.
+DEFAULT_ALLOCATOR_LABELS: dict[str, str] = {
+    "pf": "PF",
+    "round_robin": "round-robin",
+}
+
+#: Sprint 10 schema version stamped into ``fig_metadata.json``.
+#: Bumped from ``p4s6.v1`` when Sprint 10 Phase A added Fig. 1 to
+#: the figure pipeline; downstream consumers can branch on the
+#: schema-version string to distinguish v95 and v10 metadata.
+_METADATA_SCHEMA_VERSION: str = "p4s10.v1"
+
+#: Sprint 6 schema version stamped into v95-only ``fig_metadata.json``
+#: archives. Preserved as a module constant because the v95 archive
+#: directory under ``results/figures/v95/`` carries the pre-Sprint-10
+#: metadata format unchanged.
+_METADATA_SCHEMA_VERSION_V95: str = "p4s6.v1"
+
+#: Sprint 10 Phase A RNG seed stamp. Stamped into ``fig_metadata.json``
+#: as a provenance value so the bit-equality test is deterministic
+#: across re-runs from a clean tree. The seed is NOT consumed by any
+#: statistical primitive in this module -- Sprint 10 emits figures
+#: from a frozen archive and the upstream Sprint 2-5 bootstrap seeds
+#: (recorded in :func:`emit_fig_metadata`'s default ``rng_seeds`` map)
+#: are the load-bearing ones.
+SPRINT_10_PHASE_A_SEED: int = 17
+
+#: Default file stem for the post-Sprint-10 multi-metric attack-
+#: success signature catalog (Sprint 10 Phase A). The on-disk
+#: filename is decoupled from the paper-section-figure label so a
+#: future paper restructuring does not require code edits.
+FIG_1_FILENAME_STEM: str = "fig_1"
+
+#: Default file stem for the pre-Sprint-10 BLER / outage vs strength
+#: panel. Preserved for the v95 regression test; the post-Sprint-10
+#: figure-emission path writes :data:`FIG_1_FILENAME_STEM` instead.
 FIG_3A_FILENAME_STEM: str = "fig_3a"
 
 #: Default file stem for the RUE family panel.
@@ -470,7 +653,8 @@ def load_jain_fairness(table_path: Path) -> dict[str, Any]:
 def configure_matplotlib_for_reproducibility() -> None:
     """Set every matplotlib rcParam that affects byte-stable output.
 
-    Called by :func:`make_fig_3a` and :func:`make_fig_3d` before any
+    Called by :func:`make_fig_1`, :func:`make_fig_3a_v95`, and
+    :func:`make_fig_3d` before any
     plotting. Idempotent. Setting these on every figure builder call
     rather than once on import means a downstream consumer that
     imports this module for its loaders without using its plotting
@@ -926,24 +1110,762 @@ def _as_float(v: Any) -> float:
 
 
 # ---------------------------------------------------------------------------
-# Figure builders
+# Sprint 10 Phase A -- Fig. 1 (multi-metric attack-success catalog)
 # ---------------------------------------------------------------------------
 
 
-def make_fig_3a(
+@dataclass(frozen=True)
+class SignaturePoint:
+    """One ``(strength, metric)`` data point on a Fig. 1 panel.
+
+    Generalizes :class:`PerAttackPoint` (which is BLER + outage only)
+    to the Sprint 10 Phase A per-panel metric set: BLER, MCS variance,
+    recovery-time-after-onset, and throughput Jain. Carries the cube
+    coordinates so the figure builder can group points into curves
+    without re-walking the per-cell summary, plus optional per-seed
+    arrays so the builder can derive informational min/max ribbons
+    where the per-cell record exposes them.
+
+    Attributes
+    ----------
+    channel, attack, baseline
+        Cube coordinates. ``attack`` is the operator (e.g.
+        ``"over_report"``), not the family.
+    strength_field, strength_value
+        Strength-axis coordinate. ``strength_field`` is the manifest
+        field name; ``strength_value`` is the numeric value plotted
+        on the x axis.
+    metric_mean
+        Mean of the headline metric across seeds. ``nan`` when the
+        cell carries no seeds.
+    metric_ci_lower, metric_ci_upper
+        Bootstrap-CI bounds when the per-cell record exposes them
+        (``bler_mean`` has them; ``mcs_variance`` and
+        ``recovery_time_slots_mean`` do not). ``nan`` when the cell
+        carries no CI for this metric -- the figure builder falls
+        back to a mean-only line in that case.
+    metric_per_seed
+        Per-seed values when the per-cell record exposes them
+        (``bler_per_seed`` and ``recovery_time_slots_per_seed``).
+        Empty list when the cell carries no per-seed array for this
+        metric -- the figure builder skips the informational ribbon
+        in that case.
+    allocator
+        Multi-UE allocator (``"pf"``, ``"round_robin"``) when the
+        point comes from the jain_fairness cube; empty string for
+        per-attack-metrics points (the single-UE shards have no
+        allocator axis).
+    n_seeds
+        Number of seeds aggregated into the cell. ``-1`` for Jain
+        points where the source is shard-level rather than seed-
+        level (Sprint 5's emit aggregates over shards, not seeds).
+    """
+
+    channel: str
+    attack: str
+    baseline: str
+    strength_field: str
+    strength_value: float
+    metric_mean: float
+    metric_ci_lower: float = float("nan")
+    metric_ci_upper: float = float("nan")
+    metric_per_seed: tuple[float, ...] = ()
+    allocator: str = ""
+    n_seeds: int = 0
+
+
+def _aggregate_per_strength_metric(
+    points: list[SignaturePoint],
+) -> list[dict[str, Any]]:
+    """Aggregate Fig. 1 signature points across channels at each strength.
+
+    Generalizes :func:`_aggregate_per_strength` (which was hardcoded to
+    BLER + outage) to operate on the SignaturePoint shape, where every
+    point carries one headline metric. Returns a list of dicts, one
+    per unique strength_value, sorted ascending. Each dict carries:
+
+    * ``"strength"`` -- the strength value (rounded to 9 decimals so
+      float-equality grouping is stable).
+    * ``"metric_mean"`` -- mean of ``metric_mean`` across contributing
+      points (typically one point per channel; the Phase A panels use
+      a single channel per panel so the mean reduces to that channel's
+      value).
+    * ``"metric_ci_lower"`` / ``"metric_ci_upper"`` -- mean of the
+      CI bounds, ``nan`` when no contributing point exposes them.
+    * ``"metric_per_seed_min"`` / ``"metric_per_seed_max"`` -- min /
+      max across all per-seed values of all contributing points,
+      ``nan`` when no point exposes a per-seed array. Used by the
+      figure builder for the informational min/max ribbon on
+      panels where no native bootstrap CI is available.
+
+    Only finite values contribute to each aggregate; an all-nan slice
+    yields ``nan`` for that field so the figure builder can drop it.
+    """
+    by_strength: dict[float, list[SignaturePoint]] = {}
+    for p in points:
+        by_strength.setdefault(round(p.strength_value, 9), []).append(p)
+    out: list[dict[str, Any]] = []
+    for strength in sorted(by_strength):
+        cluster = by_strength[strength]
+        means = [p.metric_mean for p in cluster if _is_finite(p.metric_mean)]
+        lo = [p.metric_ci_lower for p in cluster if _is_finite(p.metric_ci_lower)]
+        hi = [p.metric_ci_upper for p in cluster if _is_finite(p.metric_ci_upper)]
+        per_seed_all: list[float] = []
+        for p in cluster:
+            per_seed_all.extend(x for x in p.metric_per_seed if _is_finite(x))
+        out.append(
+            {
+                "strength": strength,
+                "metric_mean": _mean_or_nan(means),
+                "metric_ci_lower": _mean_or_nan(lo),
+                "metric_ci_upper": _mean_or_nan(hi),
+                "metric_per_seed_min": (float(min(per_seed_all)) if per_seed_all else float("nan")),
+                "metric_per_seed_max": (float(max(per_seed_all)) if per_seed_all else float("nan")),
+            }
+        )
+    return out
+
+
+def _signature_points_from_per_attack(
+    per_attack: dict[str, Any],
+    *,
+    family: str,
+    attack: str,
+    channel: str,
+    baselines: tuple[str, ...],
+    metric_key: str,
+    metric_ci_lower_key: str | None,
+    metric_ci_upper_key: str | None,
+    metric_per_seed_key: str | None,
+) -> dict[str, list[SignaturePoint]]:
+    """Walk the per-attack-metrics cube and emit SignaturePoints.
+
+    Used by panels (a)-(c) of Fig. 1 which all draw from the Sprint 2
+    per-attack-metrics tables. The per-cell record carries the
+    metric_mean, optional CI bounds, and optional per-seed array
+    under the field names specified by ``metric_*_key``; a None for
+    any of the CI / per-seed keys means the cell does not expose
+    that auxiliary array for the chosen metric.
+
+    Returns ``{baseline: [SignaturePoint, ...]}``, sorted ascending
+    by ``strength_value``. Cells with no contributing data
+    (``n_seeds == 0``) are silently skipped.
+    """
+    by_triple = per_attack["by_triple"]
+    out: dict[str, list[SignaturePoint]] = {b: [] for b in baselines}
+    for baseline in baselines:
+        triple = (channel, family, baseline)
+        payload = by_triple.get(triple)
+        if payload is None:
+            continue
+        for cell in payload.get("cells", []):
+            if cell.get("attack") != attack:
+                continue
+            if cell.get("n_seeds", 0) == 0:
+                continue
+            ci_lo = (
+                _as_float(cell.get(metric_ci_lower_key))
+                if metric_ci_lower_key is not None
+                else float("nan")
+            )
+            ci_hi = (
+                _as_float(cell.get(metric_ci_upper_key))
+                if metric_ci_upper_key is not None
+                else float("nan")
+            )
+            per_seed_raw = (
+                cell.get(metric_per_seed_key) if metric_per_seed_key is not None else None
+            )
+            per_seed: tuple[float, ...] = ()
+            if per_seed_raw is not None:
+                per_seed = tuple(_as_float(x) for x in per_seed_raw)
+            out[baseline].append(
+                SignaturePoint(
+                    channel=cell.get("channel", channel),
+                    attack=cell.get("attack", attack),
+                    baseline=cell.get("baseline", baseline),
+                    strength_field=cell.get("strength_field", ""),
+                    strength_value=float(cell.get("strength_value", 0.0)),
+                    metric_mean=_as_float(cell.get(metric_key)),
+                    metric_ci_lower=ci_lo,
+                    metric_ci_upper=ci_hi,
+                    metric_per_seed=per_seed,
+                    allocator="",
+                    n_seeds=int(cell.get("n_seeds", 0)),
+                )
+            )
+        out[baseline].sort(key=lambda p: p.strength_value)
+    return out
+
+
+def _signature_points_from_jain(
+    jain: dict[str, Any],
+    *,
+    attack: str,
+    channel: str,
+    baselines: tuple[str, ...],
+    strength_field: str,
+    allocators: tuple[str, ...],
+) -> dict[tuple[str, str], list[SignaturePoint]]:
+    """Walk the jain_fairness cube and emit per-(baseline, allocator)
+    SignaturePoints.
+
+    Used by Panel (d) of Fig. 1 which is the only Phase-A panel
+    that crosses the allocator axis (PF vs round-robin) and reads
+    from the jain_fairness cube rather than the per-attack-metrics
+    cube. The cube emits one cell per ``(allocator, attack)``
+    aggregating across the full strength sweep; this builder calls
+    :func:`metrics.fairness.re_aggregate_jain_per_strength` to
+    re-bin the per-shard arrays by strength and emits one
+    SignaturePoint per ``(allocator, baseline, strength)`` bin.
+
+    Returns ``{(baseline, allocator): [SignaturePoint, ...]}``,
+    sorted ascending by ``strength_value``. Bins with no contributing
+    shards are absent from the returned dict.
+
+    Parameters
+    ----------
+    jain
+        Output of :func:`load_jain_fairness`.
+    attack
+        Attack operator filter (``"ri_inflate"`` for Panel (d)).
+    channel
+        Channel filter applied to per-shard scenario ids
+        (``"urban_canyon_multiue_mimo"`` for Panel (d)).
+    baselines
+        Baselines to extract curves for. The jain cube does not
+        carry a baseline axis directly; the baseline is parsed
+        from per-shard scenario ids.
+    strength_field
+        Strength-axis field name (``"strength"`` for ri_inflate).
+    allocators
+        Allocator axis to walk (``("pf", "round_robin")`` for
+        Panel (d)).
+    """
+    # Need the metrics.fairness helper at the leaf because the
+    # figure module otherwise has no metric dependency.
+    from metrics.fairness import re_aggregate_jain_per_strength
+
+    out: dict[tuple[str, str], list[SignaturePoint]] = {
+        (b, a): [] for b in baselines for a in allocators
+    }
+    by_cell = jain["by_cell"]
+    for allocator in allocators:
+        cell = by_cell.get((allocator, attack))
+        if cell is None:
+            continue
+        shard_ids = list(cell.get("shard_ids", []))
+        jain_per_shard = list(cell.get("throughput_jain_per_shard", []))
+        if not shard_ids or len(shard_ids) != len(jain_per_shard):
+            continue
+        for baseline in baselines:
+            binned = re_aggregate_jain_per_strength(
+                shard_ids,
+                jain_per_shard,
+                strength_field=strength_field,
+                channel_filter=channel,
+                baseline_filter=baseline,
+            )
+            for (alloc_token, strength_value), values in sorted(binned.items()):
+                # The re_aggregate helper also returns allocator
+                # from the shard token; we trust the outer allocator
+                # filter (one cell per allocator) so this is a
+                # consistency assert rather than a key axis.
+                if alloc_token != allocator:
+                    continue
+                mean = float(sum(values) / len(values)) if values else float("nan")
+                out[(baseline, allocator)].append(
+                    SignaturePoint(
+                        channel=channel,
+                        attack=attack,
+                        baseline=baseline,
+                        strength_field=strength_field,
+                        strength_value=float(strength_value),
+                        metric_mean=mean,
+                        metric_ci_lower=float("nan"),
+                        metric_ci_upper=float("nan"),
+                        metric_per_seed=(),
+                        allocator=allocator,
+                        # n_seeds=-1 documents the source-axis
+                        # difference (Sprint 5 emits per-shard, not
+                        # per-seed); the figure builder reads
+                        # ``len(metric_per_seed)`` for its informational
+                        # ribbon and treats empty as "no ribbon".
+                        n_seeds=-1,
+                    )
+                )
+            out[(baseline, allocator)].sort(key=lambda p: p.strength_value)
+    return out
+
+
+def build_fig_1_signature_points(
+    *,
+    per_attack: dict[str, Any],
+    jain: dict[str, Any] | None,
+    panel: str,
+    baselines: tuple[str, ...] = DEFAULT_BASELINES,
+    allocators: tuple[str, ...] = ("pf", "round_robin"),
+) -> dict[str, Any]:
+    """Extract the curve data for one Fig. 1 panel.
+
+    Joins the per-attack-metrics cube and (for Panel (d)) the
+    jain_fairness cube on ``(channel, attack, baseline)``, walking
+    the panel's metric of choice from
+    :data:`FIG_PANEL_1_AXES`. Returns a dict::
+
+        {
+            "panel": <panel label>,
+            "axes":  <axes record from FIG_PANEL_1_AXES>,
+            "curves": {
+                # Panels (a)-(c):
+                <baseline>: [SignaturePoint, ...],
+                ...
+                # Or, for Panel (d):
+                (<baseline>, <allocator>): [SignaturePoint, ...],
+                ...
+            },
+        }
+
+    The curve-key shape varies by panel because Panel (d) crosses
+    the allocator axis and the other three panels do not. The figure
+    builder reads ``curves`` polymorphically (a plain
+    ``isinstance(key, tuple)`` test discriminates).
+
+    Parameters
+    ----------
+    per_attack
+        Output of :func:`load_per_attack_metrics_dir`.
+    jain
+        Output of :func:`load_jain_fairness`. Only required for
+        Panel (d); panels (a)-(c) ignore it.
+    panel
+        Panel label, one of ``"a"``, ``"b"``, ``"c"``, ``"d"``.
+    baselines
+        Baselines to extract curves for.
+    allocators
+        Allocator axis. Used only by Panel (d).
+
+    Returns
+    -------
+    dict[str, Any]
+        See above. The ``"curves"`` value is empty when no
+        contributing data exists in the cube (e.g. a synthetic
+        fixture that omits multi-UE MIMO shards for Panel (d)); the
+        figure builder draws an empty panel with a "no data" annotation
+        in that case, the n_curves_total counter still ticks for
+        cube-shape sanity.
+
+    Raises
+    ------
+    KeyError
+        If ``panel`` is not in :data:`FIG_PANEL_1_AXES`.
+    """
+    if panel not in FIG_PANEL_1_AXES:
+        raise KeyError(f"unknown panel: {panel!r} (must be one of {sorted(FIG_PANEL_1_AXES)})")
+    axes = FIG_PANEL_1_AXES[panel]
+    source = axes["source"]
+    if source == "per_attack_metrics":
+        curves = _signature_points_from_per_attack(
+            per_attack,
+            family=axes["family"],
+            attack=axes["attack"],
+            channel=axes["channel"],
+            baselines=baselines,
+            metric_key=axes["metric"],
+            metric_ci_lower_key=axes.get("metric_ci_lower"),
+            metric_ci_upper_key=axes.get("metric_ci_upper"),
+            metric_per_seed_key=axes.get("metric_per_seed"),
+        )
+        return {"panel": panel, "axes": axes, "curves": curves}
+    if source == "jain_fairness":
+        if jain is None:
+            # Caller forgot to load the jain cube. Return empty
+            # curves rather than raising so the figure builder can
+            # still emit a structurally-valid (empty) panel; the
+            # bit-equality test then anchors against this empty
+            # rendering.
+            return {"panel": panel, "axes": axes, "curves": {}}
+        curves_alloc = _signature_points_from_jain(
+            jain,
+            attack=axes["attack"],
+            channel=axes["channel"],
+            baselines=baselines,
+            strength_field=axes["strength_field"],
+            allocators=allocators,
+        )
+        return {"panel": panel, "axes": axes, "curves": curves_alloc}
+    raise ValueError(f"unknown panel source: {source!r}")
+
+
+def _plot_fig_1_panel_per_attack(
+    ax: Any,
+    curves: dict[str, list[SignaturePoint]],
+    *,
+    axes_record: dict[str, Any],
+    baselines: tuple[str, ...],
+) -> int:
+    """Render one Panel (a)/(b)/(c) of Fig. 1 onto ``ax``.
+
+    Returns the number of (baseline) curve attempts -- the cube-shape
+    n_curves accumulator pins this against
+    ``len(baselines)``, not against the number of non-empty curves.
+    """
+    n_curves_attempted = 0
+    panel_max_strength = 0.0
+    panel_min_strength = float("inf")
+    for baseline in baselines:
+        n_curves_attempted += 1
+        points = curves.get(baseline, [])
+        if not points:
+            continue
+        agg = _aggregate_per_strength_metric(points)
+        if not agg:
+            continue
+        xs = [a["strength"] for a in agg]
+        ys = [a["metric_mean"] for a in agg]
+        lo = [a["metric_ci_lower"] for a in agg]
+        hi = [a["metric_ci_upper"] for a in agg]
+        ps_min = [a["metric_per_seed_min"] for a in agg]
+        ps_max = [a["metric_per_seed_max"] for a in agg]
+
+        if xs:
+            panel_max_strength = max(panel_max_strength, max(xs))
+            panel_min_strength = min(panel_min_strength, min(xs))
+
+        color = DEFAULT_BASELINE_COLORS.get(baseline, "#000000")
+        marker = DEFAULT_BASELINE_MARKERS.get(baseline, "o")
+        label = DEFAULT_BASELINE_LABELS.get(baseline, baseline)
+
+        ax.plot(
+            xs,
+            ys,
+            color=color,
+            marker=marker,
+            markersize=4.0,
+            linewidth=1.2,
+            label=label,
+        )
+        # Prefer a bootstrap-CI ribbon when the metric exposes one
+        # (BLER does); otherwise fall back to the per-seed min/max
+        # ribbon (recovery_time does); otherwise no ribbon
+        # (mcs_variance).
+        if all(_is_finite(x) for x in lo) and all(_is_finite(x) for x in hi):
+            ax.fill_between(xs, lo, hi, color=color, alpha=0.18, linewidth=0.0)
+        elif all(_is_finite(x) for x in ps_min) and all(_is_finite(x) for x in ps_max):
+            ax.fill_between(xs, ps_min, ps_max, color=color, alpha=0.12, linewidth=0.0)
+    if panel_max_strength > 0:
+        right_pad = panel_max_strength * 0.05
+        # Anchor the left at min(strength_grid, 0) so a grid that
+        # starts at 0 (the common case) does not have a phantom
+        # zero-tick spacer.
+        left_anchor = min(panel_min_strength, 0.0)
+        ax.set_xlim(left_anchor, panel_max_strength + right_pad)
+    ax.set_xlabel(axes_record["x_label"], fontsize=8)
+    ax.set_ylabel(axes_record["y_label"], fontsize=9)
+    ax.set_title(axes_record["title"], fontsize=9)
+    ax.grid(True, alpha=0.3, linewidth=0.5)
+    return n_curves_attempted
+
+
+def _plot_fig_1_panel_jain(
+    ax: Any,
+    curves: dict[tuple[str, str], list[SignaturePoint]],
+    *,
+    axes_record: dict[str, Any],
+    baselines: tuple[str, ...],
+    allocators: tuple[str, ...],
+) -> int:
+    """Render Panel (d) of Fig. 1 onto ``ax``.
+
+    Six curves: ``len(baselines) * len(allocators)``. Baseline drives
+    color and marker; allocator drives linestyle (PF solid,
+    round-robin dashed). Curves are labeled by baseline only -- the
+    legend dedup then collapses 6 entries to 3, keeping the figure-
+    level legend identical in size to the panels (a)-(c) entries.
+    The allocator distinction is documented by an in-panel text
+    annotation rather than by extra legend rows (the alternative,
+    labels of the form ``"OLLA / PF"``, doubles the legend height
+    and clutters the lower edge).
+
+    Returns the cube-shape n_curves attempted count (= 6 with the
+    default tuples) so the n_curves accumulator is invariant to data
+    density.
+    """
+    n_curves_attempted = 0
+    panel_max_strength = 0.0
+    panel_min_strength = float("inf")
+    for baseline in baselines:
+        for allocator in allocators:
+            n_curves_attempted += 1
+            points = curves.get((baseline, allocator), [])
+            if not points:
+                continue
+            # No channel-collapse needed: Panel (d) reads a single
+            # channel from FIG_PANEL_1_AXES, so each per-(baseline,
+            # allocator) curve already corresponds to one channel.
+            xs = [p.strength_value for p in points]
+            ys = [p.metric_mean for p in points]
+            if xs:
+                panel_max_strength = max(panel_max_strength, max(xs))
+                panel_min_strength = min(panel_min_strength, min(xs))
+            color = DEFAULT_BASELINE_COLORS.get(baseline, "#000000")
+            marker = DEFAULT_BASELINE_MARKERS.get(baseline, "o")
+            linestyle = DEFAULT_ALLOCATOR_LINESTYLES.get(allocator, (0, ()))
+            # Label by baseline only; the allocator is encoded by
+            # linestyle and explained by an in-panel annotation below.
+            label = DEFAULT_BASELINE_LABELS.get(baseline, baseline)
+            ax.plot(
+                xs,
+                ys,
+                color=color,
+                marker=marker,
+                markersize=4.0,
+                linewidth=1.2,
+                linestyle=linestyle,
+                label=label,
+            )
+    if panel_max_strength > 0:
+        right_pad = max(panel_max_strength * 0.05, 0.05)
+        left_anchor = min(panel_min_strength, 0.0)
+        ax.set_xlim(left_anchor, panel_max_strength + right_pad)
+    ax.set_xlabel(axes_record["x_label"], fontsize=8)
+    ax.set_ylabel(axes_record["y_label"], fontsize=9)
+    ax.set_title(axes_record["title"], fontsize=9)
+    # Jain index is bounded in [0, 1]; pin the y axis so the collapse
+    # from ~1.0 to ~0.72 is visually proportional to its real range.
+    ax.set_ylim(0.0, 1.05)
+    ax.grid(True, alpha=0.3, linewidth=0.5)
+    # Allocator-linestyle legend, in-panel, top-right corner so it
+    # does not collide with the curve collapse near the bottom. Using
+    # axis fraction coordinates keeps the placement byte-stable
+    # against any future x-axis range change.
+    ax.text(
+        0.97,
+        0.97,
+        "solid: PF\ndashed: round-robin",
+        transform=ax.transAxes,
+        fontsize=7,
+        ha="right",
+        va="top",
+        bbox={
+            "boxstyle": "round,pad=0.25",
+            "facecolor": "white",
+            "edgecolor": "#888888",
+            "linewidth": 0.5,
+            "alpha": 0.9,
+        },
+    )
+    return n_curves_attempted
+
+
+def make_fig_1(
+    *,
+    input_dir: Path,
+    output_dir: Path,
+    formats: tuple[str, ...] = ("svg", "pdf", "png"),
+    baselines: tuple[str, ...] = DEFAULT_BASELINES,
+    allocators: tuple[str, ...] = ("pf", "round_robin"),
+    panels: tuple[str, ...] = ("a", "b", "c", "d"),
+) -> dict[str, Any]:
+    """Render Fig. 1 -- multi-metric attack-success signature catalog.
+
+    Sprint 10 Phase A deliverable. 2x2 grid where each panel uses the
+    metric most sensitive to its attack class (see
+    :data:`FIG_PANEL_1_AXES`):
+
+    * Panel (a): BLER vs report-bias strength on AWGN under
+      ``over_report`` (the family representative of
+      ``cqi_sinr_bias``). 15-point strength grid 0-30 dB resolves
+      the OLLA NACK-saturation knee.
+    * Panel (b): MCS variance vs oscillation amplitude on AWGN under
+      ``oscillatory``. Vanilla SALAD's curve sits flat at the
+      null-leg MCS variance -- a load-bearing visual demonstration
+      of the structural-immunity claim at the MCS-selection layer.
+    * Panel (c): post-attack recovery time vs HARQ tamper ``p_flip``
+      on AWGN under ``harq_tamper``. Vanilla SALAD's curve is
+      non-zero here (the paper Sec. III "displaced HARQ-coupled
+      surface" claim is anchored exactly by this panel).
+    * Panel (d): throughput Jain index vs RI inflation strength on
+      ``urban_canyon_multiue_mimo`` (rank-2 RT). Six curves: three
+      controllers x two allocators (PF solid, round-robin dashed).
+
+    Channel choice per panel follows the Sprint 9.7 Phase C
+    no-channel-averaging discipline: each panel uses a single channel
+    where the family's signature is cleanest; the per-channel
+    universality evidence moves to Tables 1 and 3 in Phase C.
+
+    Parameters
+    ----------
+    input_dir
+        Directory containing ``per_attack_metrics/`` (Sprint 2) and
+        ``jain_fairness.json`` (Sprint 5). Typically
+        ``results/rq1/``. The jain table is loaded conditionally:
+        if absent, Panel (d) renders empty rather than failing.
+    output_dir
+        Directory to emit ``fig_1.<format>`` into. Created if missing.
+    formats
+        Iterable of formats to emit. Default ``("svg", "pdf", "png")``.
+        SVG is the bit-equality anchor.
+    baselines
+        Baselines to overlay per panel. Default
+        :data:`DEFAULT_BASELINES` (the three implemented Phase 3
+        controllers).
+    allocators
+        Allocator axis used only on Panel (d). Default
+        ``("pf", "round_robin")``.
+    panels
+        Panel ordering, left-to-right then top-to-bottom in the
+        2x2 grid. Default ``("a", "b", "c", "d")`` matches the
+        paper-Sec.-VI canonical ordering.
+
+    Returns
+    -------
+    dict[str, Any]
+        ``{"paths": {<format>: <Path>}, "sha256": {<format>: <hex>},
+        "n_curves": <int>, "source_per_attack_metrics_index_sha256":
+        <hex>, "source_jain_fairness_sha256": <hex> | None}``.
+        ``n_curves`` is the cube-shape attempt count (panels (a)-(c)
+        contribute ``len(baselines)`` each; panel (d) contributes
+        ``len(baselines) * len(allocators)``), invariant to data
+        density so the test suite can pin it.
+    """
+    import matplotlib.pyplot as plt
+
+    configure_matplotlib_for_reproducibility()
+
+    input_dir = Path(input_dir).resolve()
+    output_dir = Path(output_dir).resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    per_attack = load_per_attack_metrics_dir(input_dir / "per_attack_metrics")
+    jain_path = input_dir / "jain_fairness.json"
+    jain: dict[str, Any] | None = None
+    if jain_path.is_file():
+        jain = load_jain_fairness(jain_path)
+
+    # 2x2 grid -- panel order is row-major: (a) top-left, (b) top-
+    # right, (c) bottom-left, (d) bottom-right.
+    fig, axes = plt.subplots(
+        nrows=2,
+        ncols=2,
+        figsize=(7.6, 6.4),
+        sharex=False,
+        sharey=False,
+    )
+    axes_flat = list(axes.flat)
+    n_curves_total = 0
+
+    for idx, panel in enumerate(panels):
+        if idx >= len(axes_flat):
+            break
+        ax = axes_flat[idx]
+        bundle = build_fig_1_signature_points(
+            per_attack=per_attack,
+            jain=jain,
+            panel=panel,
+            baselines=baselines,
+            allocators=allocators,
+        )
+        axes_record = bundle["axes"]
+        curves = bundle["curves"]
+        if axes_record["source"] == "jain_fairness":
+            # Panel (d): jain-shape curves keyed by tuple
+            n_curves_total += _plot_fig_1_panel_jain(
+                ax,
+                curves,
+                axes_record=axes_record,
+                baselines=baselines,
+                allocators=allocators,
+            )
+        else:
+            # Panels (a)-(c): per-attack-metrics curves keyed by baseline
+            n_curves_total += _plot_fig_1_panel_per_attack(
+                ax,
+                curves,
+                axes_record=axes_record,
+                baselines=baselines,
+            )
+
+    # Hide unused subplots when fewer than 4 panels are requested.
+    for idx in range(len(panels), len(axes_flat)):
+        axes_flat[idx].axis("off")
+
+    # Two-row legend at the bottom of the figure. Baseline / allocator
+    # combined entries are deduplicated by label so the legend reads
+    # cleanly across the four panels.
+    handles_by_label: dict[str, Any] = {}
+    for ax in axes_flat[: len(panels)]:
+        h, lbl = ax.get_legend_handles_labels()
+        for handle, label in zip(h, lbl, strict=False):
+            handles_by_label.setdefault(label, handle)
+    if handles_by_label:
+        # Sort labels deterministically (alphabetic) so the legend
+        # ordering is byte-stable regardless of which panel got drawn
+        # first.
+        sorted_labels = sorted(handles_by_label)
+        sorted_handles = [handles_by_label[k] for k in sorted_labels]
+        fig.legend(
+            sorted_handles,
+            sorted_labels,
+            loc="lower center",
+            ncol=min(3, len(sorted_handles)),
+            fontsize=7,
+            bbox_to_anchor=(0.5, -0.04),
+            frameon=False,
+        )
+
+    fig.suptitle(
+        "Fig. 1 -- Attack-success signature catalog",
+        fontsize=10,
+        y=1.00,
+    )
+    fig.tight_layout(rect=(0.0, 0.05, 1.0, 0.98))
+
+    out_stem = output_dir / FIG_1_FILENAME_STEM
+    paths = save_figure_canonically(fig, out_stem, formats=formats)
+    plt.close(fig)
+    sha = {fmt: sha256_of_file(p) for fmt, p in paths.items()}
+    return {
+        "paths": paths,
+        "sha256": sha,
+        "n_curves": n_curves_total,
+        "source_per_attack_metrics_index_sha256": per_attack["source_sha256"],
+        "source_jain_fairness_sha256": (jain["source_sha256"] if jain is not None else None),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Pre-Sprint-10 figure builders (preserved for v95 regression)
+# ---------------------------------------------------------------------------
+
+
+def make_fig_3a_v95(
     *,
     input_dir: Path,
     output_dir: Path,
     formats: tuple[str, ...] = ("svg", "pdf", "png"),
     families: tuple[str, ...] = DEFAULT_ATTACK_FAMILIES,
     baselines: tuple[str, ...] = DEFAULT_BASELINES,
-    channels: tuple[str, ...] = DEFAULT_CHANNELS,
+    channels: tuple[str, ...] = DEFAULT_CHANNELS_V95,
 ) -> dict[str, Any]:
-    """Render Fig. 3(a) -- BLER / outage vs tampering strength.
+    """Render the pre-Sprint-10 Fig. 3(a) -- BLER / outage vs strength.
+
+    .. note::
+       This is the **v95 archive function**, preserved so the v95
+       bit-equality regression test continues to pass after Sprint 10
+       Phase A widens :data:`DEFAULT_CHANNELS` to include the two
+       ``urban_canyon_multiue*`` channels. The default ``channels``
+       argument here is pinned to :data:`DEFAULT_CHANNELS_V95` (the
+       Sprint 6 frozen four-tuple ``("awgn", "tdl_c", "tdl_d",
+       "cdl_a")``) so the SVG byte stream is invariant to module-level
+       constant changes. The post-Sprint-10 paper figure is
+       :func:`make_fig_1`; this function is for regression only and
+       writes into a ``v95`` subdirectory of ``output_dir`` so it does
+       not collide with the new figure set on disk.
 
     High-level entry point: loads the Sprint 2 per-attack-metrics
     tables under ``<input_dir>/per_attack_metrics/`` and emits the
-    figure under ``<output_dir>/fig_3a.{svg,pdf,png}``.
+    figure under ``<output_dir>/v95/fig_3a.{svg,pdf,png}``.
 
     Two-row, four-column grid:
 
@@ -987,7 +1909,14 @@ def make_fig_3a(
     configure_matplotlib_for_reproducibility()
 
     input_dir = Path(input_dir).resolve()
-    output_dir = Path(output_dir).resolve()
+    # v95 archive subdir: the post-Sprint-10 figure set lives at the
+    # top of ``output_dir`` (next to fig_metadata.json); the v95
+    # archive is one level deeper so it does not collide. Callers
+    # that pass an already-v95-leaved directory (e.g. an integration
+    # test that emits straight into a tmpdir) get the v95 leaf as a
+    # nested subdir; that is the intended behavior because the test
+    # asserts on the canonical-path form.
+    output_dir = (Path(output_dir) / "v95").resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
     per_attack = load_per_attack_metrics_dir(input_dir / "per_attack_metrics")
@@ -1509,7 +2438,7 @@ def emit_fig_metadata(
         canonical Sprint-2-through-5 seeds.
     n_curves_total
         Sum of ``n_curves`` returned by
-        :func:`make_fig_3a` and :func:`make_fig_3d`. Surfaced for the
+        :func:`make_fig_1` and :func:`make_fig_3d`. Surfaced for the
         downstream coverage sanity check.
     notes
         Optional free-text annotations the caller wants stamped into
@@ -1524,8 +2453,11 @@ def emit_fig_metadata(
 
     if rng_seeds is None:
         # Documentation: seeds come from Phase 4 Sprint 2-5
-        # registries. Repeated here so the metadata is
-        # self-contained.
+        # registries plus the Sprint 10 phase-specific provenance
+        # stamps. Repeated here so the metadata is self-contained.
+        # The Sprint 10 entries are provenance-only (not consumed by
+        # any statistical primitive); they exist so the bit-equality
+        # test is deterministic across re-runs from a clean tree.
         rng_seeds = {
             "per_attack_metrics_bootstrap": 4,
             "rue_per_cell_bootstrap": 5,
@@ -1533,6 +2465,7 @@ def emit_fig_metadata(
             "three_way_bootstrap": 7,
             "three_way_overlap_bootstrap": 8,
             "jain_bootstrap": 9,
+            "sprint_10_phase_a_provenance": SPRINT_10_PHASE_A_SEED,
         }
 
     output_dir = Path(output_dir).resolve()
@@ -1576,7 +2509,14 @@ def _normalize_figure_record(rec: dict[str, Any]) -> dict[str, Any]:
     """Return a portable copy of a figure-record dict.
 
     Replaces any embedded absolute paths with their basenames so the
-    metadata file is byte-equal across hosts.
+    metadata file is byte-equal across hosts. The optional ``subdir``
+    field on each per-format entry is preserved verbatim: it carries
+    the relative subdirectory under ``output_dir`` where the file
+    lives (empty string or absent for top-level files; ``"v95"`` for
+    the Sprint 10 Phase A v95 archive). Downstream consumers resolve
+    paths as ``output_dir / subdir / filename`` -- this keeps the
+    basename-only convention on ``filename`` while still letting the
+    metadata point at files in archive subdirectories.
     """
     out: dict[str, Any] = {}
     for fmt, sub in rec.items():
@@ -1586,6 +2526,9 @@ def _normalize_figure_record(rec: dict[str, Any]) -> dict[str, Any]:
                 sub_copy["filename"] = os.path.basename(str(sub_copy.pop("path")))
             if "filename" in sub_copy:
                 sub_copy["filename"] = os.path.basename(str(sub_copy["filename"]))
+            # ``subdir`` is preserved verbatim. It is a relative path
+            # under output_dir and may contain ``/`` (the basename-
+            # only invariant applies to ``filename`` and ``path``).
             out[fmt] = sub_copy
         else:
             out[fmt] = sub

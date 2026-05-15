@@ -95,6 +95,7 @@ from attacks.impact import (  # noqa: E402
     DEFAULT_ATTACK_FAMILIES,
     DEFAULT_BASELINES,
     DEFAULT_RUE_PANELS,
+    FIG_1_FILENAME_STEM,
     FIG_3A_FILENAME_STEM,
     FIG_3D_FILENAME_STEM,
     FIG_METADATA_FILENAME,
@@ -126,7 +127,14 @@ _script_spec = importlib.util.spec_from_file_location(
 assert _script_spec is not None and _script_spec.loader is not None
 _paper_figs_script = importlib.util.module_from_spec(_script_spec)
 _script_spec.loader.exec_module(_paper_figs_script)
-make_fig_3a = _paper_figs_script.make_fig_3a
+# Sprint 10 Phase A: the script's Fig. 3(a) entry point was split.
+# ``make_fig_1`` is the post-Sprint-10 paper figure (the multi-metric
+# attack-success signature catalog); ``make_fig_3a_v95`` regenerates
+# the pre-Sprint-10 Fig. 3(a) into an ``output_dir/v95/`` subdir for
+# the byte-equality regression test. The script no longer exports a
+# bare ``make_fig_3a``.
+make_fig_1 = _paper_figs_script.make_fig_1
+make_fig_3a_v95 = _paper_figs_script.make_fig_3a_v95
 make_fig_3d = _paper_figs_script.make_fig_3d
 make_fig_3b = _paper_figs_script.make_fig_3b
 make_fig_3c = _paper_figs_script.make_fig_3c
@@ -373,17 +381,29 @@ def emitted_figures_dir(
     emitted_rq1_dir: Path,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Path:
-    """Run the Sprint 6 figure pipeline once per module.
+    """Run the Sprint 10 Phase A figure pipeline once per module.
 
-    Calls :func:`attacks.impact.figures.make_fig_3a` and
-    :func:`attacks.impact.figures.make_fig_3d` directly (not via
-    the CLI) so the return values can be asserted on. The CLI path
-    is exercised separately in :class:`TestPaperFigureCli`.
+    Emits the full post-Sprint-10 figure set:
+
+    * ``fig_1.{svg,pdf,png}`` -- Sprint 10 Phase A multi-metric
+      attack-success signature catalog (the post-Sprint-10 paper
+      Fig. 1).
+    * ``v95/fig_3a.{svg,pdf,png}`` -- pre-Sprint-10 Fig. 3(a) BLER
+      / outage panel, preserved in a ``v95`` subdir as the byte-
+      equality regression anchor.
+    * ``fig_3d.{svg,pdf,png}`` -- Sprint 6 RUE family panel
+      (Sprint 10 Phase B will rewrite this as Fig. 2; for now the
+      Sprint 6 emit is the canonical).
+
+    The script entry points are called directly (not via the CLI)
+    so the return values can be asserted on. The CLI path is
+    exercised separately in :class:`TestPaperFigureCli`.
     """
-    out_root = tmp_path_factory.mktemp("sprint6_figures")
+    out_root = tmp_path_factory.mktemp("sprint10_figures")
     fig_dir = out_root / "figures"
     fig_dir.mkdir(parents=True, exist_ok=True)
-    make_fig_3a(input_dir=emitted_rq1_dir, output_dir=fig_dir)
+    make_fig_1(input_dir=emitted_rq1_dir, output_dir=fig_dir)
+    make_fig_3a_v95(input_dir=emitted_rq1_dir, output_dir=fig_dir)
     make_fig_3d(input_dir=emitted_rq1_dir, output_dir=fig_dir)
     return fig_dir
 
@@ -471,19 +491,37 @@ class TestFigureLoaders:
 
 
 class TestPaperFigureEmit:
-    """Tests for :func:`make_fig_3a` and :func:`make_fig_3d` against
-    the synthetic Sprint 2-5 fixtures. Asserts the output trio
-    (svg, pdf, png) lands at the expected paths and that returned
-    SHA-256s match on-disk files.
+    """Tests for :func:`make_fig_1`, :func:`make_fig_3a_v95`, and
+    :func:`make_fig_3d` against the synthetic Sprint 2-5 fixtures.
+    Asserts the output trio (svg, pdf, png) lands at the expected
+    paths and that returned SHA-256s match on-disk files.
     """
 
-    def test_fig_3a_emits_three_format_trio(
+    def test_fig_1_emits_three_format_trio(
         self,
         emitted_figures_dir: Path,
     ) -> None:
+        """Sprint 10 Phase A: the post-Sprint-10 paper figure lands at
+        ``<output_dir>/fig_1.{svg,pdf,png}`` (top-level, alongside
+        ``fig_metadata.json``).
+        """
         for fmt in ("svg", "pdf", "png"):
-            path = emitted_figures_dir / f"{FIG_3A_FILENAME_STEM}.{fmt}"
-            assert path.is_file(), f"missing fig_3a.{fmt}"
+            path = emitted_figures_dir / f"{FIG_1_FILENAME_STEM}.{fmt}"
+            assert path.is_file(), f"missing fig_1.{fmt}"
+            assert path.stat().st_size > 0
+
+    def test_fig_3a_v95_emits_three_format_trio(
+        self,
+        emitted_figures_dir: Path,
+    ) -> None:
+        """Sprint 10 Phase A: the v95 archive of the pre-Sprint-10
+        Fig. 3(a) lands at ``<output_dir>/v95/fig_3a.{svg,pdf,png}``
+        (one level deeper than the post-Sprint-10 figure set so it
+        does not collide).
+        """
+        for fmt in ("svg", "pdf", "png"):
+            path = emitted_figures_dir / "v95" / f"{FIG_3A_FILENAME_STEM}.{fmt}"
+            assert path.is_file(), f"missing v95/fig_3a.{fmt}"
             assert path.stat().st_size > 0
 
     def test_fig_3d_emits_three_format_trio(
@@ -495,19 +533,29 @@ class TestPaperFigureEmit:
             assert path.is_file(), f"missing fig_3d.{fmt}"
             assert path.stat().st_size > 0
 
-    def test_fig_3a_curve_count_matches_baselines_x_families(
+    def test_fig_1_curve_count_matches_panel_shape(
         self,
         emitted_rq1_dir: Path,
         tmp_path: Path,
     ) -> None:
-        # Re-run into a fresh dir so we capture ``n_curves`` from the
-        # return value (the module-scoped fixture discards it).
-        result = make_fig_3a(input_dir=emitted_rq1_dir, output_dir=tmp_path)
-        # Fig 3a overlays one curve per (baseline, attack-family)
-        # tuple in the BLER row. The outage row reuses the same x/y
-        # axes; ``n_curves`` is the number of (baseline, family)
-        # tuples for which at least one synthetic point exists.
-        # Synthetic cube has all 4 families x all 3 baselines = 12.
+        # Sprint 10 Phase A: Fig. 1 ``n_curves`` is the cube-shape
+        # attempt count, invariant to data density. Panels (a)-(c)
+        # contribute one curve per baseline = 3 each. Panel (d) crosses
+        # the allocator axis and contributes baselines x allocators
+        # = 3 x 2 = 6. Total = 3 + 3 + 3 + 6 = 15. This is a property
+        # of the panel definitions in FIG_PANEL_1_AXES, not of the
+        # input cube, so the synthetic fixture and the real archive
+        # both yield 15.
+        result = make_fig_1(input_dir=emitted_rq1_dir, output_dir=tmp_path)
+        assert result["n_curves"] == 15
+
+    def test_fig_3a_v95_curve_count_matches_baselines_x_families(
+        self,
+        emitted_rq1_dir: Path,
+        tmp_path: Path,
+    ) -> None:
+        # The pre-Sprint-10 cube shape: 3 baselines x 4 families = 12.
+        result = make_fig_3a_v95(input_dir=emitted_rq1_dir, output_dir=tmp_path)
         assert result["n_curves"] == len(DEFAULT_BASELINES) * len(DEFAULT_ATTACK_FAMILIES)
 
     def test_fig_3d_curve_count_matches_panels_x_baselines_x_families(
@@ -526,7 +574,7 @@ class TestPaperFigureEmit:
         emitted_rq1_dir: Path,
         tmp_path: Path,
     ) -> None:
-        result = make_fig_3a(input_dir=emitted_rq1_dir, output_dir=tmp_path)
+        result = make_fig_1(input_dir=emitted_rq1_dir, output_dir=tmp_path)
         for fmt in ("svg", "pdf", "png"):
             path = result["paths"][fmt]
             on_disk = sha256_of_file(path)
@@ -543,12 +591,23 @@ def _re_render_and_hash_svg(
     fig_factory_kwargs: dict[str, Any],
     fig_factory: Any,
     fmt: str = "svg",
+    svg_subpath: str | None = None,
 ) -> str:
     """Re-render a figure into a tempdir under ``fig_factory_kwargs``
     and return the SHA-256 of the named-format output.
 
     Used by the bit-equality tests to compare against the canonical
     emit byte-stably.
+
+    Parameters
+    ----------
+    svg_subpath
+        Optional path under the tempdir to read the SVG from instead
+        of the factory's returned path. Used by the v95 bit-equality
+        test, which writes into a ``v95`` subdirectory; the factory
+        returns a path into that subdir so this kwarg is informational
+        (it documents the expected layout in the test) -- the helper
+        still reads from ``result["paths"][fmt]``.
     """
     import tempfile
 
@@ -556,6 +615,16 @@ def _re_render_and_hash_svg(
         out = Path(tdir)
         result = fig_factory(output_dir=out, **fig_factory_kwargs)
         path = result["paths"][fmt]
+        if svg_subpath is not None:
+            # Sanity check that the factory landed where we expected.
+            # The factory return is the source of truth for the read;
+            # the subpath argument is for human-readable test
+            # documentation and as a guardrail against silent path
+            # drift.
+            expected_path = out / svg_subpath
+            assert (
+                path.resolve() == expected_path.resolve()
+            ), f"figure factory landed at {path}, expected {expected_path}"
         return sha256_of_file(path)
 
 
@@ -576,25 +645,63 @@ class TestPaperFigureBitEquality:
     version and is also excluded.
     """
 
-    def test_fig_3a_bit_equality(
+    def test_fig_1_bit_equality(
         self,
         emitted_rq1_dir: Path,
         emitted_figures_dir: Path,
     ) -> None:
-        """Sprint 6 acceptance gate: Fig 3(a) SVG re-renders byte-equal."""
-        canonical_path = emitted_figures_dir / f"{FIG_3A_FILENAME_STEM}.svg"
+        """Sprint 10 Phase A acceptance gate: Fig. 1 SVG re-renders
+        byte-equal.
+
+        The post-Sprint-10 paper figure is the load-bearing artifact
+        for the INFOCOM 2026 submission; this is THE test the Phase 4
+        Sprint 10 Phase A delivery rests on.
+        """
+        canonical_path = emitted_figures_dir / f"{FIG_1_FILENAME_STEM}.svg"
         assert canonical_path.is_file(), (
-            "canonical fig_3a.svg missing -- emitted_figures_dir fixture "
+            "canonical fig_1.svg missing -- emitted_figures_dir fixture "
             "did not produce expected artifacts"
         )
         canonical_sha = sha256_of_file(canonical_path)
         rerender_sha = _re_render_and_hash_svg(
-            fig_factory=make_fig_3a,
+            fig_factory=make_fig_1,
             fig_factory_kwargs={"input_dir": emitted_rq1_dir},
             fmt="svg",
         )
         assert rerender_sha == canonical_sha, (
-            f"Fig 3(a) SVG bit-equality failed: "
+            f"Fig 1 SVG bit-equality failed: "
+            f"canonical={canonical_sha[:16]}... "
+            f"rerender={rerender_sha[:16]}..."
+        )
+
+    def test_fig_3a_v95_bit_equality(
+        self,
+        emitted_rq1_dir: Path,
+        emitted_figures_dir: Path,
+    ) -> None:
+        """Sprint 10 Phase A: the pre-Sprint-10 Fig. 3(a) is preserved
+        as a v95 archive at ``v95/fig_3a.svg`` and continues to
+        re-render byte-equal even after Sprint 10 Phase A widens
+        :data:`attacks.impact.figures.DEFAULT_CHANNELS`.
+
+        This anchors the v95 channel-pin (``DEFAULT_CHANNELS_V95``)
+        works as intended -- without the pin the byte stream would
+        shift the moment a new channel was added to the manifest.
+        """
+        canonical_path = emitted_figures_dir / "v95" / f"{FIG_3A_FILENAME_STEM}.svg"
+        assert canonical_path.is_file(), (
+            "canonical v95/fig_3a.svg missing -- emitted_figures_dir "
+            "fixture did not produce expected artifacts"
+        )
+        canonical_sha = sha256_of_file(canonical_path)
+        rerender_sha = _re_render_and_hash_svg(
+            fig_factory=make_fig_3a_v95,
+            fig_factory_kwargs={"input_dir": emitted_rq1_dir},
+            fmt="svg",
+            svg_subpath="v95/fig_3a.svg",
+        )
+        assert rerender_sha == canonical_sha, (
+            f"v95 Fig 3(a) SVG bit-equality failed: "
             f"canonical={canonical_sha[:16]}... "
             f"rerender={rerender_sha[:16]}..."
         )
@@ -604,7 +711,10 @@ class TestPaperFigureBitEquality:
         emitted_rq1_dir: Path,
         emitted_figures_dir: Path,
     ) -> None:
-        """Sprint 6 acceptance gate: Fig 3(d) SVG re-renders byte-equal."""
+        """Sprint 6 acceptance gate (preserved through Phase A): Fig.
+        3(d) SVG re-renders byte-equal. Phase B will rewrite this as
+        Fig. 2; until then the Sprint 6 emit is the canonical.
+        """
         canonical_path = emitted_figures_dir / f"{FIG_3D_FILENAME_STEM}.svg"
         assert canonical_path.is_file(), (
             "canonical fig_3d.svg missing -- emitted_figures_dir fixture "
@@ -626,7 +736,7 @@ class TestPaperFigureBitEquality:
         self,
         emitted_rq1_dir: Path,
     ) -> None:
-        """Stronger convergence check: three consecutive Fig 3(a)
+        """Stronger convergence check: three consecutive Fig. 1
         renders into three different tempdirs all produce the same
         SVG SHA. Catches non-determinism that would only surface on
         the third invocation (rare, but mpl has historically had
@@ -634,13 +744,13 @@ class TestPaperFigureBitEquality:
         """
         shas = [
             _re_render_and_hash_svg(
-                fig_factory=make_fig_3a,
+                fig_factory=make_fig_1,
                 fig_factory_kwargs={"input_dir": emitted_rq1_dir},
                 fmt="svg",
             )
             for _ in range(3)
         ]
-        assert len(set(shas)) == 1, f"Fig 3(a) SVG SHA drifted across 3 renders: {shas}"
+        assert len(set(shas)) == 1, f"Fig 1 SVG SHA drifted across 3 renders: {shas}"
 
 
 # ---------------------------------------------------------------------------
@@ -699,17 +809,35 @@ class TestPaperFigureCli:
         ]
         subprocess.run(cmd, check=True, timeout=300)
 
-        expected = {
-            f"{FIG_3A_FILENAME_STEM}.svg",
-            f"{FIG_3A_FILENAME_STEM}.pdf",
-            f"{FIG_3A_FILENAME_STEM}.png",
+        # Sprint 10 Phase A: the top-level output set carries fig_1
+        # and fig_3d (Phase B will rewrite fig_3d as Fig. 2). The
+        # v95 archive lives one level deeper.
+        expected_top = {
+            f"{FIG_1_FILENAME_STEM}.svg",
+            f"{FIG_1_FILENAME_STEM}.pdf",
+            f"{FIG_1_FILENAME_STEM}.png",
             f"{FIG_3D_FILENAME_STEM}.svg",
             f"{FIG_3D_FILENAME_STEM}.pdf",
             f"{FIG_3D_FILENAME_STEM}.png",
             FIG_METADATA_FILENAME,
         }
-        actual = {p.name for p in fig_dir.iterdir() if p.is_file()}
-        assert expected.issubset(actual), f"missing outputs: {expected - actual}"
+        actual_top = {p.name for p in fig_dir.iterdir() if p.is_file()}
+        assert expected_top.issubset(
+            actual_top
+        ), f"missing top-level outputs: {expected_top - actual_top}"
+
+        # v95 archive must also land under output_dir/v95/.
+        v95_dir = fig_dir / "v95"
+        assert v95_dir.is_dir(), "v95 archive subdir missing"
+        expected_v95 = {
+            f"{FIG_3A_FILENAME_STEM}.svg",
+            f"{FIG_3A_FILENAME_STEM}.pdf",
+            f"{FIG_3A_FILENAME_STEM}.png",
+        }
+        actual_v95 = {p.name for p in v95_dir.iterdir() if p.is_file()}
+        assert expected_v95.issubset(
+            actual_v95
+        ), f"missing v95 outputs: {expected_v95 - actual_v95}"
 
     def test_cli_returns_two_on_missing_input_dir(
         self,
@@ -796,7 +924,10 @@ class TestFigMetadataSchema:
         ]
         subprocess.run(cmd, check=True, timeout=300)
         meta = json.loads((fig_dir / FIG_METADATA_FILENAME).read_text())
-        assert meta["schema_version"] == "p4s6.v1"
+        # Sprint 10 Phase A bumped the schema version. Asserting on
+        # the new stamp ensures the figure module and the consumer
+        # contract are in sync.
+        assert meta["schema_version"] == "p4s10.v1"
         assert meta["hashsalt"] == MATPLOTLIB_HASHSALT
         assert meta.get("matplotlib_version")
         assert meta["timestamp"] == BIT_EQUALITY_TIMESTAMP
@@ -808,6 +939,8 @@ class TestFigMetadataSchema:
             "jain_fairness",
         ):
             assert key in meta["sources"], f"missing source: {key}"
+        # Sprint 10 Phase A: the provenance seed must be recorded.
+        assert meta["rng_seeds"].get("sprint_10_phase_a_provenance") == 17
 
     def test_metadata_sources_use_basenames_not_absolute(
         self,
@@ -854,14 +987,29 @@ class TestFigMetadataSchema:
         ]
         subprocess.run(cmd, check=True, timeout=300)
         meta = json.loads((fig_dir / FIG_METADATA_FILENAME).read_text())
-        for fig_key in ("fig_3a", "fig_3d"):
+        # Sprint 10 Phase A: figure_record keys are fig_1, fig_3a_v95,
+        # fig_3d (the post-Sprint-10 set). The v95 record carries an
+        # explicit ``subdir`` field ("v95") so a downstream consumer
+        # can resolve the on-disk path as
+        # ``output_dir / subdir / filename``. The top-level records
+        # omit ``subdir`` (or carry an empty string).
+        for fig_key in ("fig_1", "fig_3a_v95", "fig_3d"):
+            assert fig_key in meta["figures"], f"missing figure record: {fig_key}"
             record = meta["figures"][fig_key]
             for fmt in ("svg", "pdf", "png"):
                 assert fmt in record, f"{fig_key} missing {fmt} record"
+                fmt_record = record[fmt]
                 # SHA-256 is 64 hex chars.
-                assert len(record[fmt]["sha256"]) == 64
-                # And matches the file we just wrote.
-                on_disk_path = fig_dir / record[fmt]["filename"]
-                assert on_disk_path.is_file()
+                assert len(fmt_record["sha256"]) == 64
+                # Filename is basename-only; subdir (if present)
+                # contains any path separators.
+                assert "/" not in fmt_record["filename"]
+                assert "\\" not in fmt_record["filename"]
+                subdir = fmt_record.get("subdir", "")
+                on_disk_path = fig_dir / subdir / fmt_record["filename"]
+                assert on_disk_path.is_file(), f"{fig_key}/{fmt} not found at {on_disk_path}"
                 on_disk_sha = hashlib.sha256(on_disk_path.read_bytes()).hexdigest()
-                assert record[fmt]["sha256"] == on_disk_sha
+                assert fmt_record["sha256"] == on_disk_sha
+        # The v95 record must specifically carry subdir="v95".
+        for fmt in ("svg", "pdf", "png"):
+            assert meta["figures"]["fig_3a_v95"][fmt].get("subdir") == "v95"
