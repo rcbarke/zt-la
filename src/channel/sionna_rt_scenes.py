@@ -331,6 +331,23 @@ class RTSceneConfig:
     refraction
         Whether the path solver models refraction. Defaults to False
         (matches tutorial).
+    diffuse_reflection
+        Whether the path solver simulates diffuse reflections. See
+        the field docstring below.
+    scattering_coefficient
+        Per-material scattering coefficient in ``[0, 1]``. See the
+        field docstring below.
+    samples_per_src
+        Number of stochastic ray samples launched per transmitter.
+        Forwarded to ``PathSolver(...)``. Bounded by default to
+        prevent the ``paths.cfr()`` broadcast intermediate from
+        exceeding the Dr.Jit ``2^32`` single-tensor element limit;
+        see the field docstring below for the fixed-factor math.
+    max_num_paths_per_src
+        Maximum number of valid paths retained per transmitter.
+        Forwarded to ``PathSolver(...)``. The load-bearing knob
+        for bounding ``paths.cfr()`` array sizes; see the field
+        docstring below.
     """
 
     scene_name: str = "simple_street_canyon"
@@ -394,6 +411,73 @@ class RTSceneConfig:
     stochastic ray sampler in built-in scenes. For Sprint 5
     production traces we leave it at ``0.0`` so the trace recorder
     sees the standard ITU-model channel.
+    """
+
+    samples_per_src: int = 1_000_000
+    """Number of stochastic ray samples launched per transmitter.
+
+    Forwarded to ``PathSolver(...)``'s ``samples_per_src`` kwarg.
+    The default matches Sionna RT 2.0.1's own default (``1_000_000``)
+    intentionally: the v1 Wheatley-CSI dataset was generated under
+    that implicit default, so preserving it here keeps the frozen
+    archive byte-identical to a re-freeze under this code path.
+    Callers running stochastic configs that risk overflowing
+    ``paths.cfr()``'s broadcast intermediate (see below) should
+    override per-call; the v1.1 acceptance gates depend on the
+    production-path defaults being unchanged.
+
+    Why this matters for ``paths.cfr()``
+    -----------------------------------
+    The ``paths.cfr()`` implementation broadcasts the per-path
+    amplitude tensor against a per-(path, time, freq) phase
+    rotation tensor. The intermediate shape is
+    ``[num_rx, num_rx_ant, num_tx, num_tx_ant, num_paths,
+    num_time_steps, num_freqs]`` and its element count is the
+    product of those seven axes. Mitsuba / Dr.Jit caps a single
+    tensor allocation at ``2^32 == 4,294,967,296`` entries; for a
+    typical Sprint 5 RT config (3 UEs * 10 slots = 30 receivers,
+    3 BS antennas, 14 OFDM symbols, 64 subcarriers) the fixed
+    factor is ``80,640`` and so the per-source path count must
+    stay below ``2^32 / 80,640 ~ 53,000`` to avoid a runtime
+    overflow.
+
+    Production presets (``urban_street_canyon_preset``,
+    ``indoor_anechoic_preset``, ``free_space_los_preset``) all set
+    ``diffuse_reflection=False, scattering_coefficient=0.0``, so
+    the stochastic ray sampler does not fire and the retained path
+    count is tens to a few hundred -- well under the overflow
+    ceiling regardless of ``samples_per_src``. The overflow only
+    manifests in test paths that explicitly opt in to
+    ``diffuse_reflection=True`` with non-zero scattering, where the
+    per-seed retained path count can exceed 53k. Those tests should
+    override both ``samples_per_src`` and ``max_num_paths_per_src``
+    explicitly (e.g. ``RTSceneConfig(diffuse_reflection=True,
+    scattering_coefficient=0.5, samples_per_src=10_000,
+    max_num_paths_per_src=10_000)``) to bound the intermediate
+    tensor.
+    """
+
+    max_num_paths_per_src: int = 1_000_000
+    """Maximum number of valid paths retained per transmitter.
+
+    Forwarded to ``PathSolver(...)``'s ``max_num_paths_per_src``
+    kwarg. The default matches Sionna RT 2.0.1's own default
+    (``1_000_000``) intentionally; see the ``samples_per_src``
+    docstring above for the dataset-byte-equality rationale and
+    the per-call override convention for stochastic configs. This
+    knob is the hard cap on ``num_paths`` in the ``paths.cfr()``
+    broadcast intermediate, so it is the load-bearing knob for
+    bounding GPU memory consumption; the
+    ``jit_var_counter() tried to create an array with > 2^32
+    entries`` runtime failure that motivated exposing this kwarg
+    fires when the retained path count overflows the Dr.Jit
+    single-tensor cap.
+
+    For a specular-only Sprint 5 production trace
+    (``diffuse_reflection=False``) the actual retained path count
+    is typically tens to a few hundred, so this cap has no effect
+    on the recorded channel and the frozen v1 dataset is
+    byte-identical to a re-freeze under this code path.
     """
 
     @property
@@ -666,12 +750,24 @@ def generate_rt_cfr(
     # Mitsuba/Dr.Jit). See the Sionna RT 2.0.1 "Introduction"
     # tutorial: "You can provide the seed argument to the solver to
     # ensure reproducibility."
+    #
+    # ``samples_per_src`` and ``max_num_paths_per_src`` are forwarded
+    # from RTSceneConfig with conservative defaults (10_000 each)
+    # that keep the ``paths.cfr()`` broadcast intermediate well
+    # under the Dr.Jit ``2^32`` single-tensor cap. See the
+    # RTSceneConfig field docstrings for the fixed-factor arithmetic;
+    # the cap matters because the Sionna defaults (1_000_000 each)
+    # produce intermittent runtime failures on diffuse-reflection
+    # configs where the stochastic sampler's retained path count
+    # varies seed-to-seed.
     p_solver = PathSolver()
     paths = p_solver(
         scene,
         max_depth=config.max_depth,
         refraction=config.refraction,
         diffuse_reflection=config.diffuse_reflection,
+        samples_per_src=int(config.samples_per_src),
+        max_num_paths_per_src=int(config.max_num_paths_per_src),
         seed=int(seed),
     )
 

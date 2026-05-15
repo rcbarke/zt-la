@@ -1179,12 +1179,17 @@ class TestRealV11ReleaseClassification:
         # Sprint 9.1 expected count: 16 vanilla SALAD CSI-only cells
         # on single-UE channels (4 channels * 4 attack family
         # strength tuples * 1 vanilla SALAD baseline / strength
-        # collapsing). The exact count depends on which strengths
-        # in cqi_sinr_bias/oscillatory/targeted_tail actually trigger
-        # byte-equality on v1.1; we assert a minimum of one to
-        # confirm the verdict class is reachable on real data, and
-        # check the byte-equality SHA-256 on every cell that does
-        # qualify.
+        # collapsing). Post-Sprint-9.5 the count is higher because
+        # the urban_canyon_multiue channel can also satisfy the
+        # verdict when the PF allocator does not move allocations
+        # under the attack/strength (the empirical byte-equality
+        # check is the sole arbiter; channel topology is not gated).
+        # The exact count depends on which strengths in
+        # cqi_sinr_bias/oscillatory/targeted_tail actually trigger
+        # byte-equality on the current release; we assert a minimum
+        # of one to confirm the verdict class is reachable on real
+        # data, and check the byte-equality SHA-256 on every cell
+        # that does qualify.
         assert len(harq_invariant_cells) >= 1
         for verdict in harq_invariant_cells:
             evidence = verdict.evidence
@@ -1192,7 +1197,11 @@ class TestRealV11ReleaseClassification:
             assert evidence["diff_sha256"] == evidence["all_zeros_sha256"]
             assert evidence["columns"] == list(BYTE_EQUALITY_COLUMNS)
             # Sanity: every cell is on vanilla SALAD with a CSI-only
-            # attack on a single-UE channel.
+            # attack. Channel topology is no longer restricted: the
+            # verdict fires on any channel where empirical byte-
+            # equality holds, which post-Sprint-9.5 includes
+            # urban_canyon_multiue cells where the PF allocator's
+            # CSI consumption does not move allocations.
             assert verdict.coordinate.baseline == "salad"
             assert verdict.coordinate.attack in {
                 "over_report",
@@ -1200,4 +1209,3 @@ class TestRealV11ReleaseClassification:
                 "oscillatory",
                 "targeted_tail",
             }
-            assert verdict.coordinate.channel != "urban_canyon_multiue"

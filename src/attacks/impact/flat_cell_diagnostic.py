@@ -45,7 +45,20 @@ The eight verdict classes
     (``bler_observed``, ``mcs``, ``harq_feedback``,
     ``num_allocated_re``, ``sinr_reconstructed_db_attacked``,
     ``rue_sched_per_slot``) and expects it to match the SHA of an
-    all-zeros vector of the same shape.
+    all-zeros vector of the same shape. The verdict is awarded
+    purely on the empirical byte-equality check; the precondition
+    is agnostic to channel topology. Sprint 9.1 originally gated
+    this verdict to single-UE channels on the defensive assumption
+    that on a multi-UE channel the PF allocator's CSI consumption
+    would always perturb the allocation columns even when SALAD's
+    MCS layer is immune; the post-Sprint-9.5 ``urban_canyon_multiue``
+    rebuild empirically falsifies that assumption for moderate
+    oscillatory amplitudes (the CQI sign-flip is too small to move
+    the relative-CQI ordering across UEs), so the gate is removed
+    and the empirical test is the sole arbiter. If a future cell
+    appears where the allocator DOES move (mcs byte-equal but
+    allocation columns differ), this verdict skips and the cell
+    falls through to ``unexplained``.
 5. ``multi_ue_below_threshold``
     The cell is a multi-UE shard where the null leg's BLER exceeds
     0.95 on every strength. The channel is operating below decoding
@@ -811,13 +824,33 @@ def _check_harq_path_invariant(
     release: FrozenRelease,
     configs_root: Path,
 ) -> FlatCellVerdict | None:
-    # Precondition: vanilla SALAD baseline + CSI-only attack family +
-    # single-UE channel.
+    # Precondition: vanilla SALAD baseline + CSI-only attack family.
+    # The verdict is awarded purely on empirical byte-equality below;
+    # no channel-topology gate is needed because the byte-equality
+    # test naturally handles both single-UE and multi-UE cases.
+    #
+    # Sprint 9.1 originally gated this verdict to single-UE channels,
+    # on the defensive assumption that on a multi-UE channel the PF
+    # allocator's CSI consumption would always perturb the allocation
+    # columns (``num_allocated_re`` and the derived
+    # ``rue_sched_per_slot``) even when vanilla SALAD's MCS layer is
+    # immune. The post-Sprint-9.5 ``urban_canyon_multiue`` rebuild
+    # empirically falsifies that assumption: cells like
+    # ``(urban_canyon_multiue, oscillatory, salad, amplitude_db=3.0)``
+    # produce a CQI perturbation whose sign flips every period_slots
+    # but whose magnitude does not move the PF allocator's relative-
+    # CQI ordering across UEs, so the allocation columns remain
+    # byte-equal to the null leg and the all-six-column SHA-256 hits
+    # the all-zeros reference. The empirical byte-equality test below
+    # is the load-bearing evidence; the channel topology is not. If a
+    # future cell appears where the allocator DOES move (mcs byte-
+    # equal to null but allocation columns differ), this verdict
+    # skips and the cell falls through to ``unexplained`` -- the
+    # bug-hunt sentinel the Sprint 9.1 acceptance gate is designed
+    # to surface.
     if coordinate.baseline != VANILLA_SALAD_BASELINE:
         return None
     if coordinate.attack not in CSI_ONLY_ATTACKS:
-        return None
-    if coordinate.channel in MULTI_UE_CHANNELS:
         return None
     # Empirical: byte-equality between attacked and null legs on the
     # scheduler-visible columns. Load all paired seeds at this

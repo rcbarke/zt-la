@@ -587,7 +587,33 @@ def test_rt_different_seeds_differ(small_resource_grid, num_slots) -> None:
     # to 0.5 (S^2 = 0.25 of total reflected energy is diffuse) is
     # the standard Sionna RT scattering-tutorial value and gives
     # the seed kwarg something to actually perturb.
-    cfg = RTSceneConfig(diffuse_reflection=True, scattering_coefficient=0.5)
+    #
+    # ``samples_per_src`` and ``max_num_paths_per_src`` are bounded
+    # to 10_000 each (vs. the production / Sionna default of
+    # 1_000_000) for a single reason: ``paths.cfr()`` broadcasts the
+    # per-path amplitude tensor against a per-(path, time, freq)
+    # phase rotation tensor, and that broadcast intermediate is
+    # capped at 2^32 entries by Mitsuba / Dr.Jit. With this test's
+    # fixed factor of 80,640 (3 UEs * 10 slots * 1 rx_ant * 1 tx *
+    # 3 bs_ant * 14 symbols * 64 freqs), the per-source retained
+    # path count must stay below ~53,000 to avoid an overflow at
+    # ``cpx_mul(a, exp)``. The Sionna default of 1_000_000 lets the
+    # stochastic sampler retain a variable fraction up to that
+    # ceiling, which overflowed intermittently mid-test-suite (the
+    # retained count varies seed-to-seed under
+    # ``diffuse_reflection=True, scattering_coefficient=0.5``). The
+    # 10_000 cap pins the intermediate at <= 80,640 * 10,000 =
+    # 8.06e8 entries -- well under the 2^32 cap with a 5x margin.
+    # We override here rather than lowering the production default
+    # because the v1 Wheatley-CSI dataset was generated under the
+    # implicit Sionna defaults; changing the RTSceneConfig defaults
+    # would risk byte-equality on the frozen archive.
+    cfg = RTSceneConfig(
+        diffuse_reflection=True,
+        scattering_coefficient=0.5,
+        samples_per_src=10_000,
+        max_num_paths_per_src=10_000,
+    )
 
     # Three runs: two at seed=1 (to measure the same-seed noise
     # floor) and one at seed=2 (to measure the seed-perturbation

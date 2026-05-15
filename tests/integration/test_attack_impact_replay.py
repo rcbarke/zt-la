@@ -821,14 +821,28 @@ class TestEmitDispatch:
     regression also fires.
     """
 
-    def test_emit_all_writes_every_expected_table(
+    def test_emit_core_writes_every_expected_sprint_2_5_table(
         self, emit_synth_release: Path, tmp_path: Path
     ) -> None:
+        """Sprints 2-5 core emitter dispatch.
+
+        Uses the explicit four-emitter Sprint 2-5 subset rather than
+        ``--emit all``, because the Sprint 6 synth fixture pre-dates
+        Sprint 9.1 (flat_cell_diagnostic, needs the full
+        scheduler-visible column set including ``harq_feedback``) and
+        Sprint 9.5 (jain_fairness_selective, needs the
+        ``urban_canyon_multiue_mimo`` channel with selective-attacker
+        shards). The post-Sprint-9 ``--emit all`` expansion is pinned
+        at the argparse level by
+        :func:`test_emit_all_expands_to_canonical_six_emitter_set`
+        below; the two new emitters get their own dedicated tests
+        once the synth fixture is extended.
+        """
         rq1 = tmp_path / "results" / "rq1"
         rc, stdout, stderr = _run_emit_via_subprocess(
             manifest=emit_synth_release,
             output=rq1,
-            emit="all",
+            emit="per_attack_metrics,rue_table,three_way_separation,jain_fairness",
         )
         assert rc == 0, f"rc={rc} stdout={stdout!r} stderr={stderr!r}"
         # Every Sprint 2-5 table is on disk under the rq1 directory.
@@ -843,6 +857,48 @@ class TestEmitDispatch:
             "emit_summary.json",
         ):
             assert (rq1 / relpath).is_file(), f"missing: {relpath}"
+
+    def test_emit_all_expands_to_canonical_six_emitter_set(self) -> None:
+        """Post-Sprint-9 ``--emit all`` expansion is the canonical six.
+
+        Pins the canonical expansion at the argparse / module-state
+        level so a future sprint that adds a seventh emitter does not
+        silently change what ``--emit all`` means without updating
+        this test alongside ``_EMIT_TARGETS`` and the driver
+        docstring.
+        """
+        spec = importlib.util.spec_from_file_location(
+            "_driver_module_for_emit_all_expansion_test",
+            _REPO_ROOT / "scripts" / "02_run_attack_impact.py",
+        )
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        # Canonical six emitters in Phase-4 sprint order: Sprint 2-5
+        # core first (per_attack_metrics, rue_table,
+        # three_way_separation, jain_fairness), then Sprint 9.5
+        # (jain_fairness_selective), then Sprint 9.1
+        # (flat_cell_diagnostic). The order is load-bearing for the
+        # ``emit_summary.json`` byte-stability contract; reorder only
+        # alongside a documented schema bump.
+        assert module._EMIT_TARGETS == (
+            "per_attack_metrics",
+            "rue_table",
+            "three_way_separation",
+            "jain_fairness",
+            "jain_fairness_selective",
+            "flat_cell_diagnostic",
+        )
+        # ``_parse_emit_targets`` is the literal expansion helper the
+        # CLI uses; pinning it here catches a regression in either
+        # the constant or the helper.
+        assert module._parse_emit_targets("all") == list(module._EMIT_TARGETS)
+        # Every entry is in the dispatch table with a known kind.
+        for name in module._EMIT_TARGETS:
+            assert name in module._EMITTER_DISPATCH
+            entry = module._EMITTER_DISPATCH[name]
+            assert entry["kind"] in {"bootstrap_notier", "bootstrap_tier", "flat_cell"}
+            assert callable(entry["callable"])
 
     def test_emit_subset_only_writes_requested_tables(
         self, emit_synth_release: Path, tmp_path: Path
@@ -866,19 +922,26 @@ class TestEmitDispatch:
         """``emit_summary.json`` is the byte-stable artifact a
         downstream consumer (Sprint 7 acceptance gate) reads to
         confirm dispatch outcomes without re-running the emitters.
+        Exercises the Sprint 2-5 core subset (the Sprint 9.1 / 9.5
+        emitters require richer fixture data; see
+        :func:`test_emit_core_writes_every_expected_sprint_2_5_table`).
         """
         rq1 = tmp_path / "results" / "rq1"
         rc, _, _ = _run_emit_via_subprocess(
             manifest=emit_synth_release,
             output=rq1,
-            emit="all",
+            emit="per_attack_metrics,rue_table,three_way_separation,jain_fairness",
         )
         assert rc == 0
         summary = json.loads((rq1 / "emit_summary.json").read_text())
         assert summary["mode"] == "emit"
         assert summary["all_ok"] is True
+        # Post-Sprint-9 summary records the canonical sprint set
+        # (Sprints 2-5 core + 9.1 + 9.5) in the ``sprints`` field so
+        # a downstream consumer can pin against it.
+        assert summary["sprints"] == "2-5, 9.1, 9.5"
         # Every requested emitter has a per-emitter record with
-        # status, wall-clock, and the sprint's bootstrap params.
+        # status, wall-clock, kind, and the sprint's bootstrap params.
         per_emitter = summary["per_emitter"]
         for name in (
             "per_attack_metrics",
@@ -891,6 +954,12 @@ class TestEmitDispatch:
             assert per_emitter[name]["n_resamples"] == 256
             assert per_emitter[name]["ci_level"] == 0.95
             assert per_emitter[name]["wall_clock_seconds"] >= 0.0
+            assert per_emitter[name]["kind"] in {"bootstrap_notier", "bootstrap_tier"}
+        # The dispatch block carries the new Sprint 9.1 dispatch
+        # parameters (forwarded even when no flat-cell emitter ran,
+        # because the driver records the resolved CLI state).
+        assert "configs_root_override" in summary["dispatch"]
+        assert "allow_unexplained" in summary["dispatch"]
         # The release identity is captured for provenance.
         assert summary["release"]["manifest_sha256"]
         assert summary["release"]["sweep_name"]
@@ -946,17 +1015,24 @@ class TestEmitDispatch:
     def test_emit_outputs_feed_paper_figure_pipeline(
         self, emit_synth_release: Path, tmp_path: Path
     ) -> None:
-        """End-to-end Phase 4 contract: --emit all on a frozen v1
-        release writes the ``results/rq1/`` table set Sprint 6's
-        paper-figure pipeline reads as input. The Sprint 6 figures
-        emit byte-equally on a re-render -- ie. the full
+        """End-to-end Phase 4 contract: the Sprint 2-5 core emit on a
+        frozen v1 release writes the ``results/rq1/`` table set
+        Sprint 6's paper-figure pipeline reads as input. The Sprint 6
+        figures emit byte-equally on a re-render -- ie. the full
         manifest -> rq1 -> figure SVG path is reproducible.
+
+        Uses the explicit four-emitter Sprint 2-5 subset because the
+        Sprint 6 figure pipeline only consumes those four tables;
+        Sprint 9.1 ``flat_cell_diagnostic`` and Sprint 9.5
+        ``jain_fairness_selective`` are independent downstream
+        artifacts (the figure refactor that consumes them is the
+        next sprint's work).
         """
         rq1 = tmp_path / "results" / "rq1"
         rc, _, _ = _run_emit_via_subprocess(
             manifest=emit_synth_release,
             output=rq1,
-            emit="all",
+            emit="per_attack_metrics,rue_table,three_way_separation,jain_fairness",
         )
         assert rc == 0
         # Run the Sprint 6 figure pipeline against the rq1 dir we
