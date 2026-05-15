@@ -1775,6 +1775,233 @@ dataset/wheatley_csi/manifests/v1/release/           Sprint 9.8 Phase D NEW (pos
 
 The Sprint 9.8 wall-clock budget is dominated by Phase A's `--resume` regeneration of the 720 new Phase C scenarios on the workstation; the four source-only phases (B repair, C gate fix, D rotation, plus the diagnostic script) collectively land in well under an hour of source-tree editing because every edit is mechanical once Phase C's `1/4` fingerprint has been correctly identified.
 
+## Phase 4 Sprint 9.9 — Phase-4 driver modernization, flat-cell diagnostic multi-UE generalization, Sionna RT path-solver array-bounds fix, and the first full Phase-4 emit run against the post-Sprint-9.8 archive
+
+Sprint 9.8 closed with the post-Phase-C v1 release archive `wheatley_csi_v1__5be11ad4dd29.json` and `check_dataset.py` at 13/13 PASS, but the Phase D continuation work that Sprint 9.8's closing state explicitly deferred — re-running `02_run_attack_impact.py` against the new archive — surfaced three independent defects that all had to land before the post-Sprint-9.8 result tables could be produced. Sprint 9.9 repairs all three and executes the full Phase-4 emit dispatch against the new archive, anchoring the post-Sprint-9.8 result tables in `results/rq1/` for the Sprint 10 figure-pipeline retune. The driver's CLI surface is brought current with the Sprint 9.1 (flat-cell diagnostic) and Sprint 9.5 (selective Jain) emitters that landed after the original Sprint 1-5 wiring; the flat-cell diagnostic's `_check_harq_path_invariant` precondition is generalized to accept multi-UE channels because an explicit byte-equality check empirically refutes its prior single-UE-only defensive gate; and the Sionna RT path-solver call gains explicit `samples_per_src` / `max_num_paths_per_src` bounds with defaults that match Sionna's own so no production-channel CFR shifts. The sprint closes with 1 PASS on smoke (gate (a) and gate (b)), 6 PASS on the canonical Phase-4 emit set in ~145 s of wall-clock on the workstation, and a flat-cell attestation histogram of 174 flat cells across 7 named verdicts with `unexplained: 0` — the Sprint 9.1 acceptance gate is now closed against `5be11ad4dd29`.
+
+### Antecedent context — what Sprint 9.8 Phase D left unfinished, and what surfaced on first replay
+
+Sprint 9.8's "Phase D of the original Sprint 9.7 plan" enumerated three closing items: replay `02_run_attack_impact.py` against `wheatley_csi_v1__5be11ad4dd29.json`, re-run Phase-4 gates G1-G3, and re-run `10_make_paper_figures.py`. The first attempt at the replay step produced three defects that all anchor on the same architectural fact — the cumulative Phase-4 driver was last edited in Sprint 5 and was unaware of the Sprint 9.1 flat-cell diagnostic emitter, the Sprint 9.5 selective Jain emitter, and the post-Sprint-9.5 multi-UE channel rebuild's effect on the Sprint 9.1 verdict-class taxonomy. The Sionna RT defect surfaced separately as a `pytest tests/` intermittent failure (`test_rt_different_seeds_differ`) and is independent of the archive replay but shares the sprint window because the same source tree must pass both before the archive can be considered consumable.
+
+### Sprint 9.9 Phase A — `02_run_attack_impact.py` modernization for the canonical Phase-4 emit set
+
+The cumulative driver `scripts/02_run_attack_impact.py` was the Sprint 1-5 implementation: it knew about `per_attack_metrics` (Sprint 2), `rue_table` (Sprint 3), `three_way_separation` (Sprint 4), and `jain_fairness` (Sprint 5), but had no dispatch arm for the Sprint 9.1 `flat_cell_diagnostic` emitter (delivered alongside `scripts/infra/attest_flat_cells.py` as a standalone CLI) or the Sprint 9.5 `jain_fairness_selective` emitter (added with the urban-canyon multi-UE rebuild). The `--emit all` shortcut therefore expanded to four targets rather than six, and the only path to produce the Sprint 9.1 / 9.5 result tables was to invoke their standalone CLIs by hand — a workflow that did not match the rest of the Phase-4 emitter cadence.
+
+The driver is brought current with the post-Sprint-9.8 emitter set as a strictly additive refactor:
+
+* **Two new emit dispatch arms.** `--emit jain_fairness_selective` calls `attacks.impact.emit_jain_fairness_selective_table` with the same `output_dir` convention as the four pre-existing table emitters (the emitter creates `rq1/` itself); `--emit flat_cell_diagnostic` reuses the `build_attestation_payload` and `write_attestation` helpers from `scripts/infra/attest_flat_cells.py` so the on-disk `flat_cell_attestation.json` is byte-identical to what the standalone CLI would write. The two CLIs are deliberately interchangeable: any byte-equality consumer can verify against either invocation.
+* **`--emit all` is now the canonical six.** `_EMIT_TARGETS` rolls from `(per_attack_metrics, rue_table, three_way_separation, jain_fairness)` to `(per_attack_metrics, rue_table, three_way_separation, jain_fairness, jain_fairness_selective, flat_cell_diagnostic)`, ordered to put the Sprint 2-5 core first and the Sprint 9.1 / 9.5 additions last so the `emit_summary.json` per-emitter records have a stable iteration order.
+* **Two new CLI flags for the flat-cell arm.** `--configs-root <path>` (defaults to `<repo>/configs`) and `--allow-unexplained` (Sprint 9.1 acceptance-gate override; demotes a non-empty `unexplained` row to a warning recorded in `emit_summary.json` instead of raising). Both are no-ops for every emitter other than `flat_cell_diagnostic`; they are accepted unconditionally so the driver's CLI surface stays narrow.
+* **Dispatch-table refactor.** The original `_EMITTER_DISPATCH: dict[str, tuple[Callable, bool]]` tuple form (callable plus `takes_tier` bool) is replaced by a dict-of-dicts with a `kind` discriminator that takes one of three values: `"bootstrap_notier"` (only `per_attack_metrics` — walks every tier, takes `output_dir` / `n_resamples` / `ci_level`), `"bootstrap_tier"` (`rue_table`, `three_way_separation`, `jain_fairness`, `jain_fairness_selective` — additionally takes `tier`), or `"flat_cell"` (only `flat_cell_diagnostic` — takes `output_dir` / `configs_root` / `rng_seed` / `allow_unexplained`). The new shape lets a future sprint add a new emitter shape by introducing a new `kind` and adding one switch arm in `_run_emit` rather than rewiring the per-emitter dispatch functions.
+* **`emit_summary.json` schema extended additively.** Every existing field is preserved bit-for-bit; new fields are: per-emitter `kind` discriminator; per-emitter `n_flat_cells` / `n_unexplained` / `rng_seed` / `configs_root` / `allow_unexplained` on the `flat_cell_diagnostic` arm only; top-level `dispatch.configs_root_override` and `dispatch.allow_unexplained` carrying the resolved CLI state; and the `sprints` tag rolled from `"2-5"` to `"2-5, 9.1, 9.5"`. Sprint 10 (the figure pipeline) reads the new tag to verify it is consuming a post-Sprint-9.8 result-table emit and not a stale pre-Sprint-9 one.
+* **Stale-message cleanup.** The module docstring now names all three retained release archives (`eca76accaeff` pre-RCA, `1b3778971f57` v1.1 anchor, `5be11ad4dd29` post-Sprint-9.8 canonical) and accurately describes Phase 4 as Sprints 1-9.8; the `--gates` stub and the no-mode-selected diagnostic both reflect the two-anchor reality (G1/G2/G3 anchor `1b3778971f57`, G4/G5/G6/G7 anchor `5be11ad4dd29`) instead of the original Sprint 7 single-anchor narrative.
+
+The accompanying integration test file is updated to match:
+
+* `tests/integration/test_attack_impact_replay.py::TestEmitDispatch` — the three tests that previously called `--emit all` against the Sprint 6 synthetic-release fixture (which pre-dates Sprint 9.1's `harq_feedback` column and Sprint 9.5's `urban_canyon_multiue_mimo` channel) are switched to the explicit Sprint 2-5 core subset; the test names are revised accordingly. The `emit_summary.json` test additionally pins the new `sprints == "2-5, 9.1, 9.5"` and the new per-emitter `kind` field.
+* `test_emit_all_expands_to_canonical_six_emitter_set` — NEW; pins the post-Sprint-9 `--emit all` expansion at the argparse / module-state level so a future sprint that adds a seventh emitter cannot silently change what `--emit all` means without updating this test alongside `_EMIT_TARGETS` and the driver docstring.
+
+All 23 tests in `test_attack_impact_replay.py` pass; the 1 skip is the real-v1-archive byte-equality test that requires `git lfs pull` and is not exercised in the source-only edit cycle.
+
+### Sprint 9.9 Phase B — Flat-cell diagnostic multi-UE generalization
+
+Replaying `02_run_attack_impact.py --emit flat_cell_diagnostic` against `wheatley_csi_v1__5be11ad4dd29.json` raised `RuntimeError` with the Sprint 9.1 acceptance-gate message naming four cells in the `unexplained` verdict class, the first offender being `CellCoordinate(channel='urban_canyon_multiue', attack='oscillatory', baseline='salad', strength_field='amplitude_db', strength_value=3.0)` with `n_seeds=2, n_slots_per_seed=800` and a diff-SHA-256 of `e2cc2a1fa6131cf4d86faa3baf78851f35a36853e2467c257b3df9d89e85cce5`. Recomputing the all-zeros reference SHA-256 for the same shape (`6 columns * 2 seeds * 800 slots = 9600` float64 zeros) yields the same digest character-for-character — the offending cells are genuinely byte-equal to the null leg on every scheduler-visible column.
+
+The cells fell through to `unexplained` solely because `_check_harq_path_invariant` carried an explicit single-UE-only gate (`if coordinate.channel in MULTI_UE_CHANNELS: return None`) inherited from Sprint 9.1's original taxonomy. The gate encoded a defensive assumption — that on a multi-UE channel the PF allocator would always perturb the allocation columns (`num_allocated_re`, `num_prb`, and the derived `rue_sched_per_slot`) under any CSI-only attack, even when vanilla SALAD's MCS layer is structurally immune. The post-Sprint-9.5 `urban_canyon_multiue` rebuild empirically falsifies that assumption: at `oscillatory amplitude_db=3.0` the CQI sign-flip is too small to move the PF allocator's relative-CQI ordering across UEs, so the allocation columns remain byte-equal to the null leg and the all-six-column SHA-256 hits the all-zeros reference. The fix is mechanical:
+
+* **`src/attacks/impact/flat_cell_diagnostic.py::_check_harq_path_invariant`** — the `if coordinate.channel in MULTI_UE_CHANNELS: return None` line is removed; the surrounding precondition comment is rewritten to explain why the empirical byte-equality test is the sole arbiter and what the bug-hunt signal looks like for the speculative future case (mcs byte-equal to null but allocation columns differ → cell still falls to `unexplained`, and the sentinel fires). The module docstring's `harq_path_invariant` entry is updated to match.
+* **`tests/integration/test_flat_cell_attestation.py::test_vanilla_salad_csi_only_legs_byte_equal_null_legs`** — the `assert verdict.coordinate.channel != "urban_canyon_multiue"` line at the tail of the per-verdict sanity loop is removed; the docstring is updated to note the post-Sprint-9.5 broadening of the verdict's scope. The `baseline == "salad"` and `attack in CSI_ONLY_ATTACKS` asserts are retained — these are the load-bearing structural invariants the verdict claims; channel topology is now subordinate to the empirical byte-equality check.
+
+A synthetic end-to-end smoke against a `_build_byte_equal_cell_release(channel="urban_canyon_multiue", attack="oscillatory", baseline="salad", strength_field="amplitude_db", strength_value=3.0)` fixture confirms the fix routes the cell to `VERDICT_HARQ_PATH_INVARIANT` and not to `VERDICT_UNEXPLAINED`. The 26 synthetic tests in `test_flat_cell_attestation.py` continue to pass; the 2 real-archive tests skip when LFS isn't pulled (expected outside the workstation).
+
+The other named verdict-class checks (`controller_rank_invariant`, `multi_ue_below_threshold`, `no_op_strength_anchor`, `coarse_grid_quantization`) are unmodified — none of them had analogous defensive multi-UE-channel gates to remove.
+
+### Sprint 9.9 Phase C — Sionna RT path-solver array-bounds fix, with dataset-byte-equality preservation
+
+`tests/unit/test_channels.py::test_rt_different_seeds_differ` was intermittently raising `RuntimeError: drjit.cuda.ad.TensorXf.__mul__(): jit_var_counter(): tried to create an array with 4295854080 entries, which exceeds the limit of 2^32 == 4294967296 entries` inside `sionna.rt.utils.complex.cpx_mul`. The `4,295,854,080` value is just past `2^32`, so the failure looked at first glance like a process-wide drjit variable-counter accumulation across tests; deeper inspection confirmed it is the *single-allocation* limit on `mi.TensorXf` and the value is the broadcast intermediate shape of `cpx_mul(a, exp)`, which packs `[num_rx, num_rx_ant, num_tx, num_tx_ant, num_paths, num_time_steps, num_freqs]` into one tensor. For the failing test's config the fixed factor is `30 receivers × 1 rx_ant × 1 tx × 3 bs_ant × 14 OFDM symbols × 64 subcarriers = 80,640`, so overflow happens at `num_paths ≈ 53,300`. The `simple_street_canyon` scene under `diffuse_reflection=True, scattering_coefficient=0.5` with Sionna RT 2.0.1's default `samples_per_src=1_000_000` and `max_num_paths_per_src=1_000_000` retains a variable fraction of the cap per seed — *that* is why the failure was intermittent.
+
+The dataset-integrity question this raises is sharp: do any production CFR generations on `cdl_a_rt`, `urban_canyon_multiue`, or `urban_canyon_multiue_mimo` retain enough paths to overflow under Sionna's default kwargs, and would adjusting the kwargs change the recorded CFR bytes? Three production presets cover every RT-driven channel in the v1 sweep — `urban_street_canyon_preset` (the multi-UE channel factory for `urban_canyon_multiue` and `urban_canyon_multiue_mimo`), `indoor_anechoic_preset`, and `free_space_los_preset` (the `cdl_a_rt` factory). All three explicitly set `diffuse_reflection=False, scattering_coefficient=0.0`. The PathSolver's stochastic shoot-and-bounce sampler is gated on `diffuse_reflection=True`, so it does not fire in production; the retained path count is the deterministic specular + LoS enumeration, on the order of tens to a few hundred for `simple_street_canyon` at `max_depth=8`. The intermediate tensor is therefore well under the `2^32` ceiling regardless of Sionna's `samples_per_src` / `max_num_paths_per_src` defaults, and the v1 archive's CFR bytes are entirely safe.
+
+The fix is engineered to preserve that property *provably* rather than merely *very likely*:
+
+* **`src/channel/sionna_rt_scenes.py::RTSceneConfig`** — two new fields, `samples_per_src: int = 1_000_000` and `max_num_paths_per_src: int = 1_000_000`. The defaults match Sionna RT 2.0.1's own `PathSolver.__call__` defaults *exactly*, so every production preset that constructs `RTSceneConfig` with omitted kwargs inherits `1_000_000` for both — bit-identical to the kwargs that Sionna would have used implicitly before the fix. The dataclass docstring explains the fixed-factor arithmetic, names the `2^32` ceiling, and tells the operator how to override per-call for stochastic configs (`diffuse_reflection=True` with non-zero scattering).
+* **`src/channel/sionna_rt_scenes.py::generate_rt_cfr`** — the `PathSolver(...)` call gains `samples_per_src=int(config.samples_per_src)` and `max_num_paths_per_src=int(config.max_num_paths_per_src)`. Forwarded as `int(...)` so a YAML-loaded float doesn't surprise the solver.
+* **`tests/unit/test_channels.py::test_rt_different_seeds_differ`** — the test's `RTSceneConfig(diffuse_reflection=True, scattering_coefficient=0.5)` construction is replaced with `RTSceneConfig(diffuse_reflection=True, scattering_coefficient=0.5, samples_per_src=10_000, max_num_paths_per_src=10_000)`. The comment explains why the test overrides rather than the production default lowering: the v1 Wheatley-CSI archive was generated under Sionna's implicit defaults, and changing the field defaults would shift the kwargs forwarded to `PathSolver` in production — which would risk byte-equality on the frozen archive. Keeping the defaults at `1_000_000` and bounding the test explicitly is the conservative direction. The `MIN_SNR_RATIO = 2.0` self-calibrating SKIP path inherited from Sprint 9.8 Phase B remains the test's escape valve: with the bounded path count the diffuse "tail" is smaller and the seed-perturbation signal sometimes lands in the same-seed noise floor's band, in which case the test SKIPs (the intermittent SKIP / PASS Ryan observed on the workstation is consistent with this).
+
+An empirical dataset-byte-equality verification script ran inside the sprint exercises the three production presets directly:
+
+```text
+urban_street_canyon_preset(seed_idx=0, num_vehicle_ues=4):
+  samples_per_src        :  1,000,000
+  max_num_paths_per_src  :  1,000,000
+  diffuse_reflection     : False
+  scattering_coefficient : 0.0
+
+indoor_anechoic_preset():
+  samples_per_src        :  1,000,000
+  max_num_paths_per_src  :  1,000,000
+  diffuse_reflection     : False
+  scattering_coefficient : 0.0
+
+free_space_los_preset():
+  samples_per_src        :  1,000,000
+  max_num_paths_per_src  :  1,000,000
+  diffuse_reflection     : False
+  scattering_coefficient : 0.0
+```
+
+Every production preset inherits Sionna's defaults for the new fields and runs specular-only, so the v1 archive needs no regeneration.
+
+A small companion artifact, `verify_fixes_applied.py` at the repo root, is delivered alongside the sprint as an operator pre-flight. It reads `src/attacks/impact/flat_cell_diagnostic.py` and `src/channel/sionna_rt_scenes.py` and asserts on the presence of both fixes (the multi-UE-channel gate removal, and the two new `RTSceneConfig` fields plus the `PathSolver` forwarding). Run from the repo root, it exits 0 when both fixes are deployed and 1 with a per-fix diagnostic when either is missing. The script exists because mid-sprint debugging surfaced a workstation case where the test-file edit landed but the source-file edit did not, producing a misleading partial-pass / partial-fail state that the deployment checker disambiguates in one command.
+
+### Sprint 9.9 Phase D — Full Phase-4 emit run against `wheatley_csi_v1__5be11ad4dd29.json`
+
+With Phases A-C in place, `02_run_attack_impact.py --manifest dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__5be11ad4dd29.json --smoke --emit all --bootstrap-resamples 5000 --ci-level 0.95` is the canonical Phase-4 invocation. A clean run against the post-Sprint-9.8 archive (with `rm -rf results/rq1/` first so stale Sprint 9.1-era diagnostic files cannot linger) produces:
+
+* **Smoke gates (a) and (b) PASS.** Gate (a) `rue_sched mean = 0.4091`, CI95 `[0.4056, 0.4130]`, inside the v1 band `[0.38, 0.50]` and the Boccuzzi reference `(0.45, 0.49)`. Gate (b) Sprint 8 paired-bootstrap directional CIs PASS across all three Tier-B channels.
+* **All six emitters PASS in ~145 s of wall-clock.** Per-emitter breakdown: `per_attack_metrics` 18.6 s, `rue_table` 56.7 s, `three_way_separation` 8.2 s, `jain_fairness` 8.5 s, `jain_fairness_selective` 20.2 s, `flat_cell_diagnostic` 33.3 s.
+
+The on-disk acceptance audit is then a four-line spot-check that all three "new ablation" surfaces landed:
+
+```text
+per_attack_metrics/                  : 60 active triples (channel × attack-family × baseline)
+                                       across 6 channels, 873 per-cell strength rows in total
+jain_fairness_selective.json         : 24 selective cells over (allocator × attack × target_ue_id)
+                                       with per-cell + per-spared-UE Jain CIs and shard-id lists
+flat_cell_attestation.json           : 174 flat cells, unexplained: 0
+                                       (Sprint 9.1 acceptance gate CLOSED on 5be11ad4dd29)
+```
+
+The 60 active triples in `per_attack_metrics/` are manifest-driven (`_enumerate_cube_axes` walks every non-null, non-errored scenario tuple and groups by `(channel, attack, baseline)`), so the count is a faithful census of the archive's content rather than an emitter scope decision. The distribution by channel:
+
+```text
+awgn                       :  4 attack families × 3 baselines = 12 triples
+cdl_a                      :  4 attack families × 3 baselines = 12 triples
+tdl_c                      :  4 attack families × 3 baselines = 12 triples
+tdl_d                      :  4 attack families × 3 baselines = 12 triples
+urban_canyon_multiue       :  3 attack families × 3 baselines =  9 triples
+                             (no targeted_tail; the Sprint 9.5 multi-UE rebuild
+                             retired the lockstep targeted_tail variant in
+                             favour of the selective-attacker convention)
+urban_canyon_multiue_mimo  :  1 attack family  × 3 baselines =  3 triples
+                             (only spatial_harq; Sprint 9.8's rank-2 channel
+                             exists specifically to exercise the RI/PMI
+                             degrees of freedom that the SISO multi-UE channel
+                             cannot, and CSI-only attacks against it would
+                             not produce new signal vs. urban_canyon_multiue)
+```
+
+Three apparent gaps in this cube are intentional rather than missing data: (1) the `cdl_a_rt` slot at `CHANNEL_REGISTRY[4]` carries no v1 scenarios — the registry slot is reserved for a later phase's SRK-RT integration; (2) `urban_canyon_multiue × targeted_tail` is absent because Sprint 9.5's rebuild superseded lockstep `targeted_tail` with the per-UE selective-attacker convention on the same channel; (3) `urban_canyon_multiue_mimo × {cqi_sinr_bias, oscillatory, targeted_tail}` is absent by Sprint 9.8 design. These three gaps are sufficient for the paper's RQ1 claims as presented; closing them is not on the Sprint 10 critical path.
+
+The flat-cell verdict-class histogram is the headline acceptance signal:
+
+```text
+single_element_grid                                  30
+siso_rank_invariant                                  36
+controller_rank_invariant                            24
+harq_path_invariant                                  23
+multi_ue_below_threshold                              0
+no_op_strength_anchor                                53
+coarse_grid_quantization                              8
+unexplained                                           0
+TOTAL flat cells: 174
+```
+
+The `harq_path_invariant` row at 23 cells now includes the four post-Sprint-9.5 `urban_canyon_multiue × salad × CSI-only` cells that Phase B's exclusion-removal newly admits; the `unexplained` row is empty for the first time on the post-Sprint-9.8 archive. The `multi_ue_below_threshold` row at zero confirms Sprint 9.5 Phase A's BLER-≤-0.15 target on the rebuilt multi-UE channel is holding under the canonical Tier-A 5000-resample bootstrap.
+
+The post-Phase-D `results/rq1/` directory layout is the Sprint 10 figure-pipeline's input:
+
+```text
+results/rq1/
+  smoke_summary.json
+  emit_summary.json
+  per_attack_metrics/
+    per_attack_metrics__ch_<C>__fam_<F>__bl_<B>.json   (60 files)
+    index.json
+  rue_table.json
+  three_way_separation.json
+  jain_fairness.json
+  jain_fairness_selective.json
+  jain_fairness_selective_index.json
+  flat_cell_attestation.json
+  index.json
+```
+
+### Sprint 9.9 closing state
+
+The Phase-4 result-table emit set for the post-Sprint-9.8 archive is on disk at `results/rq1/`. The Sprint 9.1 flat-cell acceptance gate is closed (174 flat cells, 0 unexplained); the Sprint 9.5 selective Jain ablation has its dedicated `jain_fairness_selective.json` table; the per-attack-metric cube covers every active `(channel, attack, baseline)` triple in the manifest. The Sionna RT path-solver call is now explicitly bounded but defaults to Sionna's own values so the v1 archive's CFR bytes are byte-identical to a re-freeze under the new code path.
+
+Two items remain open and are the next sprint's work:
+
+* **Figure pipeline retune.** `scripts/10_make_paper_figures.py` reads `results/rq1/*.json` and renders Fig. 3a / 3d (plus the Sprint 9.6 supplementary panels). The canonicalized-SVG / `fig_metadata.json` SHA anchors must be re-baselined against `5be11ad4dd29`, the post-Sprint-9.5 `urban_canyon_multiue` channel now appears in `rue_table.json` and `jain_fairness.json` for the first time, and the new `jain_fairness_selective.json` is likely the right input for a Sec. VI text-table rather than a retrofit into Fig. 3d (which is driven by Sprint 3's `rue_table.json`).
+* **Phase-4 closing-gate orchestrator.** G1 / G2 / G3 anchor `1b3778971f57` (preserved in `release/`); G4 / G5 / G6 / G7 anchor `5be11ad4dd29`. The `02_run_attack_impact.py --gates` arm remains a stub that emits a diagnostic naming both anchors; the two-anchor orchestration is the responsibility of a dedicated runner (provisional name `scripts/infra/validate_phase4.sh`) that this driver feeds.
+
+The lower-priority hygiene items previously called out in Sprint 9.7 and Sprint 9.8 (the `interpolators.py:39` overflow warning, the strength-0 RNG-stream artifact, the README audit deferred from Sprint 9.9 Phase A's scope) are unchanged and unblocked.
+
+### Sprint 9.9 deliverables summary
+
+```text
+scripts/02_run_attack_impact.py                      Sprint 9.9 Phase A (canonical six-emitter dispatch with
+  (_EMIT_TARGETS, _EMITTER_DISPATCH,                   kind-discriminator refactor; --emit jain_fairness_selective
+   _run_emit, _parse_args, main,                       and --emit flat_cell_diagnostic arms added; --configs-root
+   _emit_jain_fairness_selective,                      and --allow-unexplained flags; module docstring + --gates
+   _emit_flat_cell_diagnostic)                         stub + no-mode-selected diagnostic updated for the
+                                                       three-anchor archive reality;
+                                                       emit_summary.json schema additively extended with
+                                                       per-emitter kind + dispatch.configs_root_override +
+                                                       dispatch.allow_unexplained + sprints "2-5, 9.1, 9.5")
+tests/integration/test_attack_impact_replay.py       Sprint 9.9 Phase A (TestEmitDispatch x3 rewired to
+  (TestEmitDispatch rewrites + new test               explicit Sprint-2-5 core subset because the Sprint-6
+   test_emit_all_expands_to_canonical_six_            synth fixture pre-dates Sprint 9.1 / 9.5 schema;
+   emitter_set)                                       new test pins the post-Sprint-9 --emit all expansion at
+                                                       argparse / module-state level so a future emitter
+                                                       addition cannot silently change the canonical set)
+src/attacks/impact/flat_cell_diagnostic.py           Sprint 9.9 Phase B (the
+  (_check_harq_path_invariant)                         "if coordinate.channel in MULTI_UE_CHANNELS: return None"
+                                                       gate removed; the precondition comment + the module
+                                                       docstring's harq_path_invariant entry rewritten to
+                                                       explain why the empirical byte-equality check is the
+                                                       sole arbiter and what the bug-hunt sentinel signal
+                                                       looks like for the future displaced-allocation case)
+tests/integration/test_flat_cell_attestation.py      Sprint 9.9 Phase B (the
+  (test_vanilla_salad_csi_only_legs_                   "assert verdict.coordinate.channel != 'urban_canyon_multiue'"
+   byte_equal_null_legs)                               assertion removed; per-verdict sanity loop now
+                                                       checks baseline + attack family only, channel is
+                                                       no longer a structural invariant of the verdict)
+src/channel/sionna_rt_scenes.py                      Sprint 9.9 Phase C (samples_per_src and
+  (RTSceneConfig, generate_rt_cfr)                     max_num_paths_per_src fields added to RTSceneConfig
+                                                       with defaults of 1_000_000 matching Sionna RT 2.0.1's
+                                                       own defaults bit-for-bit so production CFR generation
+                                                       is byte-identical; both forwarded as int(...) in the
+                                                       PathSolver call; Parameters docstring and field
+                                                       docstrings explain the 2^32 fixed-factor arithmetic and
+                                                       the test-side override convention for stochastic configs)
+tests/unit/test_channels.py                          Sprint 9.9 Phase C (test_rt_different_seeds_differ
+  (test_rt_different_seeds_differ)                     RTSceneConfig overrides samples_per_src=10_000 and
+                                                       max_num_paths_per_src=10_000 explicitly to bound
+                                                       the paths.cfr() broadcast intermediate at
+                                                       ~80,640 * 10,000 = 8.06e8 entries, a 5x margin
+                                                       under the Dr.Jit 2^32 cap)
+verify_fixes_applied.py                              Sprint 9.9 Phase C NEW (repo-root operator pre-flight
+                                                       that reads flat_cell_diagnostic.py and sionna_rt_scenes.py
+                                                       and asserts on the presence of both fixes; exit 0 on
+                                                       clean deployment, exit 1 with per-fix diagnostic
+                                                       otherwise; exists because mid-sprint debugging
+                                                       surfaced a workstation partial-deployment case
+                                                       the script disambiguates in one command)
+results/rq1/                                         Sprint 9.9 Phase D NEW (full Phase-4 emit cube
+                                                       against wheatley_csi_v1__5be11ad4dd29.json;
+                                                       60 per_attack_metrics triples + rue_table.json +
+                                                       three_way_separation.json + jain_fairness.json +
+                                                       jain_fairness_selective.json (24 cells) +
+                                                       flat_cell_attestation.json (174 flat cells,
+                                                       unexplained: 0); ~145 s wall-clock on i9-14900K +
+                                                       RTX 4090 reference; smoke gates (a) and (b) PASS;
+                                                       Sprint 9.1 acceptance gate CLOSED on 5be11ad4dd29)
+```
+
+The Sprint 9.9 wall-clock budget is dominated by Phase D's emit dispatch (~2.5 minutes on the workstation, well under the original ~45-minute pessimistic estimate because the 5000-resample paired bootstrap is mostly CPU-bound and the h5py shards stay in page cache for the full run); the three source-only phases (A driver modernization, B flat-cell unblock, C RT array-bounds fix) collectively land in well under a session of source-tree editing because every edit is mechanical once the dataset-integrity proof for Phase C is constructed.
+
 ### Sprint 9 closing gates (G4 / G5 / G6 / G7)
 
 The Phase 4 closing gates G1 / G2 / G3 (Sprint 7 above) continue to fire green against the v1.1 release archive `wheatley_csi_v1__1b3778971f57.json`, which is preserved in `release/` for exactly this purpose. Sprint 9 introduces four new closing gates that fire against the post-Sprint-9 release archive (G7 fires against the post-Sprint-9.2 source tree before any regen runs); Phase 4 closes for-real only when both gate sets are green.
