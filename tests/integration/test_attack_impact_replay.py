@@ -1016,17 +1016,26 @@ class TestEmitDispatch:
         self, emit_synth_release: Path, tmp_path: Path
     ) -> None:
         """End-to-end Phase 4 contract: the Sprint 2-5 core emit on a
-        frozen v1 release writes the ``results/rq1/`` table set
-        Sprint 6's paper-figure pipeline reads as input. The Sprint 6
-        figures emit byte-equally on a re-render -- ie. the full
+        frozen v1 release writes the ``results/rq1/`` table set the
+        paper-figure pipeline reads as input. The figures emit
+        byte-equally on a re-render -- ie. the full
         manifest -> rq1 -> figure SVG path is reproducible.
 
+        Sprint 10 Phase A / B replaced the Sprint 6 ``fig_3a`` /
+        ``fig_3d`` top-level emit with ``fig_1`` (Phase A signature
+        plot) / ``fig_2`` (Phase B BLER-cliff plot) / ``fig_2_supplementary``
+        (Phase B per-channel breakout) and archived the Sprint 6
+        figures under ``v95/`` for the bit-equality regression. The
+        ``fig_3d`` top-level emit is preserved as a back-compat
+        alias for the Sprint 6 v95 anchor.
+
         Uses the explicit four-emitter Sprint 2-5 subset because the
-        Sprint 6 figure pipeline only consumes those four tables;
-        Sprint 9.1 ``flat_cell_diagnostic`` and Sprint 9.5
-        ``jain_fairness_selective`` are independent downstream
-        artifacts (the figure refactor that consumes them is the
-        next sprint's work).
+        figure pipeline (``10_make_paper_figures.py``) only consumes
+        those four tables; Sprint 9.1 ``flat_cell_diagnostic`` and
+        Sprint 9.5 ``jain_fairness_selective`` are consumed by the
+        Sprint 10 Phase C paper-artifact pipeline
+        (``11_make_paper_artifacts.py``), which is exercised by
+        ``tests/integration/test_paper_artifacts.py``.
         """
         rq1 = tmp_path / "results" / "rq1"
         rc, _, _ = _run_emit_via_subprocess(
@@ -1035,10 +1044,11 @@ class TestEmitDispatch:
             emit="per_attack_metrics,rue_table,three_way_separation,jain_fairness",
         )
         assert rc == 0
-        # Run the Sprint 6 figure pipeline against the rq1 dir we
-        # just produced. ``--check-bit-equality`` re-renders the SVG
-        # and SHA-256-compares against the canonical emit; an
-        # rc=0 here is the literal Sprint 6 acceptance gate.
+        # Run the figure pipeline against the rq1 dir we just
+        # produced. ``--check-bit-equality`` re-renders the SVG and
+        # SHA-256-compares against the canonical emit; an rc=0 here
+        # is the literal Sprint 6 / Sprint 10 Phase A+B acceptance
+        # gate (the contract extended through the Phase A/B rewrite).
         fig_dir = tmp_path / "results" / "figures"
         fig_script = _REPO_ROOT / "scripts" / "10_make_paper_figures.py"
         proc = subprocess.run(
@@ -1060,14 +1070,29 @@ class TestEmitDispatch:
         assert (
             proc.returncode == 0
         ), f"figure pipeline rc={proc.returncode} stdout={proc.stdout!r} stderr={proc.stderr!r}"
-        # All six figure formats plus the metadata sidecar exist.
+        # Post-Sprint-10 default emit set: Phase A + Phase B top-level
+        # figures, the v95 Sprint 6 archive, plus the back-compat
+        # ``fig_3d`` top-level alias and the metadata sidecar. Each
+        # figure ships in three formats (svg + pdf + png).
         for relpath in (
-            "fig_3a.svg",
-            "fig_3a.pdf",
-            "fig_3a.png",
+            "fig_1.svg",
+            "fig_1.pdf",
+            "fig_1.png",
+            "fig_2.svg",
+            "fig_2.pdf",
+            "fig_2.png",
+            "fig_2_supplementary.svg",
+            "fig_2_supplementary.pdf",
+            "fig_2_supplementary.png",
             "fig_3d.svg",
             "fig_3d.pdf",
             "fig_3d.png",
+            "v95/fig_3a.svg",
+            "v95/fig_3a.pdf",
+            "v95/fig_3a.png",
+            "v95/fig_3d.svg",
+            "v95/fig_3d.pdf",
+            "v95/fig_3d.png",
             "fig_metadata.json",
         ):
             assert (fig_dir / relpath).is_file()

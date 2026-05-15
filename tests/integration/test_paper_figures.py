@@ -449,8 +449,12 @@ class TestFigureLoaders:
         # Recomputed SHA matches the file we just hashed.
         on_disk = sha256_of_file(emitted_rq1_dir / "rue_table.json")
         assert bundle["source_sha256"] == on_disk
-        # Schema version stamp pins the Sprint 3 contract.
-        assert bundle["payload"].get("schema_version", "").startswith("p4s3")
+        # Schema version stamp pins the rue_emitter contract. Sprint 3
+        # established the ``p4s3.v1`` shape; Sprint 10 Phase C bumped
+        # to ``p4s10.v1`` when ``PerCellRUE`` gained ``allocator`` and
+        # ``selective_aggregation`` for the MIMO selective fix. Accept
+        # either so the assertion holds against legacy archives as well.
+        assert bundle["payload"].get("schema_version", "").startswith(("p4s3", "p4s10"))
 
     def test_load_three_way_separation_round_trip(
         self,

@@ -561,7 +561,12 @@ class TestEmitRueTableStructural:
         emitted = emit_rue_table(release, output_dir=out)
         payload = json.loads(emitted["rue_table"].read_text(encoding="utf-8"))
 
-        assert payload["schema_version"] == "p4s3.v1"
+        # Sprint 3 established the ``p4s3.v1`` shape; Sprint 10 Phase C
+        # bumped to ``p4s10.v1`` when ``PerCellRUE`` gained ``allocator``
+        # and ``selective_aggregation`` for the MIMO selective fix. The
+        # release identity below (sweep_name, 1.3 manifest schema, etc)
+        # is independent of the rue-emitter schema and is preserved.
+        assert payload["schema_version"] == "p4s10.v1"
         rel = payload["release"]
         assert rel["sweep_name"] == "phase4_sprint3_rue_synth"
         assert rel["schema_version"] == "1.3"
