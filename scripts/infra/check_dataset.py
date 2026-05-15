@@ -713,6 +713,26 @@ def gate_c_ri_tampering(
     the multi-rank-vs-SISO split in the details payload so a
     regression that flips a multi-rank shard back to rank-1 is
     visible without making the gate vacuous.
+
+    Sprint 9.5 Phase C selective-attacker fix
+    -----------------------------------------
+    Phase C activated the ``urban_canyon_multiue_mimo`` Tier-A block,
+    whose shards use the selective-attacker convention: only the UE
+    at ``selective_target_ue_id`` carries the real RIInflateAttack;
+    the spared UEs carry NullAttack which leaves
+    ri_attacked == ri_honest on their records. The pre-Phase-C form
+    of this gate computed ``mean(ri_honest != ri_attacked)`` over
+    every record in the shard, which on a 4-UE selective shard
+    collapses to exactly 1/4 -- well below the 0.90 floor -- even
+    when the targeted UE was perturbed cleanly on every one of its
+    records. The fix masks the mean by the ``is_attacked`` column
+    the multi-UE runner stamps (True only on records the real
+    operator touched), restricting it to those records. Single-UE
+    and lockstep multi-UE shards carry is_attacked=True everywhere
+    by the Sprint 8 multi-UE convention, so their coverage values
+    are bit-identical to the v1.1 form. Shards whose HDF5 schema
+    predates ``is_attacked`` (pre-Sprint-8 manifests) fall back to
+    the legacy "mean over all records" formula.
     """
     import numpy as np
 
@@ -754,7 +774,27 @@ def gate_c_ri_tampering(
             multi_rank_shard_ids.append(entry["scenario_id"])
         else:
             siso_shard_ids.append(entry["scenario_id"])
-        coverage = float(np.mean(ri_h != ri_a))
+        # Sprint 9.5 Phase C selective-attacker fix: restrict the
+        # perturbation mean to records the real operator actually
+        # touched. The multi-UE runner stamps ``is_attacked`` True
+        # on attacked-UE records and False on spared-UE records
+        # (which carry NullAttack and therefore leave
+        # ri_attacked == ri_honest); without this mask a 4-UE
+        # selective shard would land at exactly 1/4 even when the
+        # targeted UE was perturbed cleanly. Single-UE and lockstep
+        # shards carry is_attacked=True on every record by
+        # construction, so this branch returns the bit-identical
+        # v1.1 value for them. Schemas predating is_attacked, or the
+        # pathological all-False case, fall back to the legacy
+        # "mean over all records" form rather than divide by zero.
+        if "is_attacked" in columns:
+            attacked_mask = columns["is_attacked"].astype(bool)
+            if int(attacked_mask.sum()) > 0:
+                coverage = float(np.mean((ri_h != ri_a)[attacked_mask]))
+            else:
+                coverage = float(np.mean(ri_h != ri_a))
+        else:
+            coverage = float(np.mean(ri_h != ri_a))
         coverages.append(coverage)
 
     if not coverages:
@@ -2842,7 +2882,7 @@ def gate_k_urban_canyon_multiue_null_threshold(
         per_cell_diag[cell_key] = {
             "baseline": baseline,
             "allocator": allocator_key,
-            "n_shards": int(len(means)),
+            "n_shards": len(means),
             "mean_bler": cell_mean,
             "max_shard_bler": float(np.max(means)),
             "min_shard_bler": float(np.min(means)),
@@ -3036,7 +3076,7 @@ def gate_l_per_ue_differentiated_separation(
             "allocator": allocator,
             "attack": attack,
             "target_ue_id": int(target_ue_id),
-            "n_shards": int(len(per_shard_diff)),
+            "n_shards": len(per_shard_diff),
             "n_shards_skipped": int(n_skipped),
         }
         if len(per_shard_diff) >= _GATE_L_MIN_PAIR_KEYS_FOR_CI:

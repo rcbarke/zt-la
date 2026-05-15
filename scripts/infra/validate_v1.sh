@@ -431,9 +431,9 @@ if summary["failed"] != 0:
     sys.exit(f"FAIL: {summary['failed']} gates failed")
 if summary["skipped"] != 0:
     sys.exit(f"FAIL: {summary['skipped']} gates skipped (v1 contract forbids skips)")
-if summary["passed"] != 7:
-    sys.exit(f"FAIL: expected 7 PASS, got {summary['passed']}")
-print("[validate_v1] Step 7 assertion: 7 PASS / 0 SKIP / 0 FAIL confirmed")
+if summary["passed"] != 13:
+    sys.exit(f"FAIL: expected 13 PASS, got {summary['passed']}")
+print("[validate_v1] Step 7 assertion: 13 PASS / 0 SKIP / 0 FAIL confirmed")
 PY
 fi
 log "Step 7 PASS"

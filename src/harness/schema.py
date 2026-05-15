@@ -189,7 +189,13 @@ ATTACK_LABEL_REGISTRY: dict[int, str] = {
 #: the explicit 4-vehicle multi-UE urban-canyon scene that the
 #: Sprint 8 ``tier_a_multiue`` block uses. Distinct ``channel_id``
 #: from ``cdl_a_rt`` so the runner can tell single-UE-forced and
-#: multi-UE 4-vehicle urban-canyon shards apart at read time.
+#: multi-UE 4-vehicle urban-canyon shards apart at read time. Phase 4
+#: Sprint 9.5 Phase C adds ``urban_canyon_multiue_mimo`` (slot 6): a
+#: rank-2 (2x4) sibling of ``urban_canyon_multiue`` for the per-UE
+#: differentiated RI/PMI tampering block. It is a NEW channel rather
+#: than a rank bump of slot 5 so the rank-1 SISO variant -- the only
+#: one the SRK CUDA emulator can round-trip (SRK is SISO-only) --
+#: stays intact alongside it for the lockstep and Phase B blocks.
 CHANNEL_REGISTRY: dict[int, str] = {
     0: "awgn",
     1: "tdl_c",
@@ -197,6 +203,7 @@ CHANNEL_REGISTRY: dict[int, str] = {
     3: "cdl_a",
     4: "cdl_a_rt",
     5: "urban_canyon_multiue",
+    6: "urban_canyon_multiue_mimo",
 }
 
 

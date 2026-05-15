@@ -458,7 +458,7 @@ class TestPhaseADiagnostic:
         manifest_dir.mkdir(parents=True, exist_ok=True)
         entry = _manifest_entry(
             scenario_id=(
-                "tierA__ch_urban_canyon_multiue__atk_null__bl_olla" "__seed_0__nues_4__alloc_pf"
+                "tierA__ch_urban_canyon_multiue__atk_null__bl_olla__seed_0__nues_4__alloc_pf"
             ),
             shard_path=shard_path,
             tier="A",
@@ -1142,7 +1142,7 @@ class TestSprint95AcceptanceGate:
         )
         entry = _manifest_entry(
             scenario_id=(
-                "tierA__ch_urban_canyon_multiue__atk_null__bl_olla" "__seed_0__nues_4__alloc_pf"
+                "tierA__ch_urban_canyon_multiue__atk_null__bl_olla__seed_0__nues_4__alloc_pf"
             ),
             shard_path=shard_path,
             tier="A",

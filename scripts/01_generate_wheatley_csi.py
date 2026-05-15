@@ -684,7 +684,16 @@ def _resolve_four_stage_scheduler_args(
         )
 
     channel_config = dict(spec.channel_cfg.get("channel_config") or {})
-    num_bs_ant = int(channel_config.get("num_bs_ant", 1))
+    # Antenna geometry resolution. PHY / stochastic channels (cdl_a,
+    # tdl_c, tdl_d) carry ``num_bs_ant`` inside their
+    # ``channel_config`` dataclass block; RT channels
+    # (urban_canyon_multiue_mimo) carry no such block and declare it
+    # as a top-level YAML field instead. Check the top-level field
+    # first, fall back to the channel_config block, then to 1 (SISO).
+    # The ``ue_rank < 2`` early return above means this line is never
+    # reached for any rank-1 channel, so the resolution change cannot
+    # perturb v1.1 byte-equality on SISO shards.
+    num_bs_ant = int(spec.channel_cfg.get("num_bs_ant", channel_config.get("num_bs_ant", 1)))
     codebook_name = str(spec.channel_cfg.get("codebook_name", "siso"))
 
     if preferred_pmi_cache is None or spec.channel_name not in preferred_pmi_cache:
@@ -753,7 +762,11 @@ def _build_preferred_pmi_cache(
         if int(channel_cfg.get("ue_rank", 1)) < 2:
             continue
         channel_config = dict(channel_cfg.get("channel_config") or {})
-        num_bs_ant = int(channel_config.get("num_bs_ant", 1))
+        # See _resolve_four_stage_scheduler_args: RT channels declare
+        # ``num_bs_ant`` as a top-level field; PHY channels carry it
+        # inside the ``channel_config`` block. Top-level first, then
+        # the block, then 1 (SISO).
+        num_bs_ant = int(channel_cfg.get("num_bs_ant", channel_config.get("num_bs_ant", 1)))
         codebook_name = str(channel_cfg.get("codebook_name", "siso"))
         yaml_path = configs_root / "channels" / f"{spec.channel_name}.yaml"
         sidecar = regenerate_preferred_pmi_sidecar_if_stale(
@@ -1231,6 +1244,17 @@ def _execute_multiue_scenario(
     # urban_street_canyon_preset docstring and the channel YAML
     # header).
     bs_power_dbm = float(spec.channel_cfg.get("bs_power_dbm", 10.0))
+    # Phase 4 Sprint 9.5 Phase C: per-UE antenna geometry. RT channel
+    # YAMLs carry no ``channel_config`` dataclass block, so the
+    # antenna counts live as top-level fields. The defaults
+    # (num_ut_ant=1, num_bs_ant=4) reproduce the
+    # pre-Sprint-9.5-Phase-C hardcode, so ``urban_canyon_multiue``
+    # (rank-1, no antenna fields) materializes byte-equivalent to its
+    # prior form; ``urban_canyon_multiue_mimo`` declares
+    # ``num_ut_ant: 2`` so the RT scene produces a real rank-2 per-UE
+    # channel matrix the four-stage scheduler can perturb.
+    num_ut_ant = int(spec.channel_cfg.get("num_ut_ant", 1))
+    num_bs_ant = int(spec.channel_cfg.get("num_bs_ant", 4))
     # Sprint 9.5 Phase A RCA: forward ``seed_idx`` so each sweep seed
     # selects a distinct trajectory variant. The RT scene is purely
     # specular, so the path solver is deterministic and the ``seed``
@@ -1244,6 +1268,8 @@ def _execute_multiue_scenario(
         num_vehicle_ues=int(spec.num_ues),
         seed_idx=int(spec.seed),
         bs_power_dbm=bs_power_dbm,
+        num_ut_ant=num_ut_ant,
+        num_bs_ant=num_bs_ant,
     )
     resource_grid = _build_default_resource_grid()
     sinr_config = _build_sinr_config(spec)

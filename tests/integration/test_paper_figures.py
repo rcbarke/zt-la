@@ -678,9 +678,9 @@ class TestPaperFigureCli:
             text=True,
             timeout=300,
         )
-        assert result.returncode == 0, (
-            f"CLI exited {result.returncode}: stdout={result.stdout!r} " f"stderr={result.stderr!r}"
-        )
+        assert (
+            result.returncode == 0
+        ), f"CLI exited {result.returncode}: stdout={result.stdout!r} stderr={result.stderr!r}"
 
     def test_cli_emits_full_output_set(
         self,
@@ -833,9 +833,9 @@ class TestFigMetadataSchema:
                 value = source_record.get(record_key)
                 if value is None:
                     continue
-                assert "/" not in value and "\\" not in value, (
-                    f"source {source_key}.{record_key} is not a basename: " f"{value!r}"
-                )
+                assert (
+                    "/" not in value and "\\" not in value
+                ), f"source {source_key}.{record_key} is not a basename: {value!r}"
 
     def test_metadata_figure_records_carry_per_format_sha(
         self,

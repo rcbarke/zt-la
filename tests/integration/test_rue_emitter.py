@@ -111,7 +111,7 @@ _REAL_V1_RELEASE = (
     / "manifests"
     / "v1"
     / "release"
-    / "wheatley_csi_v1__0bb7926472c5.json"
+    / "wheatley_csi_v1__5be11ad4dd29.json"
 )
 
 

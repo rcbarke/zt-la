@@ -482,9 +482,7 @@ def _verdict(leg: str, s: dict[str, Any], scheduled_slots: int) -> str:
                 "scheduled slots -- identical to distillation OFF."
             )
         if s["kd_fire_count"] == 0:
-            return (
-                f"KD NEVER FIRES in this run (period {period}) -- " "identical to distillation OFF."
-            )
+            return f"KD NEVER FIRES in this run (period {period}) -- identical to distillation OFF."
     if gc != gc:  # NaN
         return "no measurable init-to-truth gap (init estimate already at truth)"
     if gc < 0.05:
@@ -797,7 +795,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
     if firing:
-        best_leg = max(firing, key=lambda k: (firing[k]["gap_closed_fraction_mean"] or -1))
+        best_leg = max(firing, key=lambda k: firing[k]["gap_closed_fraction_mean"] or -1)
         best = firing[best_leg]
         print(
             f"  Best distillation leg that actually fires: {best_leg} -- "

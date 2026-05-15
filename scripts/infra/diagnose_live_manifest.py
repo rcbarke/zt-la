@@ -286,9 +286,7 @@ def _print_summary(report: dict[str, Any]) -> None:
 
     # Healthy reference channels for sanity
     print("=== Healthy reference channels (AWGN/TDL/CDL) + null ===")
-    print(
-        f"{'channel':>14s}  {'baseline':>12s}  {'n_sh':>4s}  " f"{'sinr_mean':>10s}  {'bler':>7s}"
-    )
+    print(f"{'channel':>14s}  {'baseline':>12s}  {'n_sh':>4s}  {'sinr_mean':>10s}  {'bler':>7s}")
     ref_null = [
         c
         for c in report["cells"]

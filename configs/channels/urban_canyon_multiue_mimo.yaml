@@ -1,0 +1,169 @@
+# =============================================================================
+# Phase 4 Sprint 9.5 Phase C -- Urban canyon multi-UE channel, rank-2 (2x4) MIMO
+# =============================================================================
+# Rank-2 RT sibling of ``configs/channels/urban_canyon_multiue.yaml``.
+# Same 4-vehicle urban-street-canyon scene preset, same rooftop-BS
+# geometry, same trajectory bank, same per-UE unit-power
+# normalization and seed-indexed trajectory variants -- the ONLY
+# difference is the per-UE antenna geometry: 2 UE antennas and 4 BS
+# antennas (2x4) instead of 1x4. That makes each per-UE channel
+# matrix physically rank-2, which is what the Sprint 9.5 Phase C
+# per-UE differentiated RI/PMI tampering block needs: a non-degenerate
+# spatial axis to perturb.
+#
+# Why a NEW channel rather than a rank bump of urban_canyon_multiue
+# ----------------------------------------------------------------
+# ``urban_canyon_multiue`` (registry slot 5) stays rank-1 (1x4 SISO
+# per UE). It is NOT replaced because:
+#
+#   * SRK compatibility. The SRK CUDA channel emulator is SISO-only
+#     (Sionna RK docs, "Real-time Channel Emulator" -> Limitations:
+#     "Only single-input single-output channel emulation is
+#     supported"). Rank-1 channels are therefore the ones with a
+#     path to online SRK evaluation; converting the existing
+#     multi-UE channel to MIMO would burn that SISO variant.
+#   * Reproducibility lineage. The existing v1 lockstep
+#     ``tier_a_multiue`` block and the Phase B
+#     ``tier_a_multiue_selective_csi`` block were materialized and
+#     gated (gates (e) / (k) / (l)-Phase-B) against the rank-1
+#     channel. ``ue_rank`` is a channel-YAML-global field and the
+#     scenario_id carries no rank segment, so a rank bump of slot 5
+#     would silently invalidate every existing urban_canyon_multiue
+#     shard. A new registry entry keeps the rank-1 shards byte-equal
+#     and untouched.
+#   * This mirrors the Sprint 6 ``cdl_a`` / ``cdl_a_rt`` precedent:
+#     two variants that share a "shape" but carry distinct
+#     ``channel_id`` slots so an HDF5 trace's ``channel_id`` alone
+#     identifies which one produced it.
+#
+# Antenna geometry: top-level fields, not a channel_config block
+# --------------------------------------------------------------
+# RT-driven channels do not carry a Hydra ``channel_config`` block
+# (the scene geometry comes from ``urban_street_canyon_preset``, not
+# from a YAML-instantiable dataclass). The antenna counts are
+# therefore declared as TOP-LEVEL fields:
+#
+#   num_ut_ant: 2   -- read by _execute_multiue_scenario and forwarded
+#                      to urban_street_canyon_preset(num_ut_ant=...)
+#                      so the RT scene builds a real 2-antenna UE
+#                      array. Without this the preset's default
+#                      num_ut_ant=1 would produce a structurally
+#                      rank-1 channel and ue_rank: 2 below would be a
+#                      fictional rank-2 report on a rank-1 channel
+#                      (the exact trap cdl_a_rt.yaml warns against).
+#   num_bs_ant: 4   -- read by _resolve_four_stage_scheduler_args and
+#                      _build_preferred_pmi_cache, which check the
+#                      top-level field first and fall back to the
+#                      channel_config block (where the PHY channels
+#                      cdl_a / tdl_c / tdl_d carry it). num_bs_ant
+#                      sets max_rank in the four-stage scheduler.
+#
+# The PHY multi-rank channels (cdl_a, tdl_c, tdl_d) keep their
+# antenna geometry inside ``channel_config`` -- unchanged.
+#
+# Phase C precondition status
+# ---------------------------
+# Phase C is conditional on (Sprint 9.2 G7 + Sprint 9.5 Phase A
+# gate (k) + Phase B null-leg non-flatness). All three are green on
+# the post-Sprint-9.7 manifest, so this channel is activated in
+# ``configs/sweep/v1.yaml``'s ``tier_a_multiue_selective_spatial``
+# block. ``scripts/infra/check_dataset.py::gate_l`` switches to its
+# strict pass condition (>= 1 Phase B AND >= 1 Phase C separating
+# cell) once these shards materialize.
+#
+# Preferred-PMI sidecar
+# ---------------------
+# ``configs/channels/urban_canyon_multiue_mimo.preferred_pmi.json``
+# is generated automatically by the runner via
+# ``channel.preferred_precoder.regenerate_preferred_pmi_sidecar_if_stale``
+# on the first build (it does not need to be committed ahead of
+# time; the runner regenerates it whenever the channel YAML SHA does
+# not match the sidecar's recorded provenance). The geometry it is
+# computed against is num_bs_ant=4 + codebook_name=type1_4port,
+# matching CDL-A.
+#
+# Channel-pipeline note (inherited, unchanged from slot 5)
+# --------------------------------------------------------
+# The Sprint 9.5 Phase A RT-SINR fixes (per-UE CFR normalization,
+# seed-indexed trajectory bank, the eps_db underflow root cause)
+# live in ``src/channel/sionna_models.py`` and
+# ``src/channel/sionna_rt_scenes.py`` and are SHARED by both the
+# rank-1 and rank-2 urban-canyon channels -- they are scene-level
+# fixes, independent of antenna geometry. ``_per_re_sinr_lin``
+# reduces ``|h|^2`` over the antenna axes, so a 2-antenna UE simply
+# yields a (slightly higher, array-gain) scalar effective SINR; the
+# Sprint 9.2 four-stage scheduler then does the per-layer rank
+# distribution using ``ue_rank`` (true_rank) and ``num_bs_ant``
+# (max_rank).
+#
+# References
+# ----------
+# * configs/channels/urban_canyon_multiue.yaml (rank-1 sibling, slot 5)
+# * configs/channels/cdl_a_rt.yaml (the cdl_a / cdl_a_rt precedent;
+#   its header explicitly prescribes parameterizing
+#   urban_street_canyon_preset(num_ut_ant=...) for exactly this)
+# * src/channel/sionna_rt_scenes.py :: urban_street_canyon_preset
+#   (num_ut_ant / num_bs_ant parameters)
+# * src/harness/schema.py :: CHANNEL_REGISTRY[6]
+# * scripts/01_generate_wheatley_csi.py :: _execute_multiue_scenario,
+#   _resolve_four_stage_scheduler_args, _build_preferred_pmi_cache
+# * Sionna RK docs, Real-time Channel Emulator -- "Only SISO channel
+#   emulation is currently supported."
+# =============================================================================
+
+# Registry-stable name. Maps onto CHANNEL_REGISTRY[6], distinct from
+# urban_canyon_multiue (slot 5) so an HDF5 trace's channel_id alone
+# tells the rank-1 SISO multi-UE scene from the rank-2 MIMO one.
+name: urban_canyon_multiue_mimo
+channel_id: 6
+source_family: rt
+scene_preset: urban_street_canyon
+
+tier: A
+online_eligible: false
+
+# Number of vehicle UEs the scene preset materializes. Must match
+# the ``num_ues`` of the sweep block that references this channel
+# (the runner's _execute_multiue_scenario asserts the two agree).
+num_vehicle_ues: 4
+
+# Realistic 5G macrocell transmit power for a rooftop BS. Recorded
+# as honest scene metadata in the provenance JSON; does NOT enter
+# the SINR pipeline (see the urban_canyon_multiue.yaml header for
+# the full Sprint 9.5 Phase A root-cause analysis -- the operating
+# point is set entirely by mean_snr_db after per-UE unit-power
+# normalization).
+bs_power_dbm: 46.0
+
+# Phase 4 Sprint 9.5 Phase C: per-UE antenna geometry. Declared as
+# top-level fields because RT channels carry no channel_config
+# block. num_ut_ant=2 makes each per-UE channel matrix physically
+# rank-2; num_bs_ant=4 matches the type1_4port codebook and sets
+# max_rank in the four-stage scheduler. Both are >= ue_rank below,
+# so the declared rank is non-degenerate.
+num_ut_ant: 2
+num_bs_ant: 4
+
+# Sprint 9.5 Phase C multi-rank declaration. Read by
+# _resolve_four_stage_scheduler_args and stamped onto
+# UEContext.rank; with ue_rank >= 2 the four-stage scheduler runs
+# the POLICY_TRUST path so the attacker-perturbed reported RI
+# reaches the scheduled-rank decision.
+ue_rank: 2
+
+# Explicit codebook declaration, stamped onto UEContext.codebook_name
+# and used to resolve the preferred-PMI sidecar. type1_4port matches
+# the 4-port BS array and the pmi_randomize attack's codebook entries
+# so PMI tampering has a non-trivial codebook to randomize over at
+# rank 2 (same codebook CDL-A uses).
+codebook_name: type1_4port
+
+# Mean SNR matches the rank-1 urban_canyon_multiue channel (12.0 dB)
+# and the cdl_a_rt RT surrogate. Per-UE unit-power normalization
+# places each UE's linear trajectory-mean SINR at exactly this
+# value; the dB-domain per-UE mean lands slightly lower (the
+# trajectory bank is shared with the rank-1 channel, validated
+# ~9.6-11.7 dB per UE). The rank-2 array gain shifts the per-slot
+# effective SINR up modestly relative to the 1x4 channel because
+# _per_re_sinr_lin averages |h|^2 over the (now 2) UE antennas.
+mean_snr_db_grid: [12.0]

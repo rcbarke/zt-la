@@ -124,7 +124,7 @@ def two_strength_release(tmp_path: Path):
     scenarios: list[dict] = []
 
     def add_shard(*, channel, attack, baseline, strength_value, seed, decoded):
-        sid = f"tier_B__{channel}__{attack}__strength_{strength_value}__" f"{baseline}__seed_{seed}"
+        sid = f"tier_B__{channel}__{attack}__strength_{strength_value}__{baseline}__seed_{seed}"
         shard_path = shard_dir / f"{sid}.h5"
         # _write_synth_shard's default columns cover mcs / num_prb /
         # num_data_symbols / code_rate / is_dl_slot / decoded / ri_*.

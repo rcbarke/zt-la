@@ -56,7 +56,7 @@ def _entry(
     error: object = None,
 ) -> dict:
     """Build one synthetic manifest entry."""
-    sid = f"{tier}-{channel}-{attack}-{strength_value}-{baseline}-" f"{traffic}-{mobility}-{seed}"
+    sid = f"{tier}-{channel}-{attack}-{strength_value}-{baseline}-{traffic}-{mobility}-{seed}"
     return {
         "scenario_id": sid,
         "tier": tier,

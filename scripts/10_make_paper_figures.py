@@ -300,7 +300,7 @@ def _check_bit_equality(
             regen_sha = sha256_of_file(regen)
             if canon_sha != regen_sha:
                 mismatches.append(
-                    f"SVG SHA-256 mismatch on {fname}: " f"canonical={canon_sha} regen={regen_sha}"
+                    f"SVG SHA-256 mismatch on {fname}: canonical={canon_sha} regen={regen_sha}"
                 )
             elif not quiet:
                 print(f"[bit-equality] {fname} byte-equal (sha256={canon_sha[:12]}...)")

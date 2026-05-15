@@ -163,8 +163,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=None,
         help=(
-            "Output directory for emitted JSON tables. Defaults to "
-            "results/rq1/ in the repo root."
+            "Output directory for emitted JSON tables. Defaults to results/rq1/ in the repo root."
         ),
     )
     parser.add_argument(
@@ -350,10 +349,8 @@ def _run_smoke(release: Any, *, output_dir: Path) -> tuple[bool, dict[str, Any]]
     all_passed = a_ok and b_ok
 
     print(f"[02_run_attack_impact] release={release.short_sha} sweep={release.sweep_name}")
-    print(f"  [{'PASS' if a_ok else 'FAIL'}] gate (a) " f"a_boccuzzi_rue: {gate_a.message}")
-    print(
-        f"  [{'PASS' if b_ok else 'FAIL'}] gate (b) " f"b_directional_signatures: {gate_b.message}"
-    )
+    print(f"  [{'PASS' if a_ok else 'FAIL'}] gate (a) a_boccuzzi_rue: {gate_a.message}")
+    print(f"  [{'PASS' if b_ok else 'FAIL'}] gate (b) b_directional_signatures: {gate_b.message}")
     print(f"[02_run_attack_impact] smoke_summary -> {out_path}")
     return all_passed, summary
 

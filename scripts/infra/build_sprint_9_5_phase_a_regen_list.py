@@ -205,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
         return _check(payload, args.output)
 
     _write_payload(payload, args.output)
-    print(f"wrote regen list to {args.output} " f"({payload['meta']['n_scenarios']} scenarios)")
+    print(f"wrote regen list to {args.output} ({payload['meta']['n_scenarios']} scenarios)")
     return 0
 
 

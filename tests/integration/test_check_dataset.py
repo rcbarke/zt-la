@@ -420,6 +420,64 @@ class TestGateC:
         assert not result.passed
         assert result.details["min_coverage"] == 0.5
 
+    def test_passes_for_selective_attacker_shard(self, tmp_path: Path) -> None:
+        """Sprint 9.5 Phase C: a 4-UE selective-attacker shard fires
+        RIInflateAttack only on the targeted UE; the spared UEs carry
+        NullAttack so ri_attacked == ri_honest on their records.
+
+        Under the v1.1 ``mean over all records`` formula this shard
+        landed at exactly 1/4 = 0.25 and dragged the gate below its
+        0.90 floor even when the targeted UE was perturbed cleanly
+        on every one of its records (honest=2 -> attacked=4). The
+        Phase C fix masks the mean by ``is_attacked``, restricting
+        it to records the operator actually touched, and the shard
+        clears the floor at coverage = 1.0. This test anchors that
+        contract; a regression that drops the mask would flip the
+        coverage back to 0.25 and fail the assertion below.
+        """
+        shard = tmp_path / "ri_selective.h5"
+        # 4 UEs round-robined across 40 records (10 records per UE).
+        # ue_id == 1 is the selective target; the other three UEs
+        # carry NullAttack so their ri_attacked == ri_honest.
+        n = 40
+        ue_id = np.array([i % 4 for i in range(n)], dtype=np.uint8)
+        is_attacked = ue_id == 1
+        ri_h = np.full(n, 2, dtype=np.uint8)
+        ri_a = np.where(is_attacked, 4, ri_h).astype(np.uint8)
+        _write_synth_shard(
+            shard,
+            n_slots=n,
+            extra_columns={
+                "ri_honest": ri_h,
+                "ri_attacked": ri_a,
+                "ue_id": ue_id,
+                "is_attacked": is_attacked.astype(np.bool_),
+            },
+        )
+        entry = _manifest_entry(
+            scenario_id=("tierA__ch_urban_canyon_multiue_mimo__atk_ri_inflate__bl_olla__seed_0"),
+            shard_path=shard,
+            tier="A",
+            channel="urban_canyon_multiue_mimo",
+            attack="ri_inflate",
+            baseline="olla",
+            seed=0,
+            strength_value=3,
+            strength_field="strength",
+            n_slots=n,
+        )
+        path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[entry])
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_c_ri_tampering(manifest, manifest_dir=path.parent)
+        assert result.passed, result.message
+        # Mean restricted to is_attacked records: 10 of 10 perturbed
+        # -> 1.0. The legacy "over all records" formula would have
+        # produced 10/40 = 0.25, which a regression in the gate
+        # would reintroduce.
+        assert result.details["min_coverage"] == 1.0
+        assert len(result.details["multi_rank_shard_ids"]) == 1
+        assert len(result.details["siso_shard_ids"]) == 0
+
     def test_fails_when_no_shards(self, tmp_path: Path) -> None:
         """Sprint 8.3: empty manifest is now a FAIL with remediation
         message (was SKIP). The gate refuses to silently pass on a
@@ -1688,7 +1746,14 @@ def _full_cell_set_with_uniform_harm(
 
 
 class TestGateM:
-    """Sprint 9.3 Phase B: three-way separation gate.
+    """Sprint 9.3 Phase B / Sprint 9.7 Phase C: three-way separation gate.
+
+    Sprint 9.7 Phase C rewrote the gate from the Sprint 9.3
+    ``n_baselines_substantiated`` count to a per-baseline
+    HARMED / INERT / ADAPTED / SILENT classification: a cell fails
+    only on a SILENT or INDETERMINATE baseline, and the gate
+    additionally requires ``_GATE_M_MIN_HARMABLE_BASELINES`` baselines
+    to be HARMED somewhere. These tests track that model.
 
     Synthetic fixtures inject controllable per-shard BLER values
     via the ``decoded`` column. Every test pins the bootstrap
@@ -1730,11 +1795,18 @@ class TestGateM:
         )
         assert result.skipped
 
-    def test_passes_when_every_cell_has_3of3_baselines_substantiated(self, tmp_path: Path) -> None:
-        """Synthetic best case: every (channel, attack, baseline)
-        cell has 4 paired samples with a strong attacked-vs-null
-        BLER gap. Every cell passes with 3/3 baselines
-        substantiated."""
+    def test_passes_when_every_baseline_harmed(self, tmp_path: Path) -> None:
+        """Synthetic best case: every (channel, attack) cell shows a
+        strong attacked-vs-null BLER gap on all three baselines, so
+        every (cell, baseline) classifies HARMED. Every cell passes
+        and the gate passes with 3/3 baselines harmable.
+
+        Sprint 9.7 Phase C rewrote gate (m) from the Sprint 9.3
+        ``n_baselines_substantiated`` count to a per-baseline
+        HARMED / INERT / ADAPTED / SILENT classification (see the
+        gate docstring); this test pins the all-HARMED arm of that
+        model.
+        """
         path = _full_cell_set_with_uniform_harm(tmp_path, attacked_bler=0.50, null_bler=0.05)
         manifest = check_dataset.load_manifest(path)
         result = check_dataset.gate_m_three_way_separation_on_multirank_channels(
@@ -1744,21 +1816,36 @@ class TestGateM:
         assert not result.skipped
         for cell_diag in result.details["per_cell"].values():
             assert cell_diag["passed"]
-            assert cell_diag["n_baselines_substantiated"] == 3
+            assert set(cell_diag["classifications"].values()) == {"harmed"}
+            assert not cell_diag["silent_baselines"]
+            assert not cell_diag["indeterminate_baselines"]
+        assert result.details["any_baseline_harmed"]
+        assert result.details["harmable_baselines"] == ["olla", "salad", "salad_cqi"]
 
-    def test_passes_when_every_cell_has_2of3_baselines(self, tmp_path: Path) -> None:
-        """Boundary: each cell shows harm on exactly 2 baselines
-        (olla, salad) and zero harm on salad_cqi (the paper's
-        permissive case for compensating baselines). Gate passes
-        with the per-cell threshold at the minimum."""
+    def test_passes_when_a_baseline_is_inert(self, tmp_path: Path) -> None:
+        """A baseline that shows zero harm is INERT, not a failure.
+
+        Each cell harms olla and salad (BLER gap 0.50 vs null 0.05)
+        but leaves salad_cqi bit-identical to its null leg (the
+        paper's compensating-baseline case). Under the Sprint 9.7
+        classification model salad_cqi classifies INERT, the cell
+        still passes -- a cell fails only on a SILENT or
+        INDETERMINATE baseline -- and the gate passes because 2/3
+        baselines are harmable somewhere, satisfying the gate-level
+        ``_GATE_M_MIN_HARMABLE_BASELINES`` floor.
+        """
         cells: dict[tuple[str, str, str, float], list[tuple[tuple[str, str, int], float]]] = {}
         for channel in ("cdl_a", "tdl_c", "tdl_d"):
             for attack in ("ri_inflate", "ri_deflate", "pmi_randomize"):
-                # olla and salad: BLER gap 0.50 vs null 0.05
+                # olla / salad: clear BLER gap (0.50 vs null 0.05) -> HARMED.
+                # salad_cqi: attacked BLER == null BLER, and the synthetic
+                # shard writer is deterministic in decoded_fraction, so the
+                # attacked and null shards are bit-identical -> every
+                # per-pair difference is exactly 0.0 -> INERT.
                 for baseline, attacked_bler in (
                     ("olla", 0.50),
                     ("salad", 0.50),
-                    ("salad_cqi", 0.05),  # ~equal to null -> CI straddles zero
+                    ("salad_cqi", 0.05),
                 ):
                     cells[(channel, attack, baseline, 1.0)] = [
                         ((f"traffic_{i}", f"mob_{i}", i), attacked_bler) for i in range(4)
@@ -1770,21 +1857,41 @@ class TestGateM:
         )
         assert result.passed, result.message
         for cell_diag in result.details["per_cell"].values():
-            assert cell_diag["n_baselines_substantiated"] == 2
+            assert cell_diag["passed"]
+            classifications = cell_diag["classifications"]
+            assert classifications["olla"] == "harmed"
+            assert classifications["salad"] == "harmed"
+            assert classifications["salad_cqi"] == "inert"
+        # INERT baselines are not "harmable"; only olla + salad are.
+        assert result.details["harmable_baselines"] == ["olla", "salad"]
 
-    def test_fails_when_one_cell_has_only_1of3_baselines(self, tmp_path: Path) -> None:
-        """Every cell has 3/3 substantiated except (cdl_a, ri_inflate)
-        which only has 1/3 -- below the 2/3 threshold. Gate fails
-        and reports the offending cell in cells_failing."""
+    def test_fails_when_too_few_baselines_harmable(self, tmp_path: Path) -> None:
+        """The gate fails when fewer than
+        ``_GATE_M_MIN_HARMABLE_BASELINES`` baselines are HARMED on
+        any cell -- the three-way attack surface is asserted but not
+        demonstrated.
+
+        Here only olla is ever harmed; salad and salad_cqi stay
+        bit-identical to their null legs on every cell, so they
+        classify INERT everywhere. Every individual cell still
+        passes (INERT is not a per-cell failure), so this is a
+        GATE-level failure, not a cell-level one: ``cells_failing``
+        is empty and the verdict turns on ``harmable_baselines``.
+
+        This replaces the obsolete Sprint 9.3
+        ``test_fails_when_one_cell_has_only_1of3_baselines``: under
+        the Sprint 9.7 model a single cell with 1/3 harmed baselines
+        is NOT a failure -- the other two being INERT is fine -- so
+        the floor that actually bites is the gate-level
+        harmable-baseline count.
+        """
         cells: dict[tuple[str, str, str, float], list[tuple[tuple[str, str, int], float]]] = {}
         for channel in ("cdl_a", "tdl_c", "tdl_d"):
             for attack in ("ri_inflate", "ri_deflate", "pmi_randomize"):
                 for baseline in ("olla", "salad", "salad_cqi"):
-                    if (channel, attack) == ("cdl_a", "ri_inflate") and baseline != "olla":
-                        # Only OLLA shows harm in this cell.
-                        bler = 0.05
-                    else:
-                        bler = 0.50
+                    # Only olla shows harm anywhere; salad / salad_cqi stay
+                    # bit-identical to null -> INERT on every cell.
+                    bler = 0.50 if baseline == "olla" else 0.05
                     cells[(channel, attack, baseline, 1.0)] = [
                         ((f"traffic_{i}", f"mob_{i}", i), bler) for i in range(4)
                     ]
@@ -1794,7 +1901,53 @@ class TestGateM:
             manifest, manifest_dir=path.parent
         )
         assert not result.passed
-        # The offending cell is in cells_failing.
+        # Gate-level failure: every cell individually passes (no
+        # SILENT / INDETERMINATE baseline), but only 1/3 baselines
+        # are harmable.
+        assert result.details["cells_failing"] == []
+        assert result.details["harmable_baselines"] == ["olla"]
+        assert "1 of 3 baselines" in result.message
+
+    def test_fails_when_cell_has_indeterminate_baseline(self, tmp_path: Path) -> None:
+        """A cell with an INDETERMINATE baseline -- one with no usable
+        strength>0 leg -- fails that cell, and the cell is reported
+        in ``cells_failing``.
+
+        Here (cdl_a, ri_inflate) gives salad_cqi only 2 paired
+        samples, below ``_GATE_M_MIN_SEEDS_FOR_CI`` (3), so its sole
+        strength leg is skipped for the bootstrap and the baseline
+        classifies INDETERMINATE. Every other (cell, baseline) is
+        cleanly HARMED. The spec requires every declared cell to be
+        evaluable, so the cell -- and therefore the gate -- fails.
+
+        This preserves the ``cells_failing`` per-cell-failure
+        coverage the obsolete
+        ``test_fails_when_one_cell_has_only_1of3_baselines`` used to
+        provide.
+        """
+        cells: dict[tuple[str, str, str, float], list[tuple[tuple[str, str, int], float]]] = {}
+        for channel in ("cdl_a", "tdl_c", "tdl_d"):
+            for attack in ("ri_inflate", "ri_deflate", "pmi_randomize"):
+                for baseline in ("olla", "salad", "salad_cqi"):
+                    if (channel, attack, baseline) == ("cdl_a", "ri_inflate", "salad_cqi"):
+                        # Only 2 paired samples -> below the CI minimum
+                        # -> the sole strength leg is skipped -> the
+                        # baseline classifies INDETERMINATE.
+                        n_pairs = 2
+                    else:
+                        n_pairs = 4
+                    cells[(channel, attack, baseline, 1.0)] = [
+                        ((f"traffic_{i}", f"mob_{i}", i), 0.50) for i in range(n_pairs)
+                    ]
+        path = _make_gate_m_manifest(tmp_path, cells=cells, null_bler=0.05, n_null_pairs=4)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_m_three_way_separation_on_multirank_channels(
+            manifest, manifest_dir=path.parent
+        )
+        assert not result.passed
+        offending = result.details["per_cell"]["cdl_a__ri_inflate"]
+        assert not offending["passed"]
+        assert "salad_cqi" in offending["indeterminate_baselines"]
         failing_pairs = {
             (entry["channel"], entry["attack"]) for entry in result.details["cells_failing"]
         }

@@ -781,6 +781,8 @@ def urban_street_canyon_preset(
     num_vehicle_ues: int = 4,
     seed_idx: int = 0,
     bs_power_dbm: float = 10.0,
+    num_ut_ant: int = 1,
+    num_bs_ant: int = 4,
 ) -> RTSceneConfig:
     """Urban street-canyon preset.
 
@@ -828,6 +830,24 @@ def urban_street_canyon_preset(
         paper's implementation-details section, not a calibration
         constant. The ``urban_canyon_multiue.yaml`` value of
         ``46.0`` dBm (40 W) is a realistic 5G macrocell figure.
+    num_ut_ant
+        Number of UE antenna elements. Default ``1`` (SISO per UE)
+        reproduces the pre-Sprint-9.5-Phase-C hardcode bit-for-bit,
+        so ``cdl_a_rt`` and the rank-1 ``urban_canyon_multiue``
+        multi-UE block materialize byte-equivalent scenes. The
+        ``urban_canyon_multiue_mimo`` channel passes ``2`` so the
+        per-UE channel matrix can physically support a rank-2
+        transmission; the four-stage scheduler's ``true_rank`` then
+        has real spatial degrees of freedom to perturb under RI /
+        PMI tampering. A YAML-only ``ue_rank`` bump without this
+        parameter would stamp a fictional rank-2 report on a
+        structurally rank-1 channel -- the exact trap the
+        ``cdl_a_rt.yaml`` header warns against.
+    num_bs_ant
+        Number of BS antenna elements. Default ``4`` matches the
+        pre-Sprint-9.5-Phase-C hardcode -- a 4-element BS array
+        sized for rank>1 MU-MIMO ablations within the Sionna RT
+        default GPU budget.
 
     Returns
     -------
@@ -843,6 +863,10 @@ def urban_street_canyon_preset(
             f"num_vehicle_ues={num_vehicle_ues} exceeds the Sprint 4 cap of 8; "
             "extend the trajectory bank below before raising it further."
         )
+    if num_ut_ant < 1:
+        raise ValueError(f"num_ut_ant must be >= 1, got {num_ut_ant}")
+    if num_bs_ant < 1:
+        raise ValueError(f"num_bs_ant must be >= 1, got {num_bs_ant}")
     # Trajectory variant bank. Sprint 9.5 Phase A RCA replaced the
     # original single 8-row bank + index rotation. Two problems with
     # the old design:
@@ -955,10 +979,17 @@ def urban_street_canyon_preset(
         bs_power_dbm=float(bs_power_dbm),
         ut_pos_start=starts,
         ut_pos_end=ends,
-        num_ut_ant=1,
-        # 4-element BS array -- enough for rank>1 in MU-MIMO ablations
-        # but still fits in the Sionna RT default GPU budget.
-        num_bs_ant=4,
+        # Phase 4 Sprint 9.5 Phase C: antenna geometry is now a
+        # caller-supplied parameter. The defaults (num_ut_ant=1,
+        # num_bs_ant=4) reproduce the pre-Sprint-9.5-Phase-C hardcode
+        # bit-for-bit, so every existing caller -- the single-UE
+        # cdl_a_rt path and the rank-1 urban_canyon_multiue multi-UE
+        # block -- materializes byte-equivalent scenes. The
+        # urban_canyon_multiue_mimo channel passes num_ut_ant=2 so
+        # the RT scene produces a real rank-2 (2x4) per-UE channel
+        # matrix instead of a structurally rank-1 one.
+        num_ut_ant=int(num_ut_ant),
+        num_bs_ant=int(num_bs_ant),
         max_depth=8,
         refraction=False,
         diffuse_reflection=False,

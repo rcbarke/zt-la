@@ -945,7 +945,7 @@ def compute_transient_window_metric(
         )
     if window_end <= window_start:
         raise ValueError(
-            f"window_end={window_end} must be strictly greater than " f"window_start={window_start}"
+            f"window_end={window_end} must be strictly greater than window_start={window_start}"
         )
 
     null_columns = _per_seed_column_mapping(
