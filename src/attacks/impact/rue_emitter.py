@@ -97,6 +97,7 @@ __all__ = [
     "RUETableSummary",
     "compute_directional_contrast",
     "compute_per_cell_rue",
+    "compute_per_cell_rue_selective_multiue",
     "emit_rue_table",
 ]
 
@@ -127,10 +128,17 @@ re-bootstrap) does not collide with the other.
 """
 
 
-_TABLE_SCHEMA_VERSION: str = "p4s3.v1"
+_TABLE_SCHEMA_VERSION: str = "p4s10.v1"
 """Sprint-3 schema version stamped into every emitted JSON. Bumped
-on incompatible changes to :class:`RUETableSummary`'s on-disk
-shape.
+on incompatible changes to :class:`RUETableSummary`'s on-disk shape.
+
+Sprint 10 bumps this from ``p4s3.v1`` to ``p4s10.v1`` because
+:class:`PerCellRUE` now carries two new optional fields
+(``allocator`` and ``selective_aggregation``) that the
+selective-MIMO RUE emit path populates. The per-cell records remain
+JSON-compatible with downstream readers that ignore the new fields
+(both default to ``None`` on every pre-Sprint-10 single-UE /
+lockstep row, which JSON-serializes as ``null``).
 """
 
 
@@ -231,6 +239,22 @@ class PerCellRUE:
     bootstrap_n_resamples: int = DEFAULT_BOOTSTRAP_N
     bootstrap_ci_level: float = DEFAULT_CI_LEVEL
     bootstrap_rng_seed: int = DEFAULT_RUE_RNG_SEED
+
+    # -- Sprint 10 multi-UE selective extension (defaults preserve
+    # backwards-compatibility on every pre-Sprint-10 single-UE and
+    # lockstep multi-UE row in the v1 archive). The two fields are
+    # populated only on rows that came from the selective per-UE
+    # aggregation path :func:`compute_per_cell_rue_selective_multiue`.
+    # When ``allocator is None`` the row is a single-UE (or
+    # lockstep-collapsed multi-UE) cell; when set, the row is one of
+    # the per-allocator selective-MIMO rows Sprint 10 adds so Table 3
+    # can report RUE for ``urban_canyon_multiue_mimo``. The
+    # ``selective_aggregation`` field is a free-text provenance hint
+    # (e.g. ``"mean_over_target_ue_id"``) so a downstream consumer can
+    # tell the per-UE-aggregated rows apart from lockstep rows even
+    # when the allocator axis is shared.
+    allocator: str | None = None
+    selective_aggregation: str | None = None
 
 
 @dataclass(frozen=True)
@@ -354,6 +378,9 @@ def _select_scenarios_for_cell(
     tier: str | None = None,
     strength_value: float | None = None,
     strength_tol: float = 1e-9,
+    allocator: str | None = None,
+    selective_target_ue_id: int | None = None,
+    require_lockstep: bool = False,
 ) -> list[dict[str, Any]]:
     """Return manifest entries for a single cube cell.
 
@@ -376,6 +403,30 @@ def _select_scenarios_for_cell(
     Default ``None`` preserves Phase-3 behavior (no strength filter,
     consumed by the gate-(a) Boccuzzi anchor which only sees the
     single-strength null leg).
+
+    Sprint 10 multi-UE selective extensions
+    ---------------------------------------
+    Three new filters (all default ``None`` so every pre-Sprint-10
+    caller is unaffected):
+
+    * ``allocator`` -- filters by ``scenario_tuple.allocator``. Set on
+      multi-UE cells where the allocator axis disambiguates PF vs
+      round-robin rows. Single-UE shards have no ``allocator`` field
+      in the tuple; this filter only matches when the field is
+      present, so passing it to a single-UE cell returns an empty
+      list (which is the correct behavior).
+    * ``selective_target_ue_id`` -- filters by
+      ``scenario_tuple.selective_target_ue_id``. Set on
+      Sprint-9.5-style selective per-UE cells. Sprint 9.5's selective
+      shards stamp this integer; lockstep multi-UE shards carry
+      ``None`` (the ``_LOCKSTEP_SENTINEL`` of ``-1`` is only used in
+      the on-disk JSON form of jain_fairness_selective.json; the
+      manifest carries Python ``None``).
+    * ``require_lockstep`` -- when ``True``, only matches scenarios
+      whose tuple has ``selective_target_ue_id is None`` (or absent).
+      Used by the lockstep multi-UE RUE path to keep its enumeration
+      disjoint from the selective per-UE path so the two emit row
+      sets do not collide on the same coordinate.
     """
     out: list[dict[str, Any]] = []
     for entry in release.manifest.get("scenarios", []):
@@ -396,6 +447,21 @@ def _select_scenarios_for_cell(
             except (TypeError, ValueError):
                 continue
             if abs(sv - float(strength_value)) > float(strength_tol):
+                continue
+        if allocator is not None and tup.get("allocator") != allocator:
+            continue
+        if selective_target_ue_id is not None:
+            sel = tup.get("selective_target_ue_id")
+            if sel is None:
+                continue
+            try:
+                if int(sel) != int(selective_target_ue_id):
+                    continue
+            except (TypeError, ValueError):
+                continue
+        if require_lockstep:
+            sel = tup.get("selective_target_ue_id")
+            if sel is not None:
                 continue
         out.append(entry)
     return out
@@ -840,6 +906,360 @@ def compute_per_cell_rue(
 
 
 # ---------------------------------------------------------------------------
+# Sprint 10 -- multi-UE selective RUE (urban_canyon_multiue_mimo)
+# ---------------------------------------------------------------------------
+
+
+_SELECTIVE_NO_OP_STRENGTH: float = 0.0
+"""Sprint 10 -- canonical no-op strength for the selective multi-UE
+RUE null-reference path.
+
+The selective multi-UE block (Sprint 9.5 Phase B and Phase C) does not
+materialize a separate null-attack shard set on
+``urban_canyon_multiue_mimo``: the per-attack ``strength=0`` grid point
+serves as the per-UE no-op anchor (this is the same convention the
+``no_op_strength_anchor`` flat-cell verdict class attests on the
+spatial-attack strength axis). The selective RUE path uses this
+constant to look up the paired null reference per ``(target_ue_id,
+seed)`` so ``delta_rue_good`` is well defined on the MIMO channel.
+"""
+
+
+def compute_per_cell_rue_selective_multiue(
+    release: FrozenRelease,
+    *,
+    channel: str,
+    attack: str,
+    baseline: str,
+    allocator: str,
+    strength_field: str,
+    strength_value: float,
+    sched: SchedulingWindow | None = None,
+    n_resamples: int = DEFAULT_BOOTSTRAP_N,
+    ci_level: float = DEFAULT_CI_LEVEL,
+    rng_seed: int = DEFAULT_RUE_RNG_SEED,
+    tier: str | None = "A",
+    no_op_strength_value: float = _SELECTIVE_NO_OP_STRENGTH,
+) -> PerCellRUE:
+    """Compute the RUE family for one selective-attacker multi-UE cell.
+
+    Sprint 10 fix for the ``urban_canyon_multiue_mimo`` RUE coverage
+    gap. The pre-Sprint-10 :func:`compute_per_cell_rue` path emits
+    ``n_seeds=0`` and ``nan`` means for every MIMO cell because two
+    invariants it assumed are not true on the selective per-UE
+    surface introduced in Sprint 9.5 Phase B/C:
+
+    1. *No null shards on the MIMO channel.* The selective block
+       elides per-UE null shards and re-uses the lockstep
+       ``urban_canyon_multiue`` null leg as its semantic reference.
+       Pairing on ``channel == "urban_canyon_multiue_mimo"`` therefore
+       finds zero null entries, so the pre-Sprint-10 iterator returns
+       an empty seed set.
+    2. *Multiple shards per (channel, attack, baseline, allocator,
+       strength, seed).* The selective block materializes one shard
+       per ``selective_target_ue_id`` (4 UEs in the v1 sweep), and
+       the pre-Sprint-10 ``setdefault(seed, ...)`` collapse keeps only
+       the lex-first one -- silently throwing away three of the four
+       per-UE RUE values.
+
+    This helper threads both:
+
+    * The null leg is the same attack at ``no_op_strength_value``
+      (default 0.0, the ``no_op_strength_anchor`` convention from
+      :mod:`attacks.impact.flat_cell_diagnostic`). Pairing is done
+      per ``(target_ue_id, seed)`` so the delta is computed against
+      the exact UE that was targeted on the attacked leg.
+    * Per-seed aggregation is the arithmetic mean of the per-UE
+      ``rue_sched`` / ``rue_good`` / ``rue_waste`` values across the
+      four ``selective_target_ue_id`` shards for that seed. The
+      provenance hint ``selective_aggregation =
+      "mean_over_target_ue_id"`` is stamped onto the returned record
+      so a downstream consumer can tell the per-UE-aggregated rows
+      apart from the single-UE / lockstep rows.
+
+    Edge cases handled:
+
+    * If the attacked-leg strength equals ``no_op_strength_value``,
+      every per-seed delta is identically zero (the attacked leg is
+      its own null reference). We still emit a record so the table
+      shape stays stable and the row can serve as the calibration
+      anchor; the per-cell record is byte-identical between the
+      ``rue_sched`` / ``rue_good`` columns in the two legs.
+    * If a seed is present on some target_ue_id shards but not all
+      four, that seed contributes one per-UE value to the mean
+      (graceful degradation). The ``n_seeds`` reported is the count
+      of seeds with at least one paired (attacked, null) UE pair.
+    * If a target_ue_id is present on the attacked leg but absent on
+      the null leg (or vice versa), that UE is silently skipped for
+      that seed; the seed still contributes from its remaining UEs.
+
+    Parameters
+    ----------
+    release
+        Loaded frozen v1 release.
+    channel, attack, baseline, allocator
+        Cube-cell coordinates. ``allocator`` is required because the
+        multi-UE block stamps it (PF vs round-robin); the
+        single-UE/lockstep entry point :func:`compute_per_cell_rue`
+        omits this axis.
+    strength_field, strength_value
+        Cube-cell strength coordinate. Unlike the single-UE entry
+        point, both are required: the caller has already resolved the
+        sweep coordinate via the cube enumerator.
+    sched
+        :class:`SchedulingWindow`; defaults to Boccuzzi example.
+    n_resamples, ci_level, rng_seed
+        Bootstrap parameters.
+    tier
+        Tier filter. Defaults to ``"A"`` because every selective
+        multi-UE shard in v1 is Tier-A by sweep convention.
+    no_op_strength_value
+        Strength value to use as the per-UE null reference. Defaults
+        to :data:`_SELECTIVE_NO_OP_STRENGTH` (0.0), the canonical
+        no-op anchor every selective attack YAML uses.
+
+    Returns
+    -------
+    PerCellRUE
+        With ``allocator`` and ``selective_aggregation`` populated.
+        Empty cells (no matching shards on disk for any UE / seed)
+        return a record with ``n_seeds == 0`` and ``nan`` means.
+    """
+    if sched is None:
+        sched = SchedulingWindow.boccuzzi_example()
+    params: RUEParams = sched.to_rue_params()
+
+    # Discover the set of target_ue_ids present in the attacked leg
+    # of this cell. We do not hardcode ``range(4)`` because a future
+    # release might run a different num_ues sweep on the same channel;
+    # walking the manifest keeps the helper sweep-agnostic.
+    attacked_entries_all = _select_scenarios_for_cell(
+        release,
+        channel=channel,
+        attack=attack,
+        baseline=baseline,
+        tier=tier,
+        strength_value=float(strength_value),
+        allocator=allocator,
+    )
+    target_ue_ids: set[int] = set()
+    for entry in attacked_entries_all:
+        sel = entry.get("scenario_tuple", {}).get("selective_target_ue_id")
+        if sel is None:
+            continue
+        try:
+            target_ue_ids.add(int(sel))
+        except (TypeError, ValueError):
+            continue
+
+    # Per-(seed, ue) RUE buckets. We aggregate over ue at the seed
+    # level (mean) before bootstrapping over seeds, so the bootstrap
+    # CI is a per-seed CI on the ue-averaged metric.
+    seed_to_sched: dict[int, list[float]] = {}
+    seed_to_good: dict[int, list[float]] = {}
+    seed_to_waste: dict[int, list[float]] = {}
+    seed_to_null_good: dict[int, list[float]] = {}
+
+    for ue_id in sorted(target_ue_ids):
+        pairs = _iter_paired_legs_with_tier_selective(
+            release,
+            channel=channel,
+            attack=attack,
+            baseline=baseline,
+            allocator=allocator,
+            target_ue_id=ue_id,
+            tier=tier,
+            attacked_strength_value=float(strength_value),
+            null_strength_value=float(no_op_strength_value),
+        )
+        for seed, null_cols, atk_cols in pairs:
+            sched_v = float(rue_sched(atk_cols, params))
+            good_v = float(rue_good(atk_cols, params))
+            waste_v = sched_v - good_v
+            null_good_v = float(rue_good(null_cols, params))
+            seed_to_sched.setdefault(seed, []).append(sched_v)
+            seed_to_good.setdefault(seed, []).append(good_v)
+            seed_to_waste.setdefault(seed, []).append(waste_v)
+            seed_to_null_good.setdefault(seed, []).append(null_good_v)
+
+    # Aggregate per seed -- arithmetic mean across whichever
+    # target_ue_id shards were present for that seed.
+    seeds: list[int] = sorted(seed_to_sched)
+    sched_per_seed: list[float] = [sum(seed_to_sched[s]) / len(seed_to_sched[s]) for s in seeds]
+    good_per_seed: list[float] = [sum(seed_to_good[s]) / len(seed_to_good[s]) for s in seeds]
+    waste_per_seed: list[float] = [sum(seed_to_waste[s]) / len(seed_to_waste[s]) for s in seeds]
+    delta_per_seed: list[float] = [
+        (sum(seed_to_null_good[s]) / len(seed_to_null_good[s]))
+        - (sum(seed_to_good[s]) / len(seed_to_good[s]))
+        for s in seeds
+    ]
+
+    sched_ci = _bootstrap_or_nan(
+        sched_per_seed, n_resamples=n_resamples, ci_level=ci_level, rng_seed=rng_seed
+    )
+    good_ci = _bootstrap_or_nan(
+        good_per_seed, n_resamples=n_resamples, ci_level=ci_level, rng_seed=rng_seed
+    )
+    waste_ci = _bootstrap_or_nan(
+        waste_per_seed, n_resamples=n_resamples, ci_level=ci_level, rng_seed=rng_seed
+    )
+    delta_ci = _bootstrap_or_nan(
+        delta_per_seed, n_resamples=n_resamples, ci_level=ci_level, rng_seed=rng_seed
+    )
+
+    return PerCellRUE(
+        channel=channel,
+        attack=attack,
+        baseline=baseline,
+        strength_field=str(strength_field),
+        strength_value=float(strength_value),
+        n_seeds=len(seeds),
+        seeds=seeds,
+        rue_sched_mean=float(sched_ci.mean),
+        rue_sched_ci_lower=float(sched_ci.lower),
+        rue_sched_ci_upper=float(sched_ci.upper),
+        rue_sched_per_seed=sched_per_seed,
+        rue_good_mean=float(good_ci.mean),
+        rue_good_ci_lower=float(good_ci.lower),
+        rue_good_ci_upper=float(good_ci.upper),
+        rue_good_per_seed=good_per_seed,
+        rue_waste_mean=float(waste_ci.mean),
+        rue_waste_ci_lower=float(waste_ci.lower),
+        rue_waste_ci_upper=float(waste_ci.upper),
+        rue_waste_per_seed=waste_per_seed,
+        delta_rue_good_mean=float(delta_ci.mean),
+        delta_rue_good_ci_lower=float(delta_ci.lower),
+        delta_rue_good_ci_upper=float(delta_ci.upper),
+        delta_rue_good_per_seed=delta_per_seed,
+        bootstrap_n_resamples=int(n_resamples),
+        bootstrap_ci_level=float(ci_level),
+        bootstrap_rng_seed=int(rng_seed),
+        allocator=str(allocator),
+        selective_aggregation="mean_over_target_ue_id",
+    )
+
+
+def _iter_paired_legs_with_tier_selective(
+    release: FrozenRelease,
+    *,
+    channel: str,
+    attack: str,
+    baseline: str,
+    allocator: str,
+    target_ue_id: int,
+    tier: str | None,
+    attacked_strength_value: float,
+    null_strength_value: float,
+    strength_tol: float = 1e-9,
+) -> list[tuple[int, dict[str, Any], dict[str, Any]]]:
+    """Selective per-UE paired iterator for the MIMO RUE path.
+
+    Selects ``(channel, attack, baseline, allocator, target_ue_id)``
+    on both legs; the attacked leg filters on the requested strength
+    value, the null leg filters on ``null_strength_value`` (the per-UE
+    no-op anchor, default 0.0). Returns one ``(seed, null_cols,
+    attacked_cols)`` triple per seed where both legs are present on
+    disk. The selective per-UE convention pairs each attacked shard
+    with the strength=0 reference of the same target_ue_id, which is
+    the byte-equal no-op pairing convention attested in the
+    ``no_op_strength_anchor`` flat-cell verdict.
+
+    The ``strength_tol`` is shared with the single-UE iterator; the
+    1e-9 default is sufficient because the v1 strength grids are all
+    integer-valued at the YAML layer (the float() conversion is for
+    schema uniformity).
+    """
+    null_entries = _select_scenarios_for_cell(
+        release,
+        channel=channel,
+        attack=attack,
+        baseline=baseline,
+        tier=tier,
+        strength_value=float(null_strength_value),
+        strength_tol=strength_tol,
+        allocator=allocator,
+        selective_target_ue_id=int(target_ue_id),
+    )
+    attacked_entries = _select_scenarios_for_cell(
+        release,
+        channel=channel,
+        attack=attack,
+        baseline=baseline,
+        tier=tier,
+        strength_value=float(attacked_strength_value),
+        strength_tol=strength_tol,
+        allocator=allocator,
+        selective_target_ue_id=int(target_ue_id),
+    )
+    null_by_seed: dict[int, dict[str, Any]] = {}
+    for entry in null_entries:
+        seed = entry.get("scenario_tuple", {}).get("seed")
+        if seed is None:
+            continue
+        null_by_seed.setdefault(int(seed), entry)
+    attacked_by_seed: dict[int, dict[str, Any]] = {}
+    for entry in attacked_entries:
+        seed = entry.get("scenario_tuple", {}).get("seed")
+        if seed is None:
+            continue
+        attacked_by_seed.setdefault(int(seed), entry)
+
+    out: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+    for seed in sorted(set(null_by_seed) & set(attacked_by_seed)):
+        null_cols = _load_columns_for_entry(release, null_by_seed[seed])
+        attacked_cols = _load_columns_for_entry(release, attacked_by_seed[seed])
+        if null_cols is None or attacked_cols is None:
+            continue
+        out.append((seed, null_cols, attacked_cols))
+    return out
+
+
+def _enumerate_selective_multiue_axes(
+    release: FrozenRelease,
+    *,
+    tier: str | None = "A",
+) -> list[tuple[str, str, str, str, str, float]]:
+    """Return ``(channel, attack, baseline, allocator, strength_field,
+    strength_value)`` tuples for the Sprint-9.5 selective multi-UE cube.
+
+    Walks the manifest once. A scenario joins the selective cube iff
+    its tuple has ``num_ues > 1`` AND ``selective_target_ue_id`` is
+    set (not None). Sorted lexicographically so the emit order is
+    reproducible.
+
+    The strength grid includes the no-op anchor (``strength_value =
+    0.0``) so the calibration row is available alongside the attacked
+    strengths. Callers can filter that row out if they only want the
+    attacked-strength rows.
+    """
+    seen: set[tuple[str, str, str, str, str, float]] = set()
+    for entry in release.manifest.get("scenarios", []):
+        if entry.get("error") is not None:
+            continue
+        if tier is not None and entry.get("tier") != tier:
+            continue
+        tup = entry.get("scenario_tuple", {})
+        if int(tup.get("num_ues", 1)) <= 1:
+            continue
+        sel = tup.get("selective_target_ue_id")
+        if sel is None:
+            continue
+        alloc = tup.get("allocator")
+        if alloc is None:
+            continue
+        key: tuple[str, str, str, str, str, float] = (
+            str(tup.get("channel", "")),
+            str(tup.get("attack", "")),
+            str(tup.get("baseline", "")),
+            str(alloc),
+            str(tup.get("strength_field", "")),
+            float(tup.get("strength_value", 0.0)),
+        )
+        seen.add(key)
+    return sorted(seen)
+
+
+# ---------------------------------------------------------------------------
 # Directional double-difference
 # ---------------------------------------------------------------------------
 
@@ -1130,6 +1550,18 @@ def _enumerate_per_cell_axes(
 
     Sorted lexicographically so the emitted table's row order is
     reproducible across runs.
+
+    Sprint 10 -- selective scenarios skipped
+    -----------------------------------------
+    Scenarios with ``selective_target_ue_id != None`` are skipped at
+    this enumerator because they have an extra axis (target UE) that
+    this 5-tuple cannot represent. They are picked up by
+    :func:`_enumerate_selective_multiue_axes` and emitted via
+    :func:`compute_per_cell_rue_selective_multiue` so the
+    ``urban_canyon_multiue_mimo`` channel reports complete RUE rather
+    than the pre-Sprint-10 NaN bug (which arose from this enumerator
+    consuming the same coordinates but failing to find a null leg on
+    the MIMO channel).
     """
     seen: set[tuple[str, str, str, str, float]] = set()
     for entry in release.manifest.get("scenarios", []):
@@ -1138,6 +1570,8 @@ def _enumerate_per_cell_axes(
         if tier is not None and entry.get("tier") != tier:
             continue
         tup = entry.get("scenario_tuple", {})
+        if tup.get("selective_target_ue_id") is not None:
+            continue
         key: tuple[str, str, str, str, float] = (
             str(tup.get("channel", "")),
             str(tup.get("attack", "")),
@@ -1355,6 +1789,48 @@ def emit_rue_table(
                 strength_field=strength_field,
                 strength_value=strength_value,
                 tier=tier,
+            )
+        )
+
+    # Sprint 10 fix: append per-(allocator, target-UE-aggregated) rows
+    # for the selective multi-UE cube (today this is just
+    # ``urban_canyon_multiue_mimo``, but the enumerator walks the
+    # manifest so any future selective MIMO channel slots are picked
+    # up automatically). The pre-Sprint-10 emitter walked the same
+    # cells through :func:`compute_per_cell_rue`, which silently
+    # produced ``n_seeds=0`` NaN rows because the MIMO channel has no
+    # null shards and the seed-deduplication threw away three of four
+    # per-UE values. See :func:`compute_per_cell_rue_selective_multiue`
+    # for the per-UE aggregation contract.
+    #
+    # The tier filter mirrors the selective block's Tier-A locality;
+    # if the caller passed ``tier=None`` (the v1 release-emit default
+    # the workstation runner uses) we still walk Tier-A for selective
+    # rows because the selective block does not exist outside Tier-A.
+    selective_tier = tier if tier is not None else "A"
+    selective_axes = _enumerate_selective_multiue_axes(release, tier=selective_tier)
+    for (
+        sel_channel,
+        sel_attack,
+        sel_baseline,
+        sel_allocator,
+        sel_strength_field,
+        sel_strength_value,
+    ) in selective_axes:
+        per_cell.append(
+            compute_per_cell_rue_selective_multiue(
+                release,
+                channel=sel_channel,
+                attack=sel_attack,
+                baseline=sel_baseline,
+                allocator=sel_allocator,
+                strength_field=sel_strength_field,
+                strength_value=sel_strength_value,
+                sched=sched,
+                n_resamples=n_resamples,
+                ci_level=ci_level,
+                rng_seed=rng_seed_per_cell,
+                tier=selective_tier,
             )
         )
 

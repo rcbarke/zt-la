@@ -161,6 +161,7 @@ from attacks.impact.rue_emitter import (
     RUETableSummary,
     compute_directional_contrast,
     compute_per_cell_rue,
+    compute_per_cell_rue_selective_multiue,
     emit_rue_table,
 )
 from attacks.impact.three_way_separation import (
@@ -270,6 +271,7 @@ __all__ = [
     "compute_per_cell_jain_selective",
     "compute_per_cell_metrics",
     "compute_per_cell_rue",
+    "compute_per_cell_rue_selective_multiue",
     "compute_three_way_contrast",
     "compute_transient_window_metric",
     "configure_matplotlib_for_reproducibility",

@@ -1,0 +1,44 @@
+\begin{table}[t]
+\centering
+\small
+\caption{Multi-UE Jain fairness. Lockstep block (single per-allocator Jain CI per attack on the rank-1 multi-UE channel) followed by selective block (per-target-UE cell-wide and spared-only Jain CIs on the rank-2 MIMO channel).}
+\label{tab:multiue-jain-fairness}
+\begin{tabular}{lllllllll}
+\toprule
+Regime & Channel & Allocator & Attack & Target UE & n\_shards & Throughput Jain (mean [CI]) & PRB Jain (mean [CI]) & Spared Jain (mean [CI]) \\
+\midrule
+lockstep & urban\_canyon\_multiue & pf & harq\_tamper & -- & 36 & 0.9991 [0.9988, 0.9993] & 0.9936 [0.9914, 0.9957] & -- \\
+lockstep & urban\_canyon\_multiue & pf & null & -- & 6 & 0.9993 [0.9986, 0.9997] & 0.9944 [0.9905, 0.9982] & -- \\
+lockstep & urban\_canyon\_multiue & pf & over\_report & -- & 990 & 0.9386 [0.9287, 0.9481] & 0.8164 [0.7990, 0.8341] & -- \\
+lockstep & urban\_canyon\_multiue & pf & ri\_inflate & -- & 264 & 0.8090 [0.7933, 0.8255] & 0.5098 [0.4698, 0.5510] & -- \\
+lockstep & urban\_canyon\_multiue & round\_robin & harq\_tamper & -- & 36 & 0.9938 [0.9911, 0.9963] & 1.0000 [1.0000, 1.0000] & -- \\
+lockstep & urban\_canyon\_multiue & round\_robin & null & -- & 6 & 0.9941 [0.9885, 0.9989] & 1.0000 [1.0000, 1.0000] & -- \\
+lockstep & urban\_canyon\_multiue & round\_robin & over\_report & -- & 990 & 0.9010 [0.8898, 0.9117] & 1.0000 [1.0000, 1.0000] & -- \\
+lockstep & urban\_canyon\_multiue & round\_robin & ri\_inflate & -- & 264 & 0.8276 [0.8136, 0.8418] & 1.0000 [1.0000, 1.0000] & -- \\
+selective & urban\_canyon\_multiue & round\_robin & oscillatory & 0 & 225 & 0.9944 [0.9936, 0.9951] & -- & 0.9949 [0.9941, 0.9956] \\
+selective & urban\_canyon\_multiue & round\_robin & oscillatory & 1 & 225 & 0.9637 [0.9551, 0.9721] & -- & 0.9954 [0.9945, 0.9962] \\
+selective & urban\_canyon\_multiue & round\_robin & oscillatory & 2 & 225 & 0.9804 [0.9758, 0.9847] & -- & 0.9954 [0.9946, 0.9961] \\
+selective & urban\_canyon\_multiue & round\_robin & oscillatory & 3 & 225 & 0.9797 [0.9752, 0.9840] & -- & 0.9946 [0.9938, 0.9953] \\
+selective & urban\_canyon\_multiue & round\_robin & over\_report & 0 & 225 & 0.9196 [0.9058, 0.9332] & -- & 0.9949 [0.9941, 0.9956] \\
+selective & urban\_canyon\_multiue & round\_robin & over\_report & 1 & 225 & 0.9174 [0.9037, 0.9312] & -- & 0.9954 [0.9945, 0.9962] \\
+selective & urban\_canyon\_multiue & round\_robin & over\_report & 2 & 225 & 0.9189 [0.9053, 0.9326] & -- & 0.9954 [0.9946, 0.9961] \\
+selective & urban\_canyon\_multiue & round\_robin & over\_report & 3 & 225 & 0.9204 [0.9068, 0.9338] & -- & 0.9946 [0.9938, 0.9953] \\
+selective & urban\_canyon\_multiue & round\_robin & under\_report & 0 & 225 & 0.9867 [0.9855, 0.9880] & -- & 0.9949 [0.9941, 0.9956] \\
+selective & urban\_canyon\_multiue & round\_robin & under\_report & 1 & 225 & 0.9863 [0.9850, 0.9876] & -- & 0.9954 [0.9945, 0.9962] \\
+selective & urban\_canyon\_multiue & round\_robin & under\_report & 2 & 225 & 0.9861 [0.9848, 0.9875] & -- & 0.9954 [0.9946, 0.9961] \\
+selective & urban\_canyon\_multiue & round\_robin & under\_report & 3 & 225 & 0.9867 [0.9853, 0.9881] & -- & 0.9946 [0.9938, 0.9953] \\
+selective & urban\_canyon\_multiue\_mimo & round\_robin & null & 0 & 0 & -- & -- & -- \\
+selective & urban\_canyon\_multiue\_mimo & round\_robin & null & 1 & 0 & -- & -- & -- \\
+selective & urban\_canyon\_multiue\_mimo & round\_robin & null & 2 & 0 & -- & -- & -- \\
+selective & urban\_canyon\_multiue\_mimo & round\_robin & null & 3 & 0 & -- & -- & -- \\
+selective & urban\_canyon\_multiue\_mimo & round\_robin & pmi\_randomize & 0 & 30 & 0.9943 [0.9926, 0.9958] & -- & 0.9981 [0.9974, 0.9987] \\
+selective & urban\_canyon\_multiue\_mimo & round\_robin & pmi\_randomize & 1 & 30 & 0.9930 [0.9907, 0.9950] & -- & 0.9980 [0.9973, 0.9986] \\
+selective & urban\_canyon\_multiue\_mimo & round\_robin & pmi\_randomize & 2 & 30 & 0.9938 [0.9919, 0.9956] & -- & 0.9978 [0.9970, 0.9985] \\
+selective & urban\_canyon\_multiue\_mimo & round\_robin & pmi\_randomize & 3 & 30 & 0.9932 [0.9909, 0.9953] & -- & 0.9985 [0.9980, 0.9988] \\
+selective & urban\_canyon\_multiue\_mimo & round\_robin & ri\_inflate & 0 & 60 & 0.8109 [0.7858, 0.8399] & -- & 0.9981 [0.9976, 0.9986] \\
+selective & urban\_canyon\_multiue\_mimo & round\_robin & ri\_inflate & 1 & 60 & 0.8109 [0.7858, 0.8399] & -- & 0.9980 [0.9976, 0.9985] \\
+selective & urban\_canyon\_multiue\_mimo & round\_robin & ri\_inflate & 2 & 60 & 0.8107 [0.7856, 0.8398] & -- & 0.9978 [0.9973, 0.9983] \\
+selective & urban\_canyon\_multiue\_mimo & round\_robin & ri\_inflate & 3 & 60 & 0.8111 [0.7861, 0.8401] & -- & 0.9985 [0.9982, 0.9988] \\
+\bottomrule
+\end{tabular}
+\end{table}

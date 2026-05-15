@@ -607,19 +607,24 @@ def load_rue_table(rue_table_path: Path) -> dict[str, Any]:
         raise FileNotFoundError(f"rue_table.json missing: {rue_table_path}")
     payload = json.loads(rue_table_path.read_text(encoding="utf-8"))
     # ``per_cell`` records are keyed by (channel, attack, baseline,
-    # strength_field, strength_value). The Sprint 3 emitter walks
-    # the manifest by the full 5-tuple, so a single (channel, attack,
-    # baseline) triple can carry multiple records (one per swept
-    # strength). We expose ``by_cell`` as the strength-aware map so
-    # the figure builder does not collapse strength values.
-    by_cell: dict[tuple[str, str, str, str, float], dict[str, Any]] = {}
+    # strength_field, strength_value, allocator). The Sprint 3 emitter
+    # walks the manifest by the first 5-tuple, so a single (channel,
+    # attack, baseline) triple can carry multiple records (one per
+    # swept strength). Sprint 10 adds the ``allocator`` axis on
+    # selective multi-UE rows (``urban_canyon_multiue_mimo``) so the
+    # by_cell map must include it to keep PF and round-robin rows
+    # disjoint; single-UE / lockstep rows carry ``allocator = None``
+    # which keys as the sixth tuple slot's None.
+    by_cell: dict[tuple[str, str, str, str, float, str | None], dict[str, Any]] = {}
     for c in payload.get("per_cell", []):
+        alloc = c.get("allocator")
         key = (
             c["channel"],
             c["attack"],
             c["baseline"],
             c.get("strength_field", ""),
             float(c.get("strength_value", 0.0)),
+            str(alloc) if alloc is not None else None,
         )
         by_cell[key] = c
     by_directional: dict[tuple[str, str], dict[str, Any]] = {

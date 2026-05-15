@@ -2425,4 +2425,154 @@ Sprint 10 is the presentation sprint, not a new-measurement sprint. Every figure
 * **The MIMO-channel RUE coverage gap is declared explicitly, not hidden.** Table 3's `urban_canyon_multiue_mimo` rows show `n/a (per-UE aggregation; Phase 5+ work)` for every RUE column, and the Dataset Description block records the gap. The MIMO channel's attack-success evidence remains accessible via Table 2's Jain index and Fig. 1's Panel (d); the rue_emitter generalization to handle the Sprint 9.5 Phase C selective per-UE convention is reserved for Phase 5+ work.
 * **Boccuzzi's spectral-efficiency framing is supported by-number, not by-magnitude-only.** Table 3's headline anchor row (AWGN OLLA null `rue_sched=0.4091 CI [0.4056, 0.4130]`) is inside the gate-(a) acceptance band `[0.38, 0.50]` and centered on the Boccuzzi 6G reference value of ~0.47. The discussion-metrics log carries the exact numbers (`v1_anchor_mean`, `v1_anchor_ci`, `boccuzzi_band`, `gate_a_band`, `passes_gate_a`) so the paper Sec. VI / Sec. VII text quoting "v1's RUE telemetry calibrates against the Boccuzzi 6G spectral-efficiency benchmark" has a numerical anchor that survives review.
 
+## Are the new findings in the artifacts?
+
+Partially. The *numerical anchors* exist in `discussion_metrics.json` — but as raw data points buried in flat lists, not as named findings the paper Section VI can `\input{}` directly. Three of the four findings I called out also lack the qualitative narrative flags that a reviewer would expect (e.g. "inverts conventional intuition"). The gap analysis:
+
+| Finding | In artifacts? | Location | Gap |
+|---|---|---|---|
+| MIMO `ri_inflate` waste ~62% | Numerical | `notable_rue_waste_signatures` (1 of 65 entries) | Not surfaced as headline; needs named entry |
+| CDL-A `ri_inflate` 100% saturation | Numerical | Same list, also buried | Same |
+| PF vs round-robin asymmetry inverted | Numerical | `multi_ue_lockstep_jain_drop_per_attack` | No narrative; no `delta_pf_minus_rr` derived metric |
+| SALAD-CQI transient inversion on `targeted_tail` | Numerical | `salad_cqi_transient_vs_steady_ratio[awgn/targeted_tail].ratio=-0.131` | No flag that negative ratio = pre-convergence harm |
+| SALAD-CQI transient 2x advantage on `oscillatory` | Numerical | Same, `ratio=2.094` | No flag that >1 ratio = transient dominance |
+| Vanilla-SALAD `harq_path_invariant` per-column coverage | Yes | `vanilla_salad_immunity_extent.per_column_counts` | Complete |
+| Saturation knees per channel | Yes | `saturation_knee_window_per_channel_olla_over_report` | Complete |
+| Boccuzzi calibration anchor | Partial | `boccuzzi_rue_sched_calibration_anchor` | Missing `boccuzzi_band`, `gate_a_band`, `passes_gate_a` per Sprint 10 notes section |
+
+And four artifact-level bugs from the Phase C validation are still pending:
+
+| Bug | Severity | Status |
+|---|---|---|
+| `dataset_axes_table` strength row empty (Values="", Cardinality=0) | Medium | Open |
+| `dataset_description.md` section 3 per-block bullet list empty | Medium | Open |
+| Table 1 MIMO `spatial_harq_ri` rows render with blank metrics, no cube-gap reason | Medium | Open |
+| `per_attack_metrics` emitter doesn't handle MIMO selective convention (parallel to the RUE bug we just closed) | High | Open |
+
+Net: the v1 archive empirically supports every finding, but the artifact set isn't yet paper-ready. Phase D scope expands to absorb the close-outs.
+
+---
+
+## Sprint 10 Phase D (expanded) — Closing acceptance gates G8 through G11, artifact finalization, and `validate_asr.sh` orchestration
+
+Phase D's original scope (G8/G9/G10 + `validate_asr.sh` + the two integration tests) covered byte-equality and provenance validation but assumed the Phase C artifacts were already paper-ready. The Phase C close-out validation surfaced that they are not: three cosmetic gaps, one parallel coverage bug, four un-surfaced empirical findings, and one missing gate (G11 — claim coverage) all need closing before Phase 4 can accept. Phase D scope is therefore restructured into four sub-phases — D.1 (Phase C artifact bug-fix close-outs), D.2 (discussion-metrics finalization), D.3 (claim-coverage gate G11), and D.4 (the original orchestrator and gates G8/G9/G10). Phase 4 closes when all four sub-phases land and `validate_v1.sh --mode close-phase-4` returns exit 0 on the post-Sprint-10 codebase.
+
+### Phase D.1 — Phase C artifact bug-fix close-outs
+
+The Phase C validation surfaced four bugs that block paper-readiness. Each is small in scope but each leaves a visible hole in a Section IV or Section V/VI artifact that a reviewer would flag.
+
+* **D.1.a — Patch `per_attack_metrics` for MIMO selective coverage.** Parallel to the Sprint 10 Phase C `rue_emitter` patch. The Sprint 2 `per_attack_metrics` emitter does not handle the Sprint 9.5 per-UE selective-attacker convention; the `urban_canyon_multiue_mimo` channel emits no cells for the `spatial_harq_ri` family, which is why Table 1's MIMO `ri_inflate` rows render with blank BLER/Outage/MCS-var/Recovery columns. The fix mirrors the RUE-emitter patch: add `compute_per_attack_metrics_selective_multiue` plus the supporting enumerator and pairing iterator, all additive with `None` defaults, aggregating per-UE values into a per-seed scalar via arithmetic mean. The Sprint 2 schema version bumps `p4s2.v1 -> p4s10.v1`; the existing 5-tuple `by_triple` key on `figures.load_per_attack_metrics_dir` widens to 6-tuple to admit `allocator`, mirroring the figures.py `load_rue_table` widening. Acceptance: Table 1's six MIMO `spatial_harq_ri` rows populate with real numbers on the post-Sprint-10 archive.
+
+* **D.1.b — Fix `dataset_axes_table` strength row.** The current `_attack_strength_grid` helper in `dataset_description.py` expects a `strength: { field, grid }` shape in `configs/attacks/<atk>.yaml`; the actual YAML shape uses a different key. Inspect one attack YAML to confirm the schema, then patch `_attack_strength_grid` to walk both forms. The strength row's Values column populates with the per-attack grid (e.g. `over_report: strength_db in [0, 3, 6, 9, 12, 15, ...]`) and Cardinality reports the sum of per-attack grid lengths.
+
+* **D.1.c — Fix `dataset_description.md` section 3 per-block list.** The `_per_block_breakdown` helper expects `blocks: [...]` in `configs/sweep/v1.yaml`; the actual sweep config either nests blocks differently or carries them via the materialized manifest's `counts_by_block` in `check_dataset_report.json`. Two-part fix: (i) walk both YAML shapes in `_per_block_breakdown`, and (ii) make the Phase C driver pass `check_dataset_report.json` to `emit_dataset_description` when the file exists in the input directory. The driver already loads it optionally via `_maybe_load_json`; the load needs to be threaded through to the dataset description emitter. Acceptance: section 3 enumerates the v1 blocks with per-block scenario counts.
+
+* **D.1.d — Defensive Table 1 cube-gap entries for MIMO `spatial_harq_ri`.** Even after D.1.a lands, the cube-gap helper should call out the channel/family-pair coverage path explicitly. Add an entry to `_table_1_cube_gap` so that pre-patch archives render the rows with a useful reason ("rank-2 MIMO spatial RI coverage; see Table 3 for RUE evidence path") instead of blank cells. This is one-line defensive coding that prevents regression on archives emitted before D.1.a is applied.
+
+### Phase D.2 — Discussion-metrics finalization
+
+The discussion-metrics log is the Section VI numerical-anchor source-of-truth. Its current shape captures the raw measurements but not the named, named-by-the-paper-text findings or the Sprint 10 notes section's `passes_gate_a` calibration record. The post-D.2 schema must satisfy two invariants: (i) every Section III / VI numerical claim has a key in the log, and (ii) every key value either populates with a finite number or carries an explicit `null` so the prose cannot accidentally assert an unmeasured number. Schema version bumps `p4s10.v1 -> p4s10d.v1`.
+
+* **D.2.a — `headline_findings` section.** Top-level dict with named entries for the four findings the Phase C validation surfaced:
+  * `mimo_ri_inflate_spatial_saturation` — per-baseline waste_share, mean RUE good across baselines, finding label `rank-2 spatial attack drives 55-62% of energy into waste`.
+  * `cdl_a_ri_inflate_total_saturation` — per-baseline rue_good (expected ~0 across olla/salad/salad_cqi), waste_share (expected 100%), finding label `single-seed CDL-A spatial attack collapses goodput entirely`.
+  * `pf_vs_round_robin_jain_inversion_under_ri_inflate` — `pf_drop`, `rr_drop`, `delta_pf_minus_rr` (positive if PF degrades more), finding label `PF amplifies rank-inflation impact relative to round-robin`. Reviewers will expect this to be flagged; the v1 archive is the first dataset where this asymmetry is testable.
+  * `salad_cqi_transient_dynamics_by_attack` — per-(channel, attack) `transient_over_steady_ratio` plus a `regime_label` field that classifies into one of `pre_convergence_harm` (ratio < 0), `transient_dominant` (1 <= ratio < +inf), `steady_dominant` (0 < ratio < 1), `pure_steady` (ratio == 0). The negative ratio on `awgn/targeted_tail` and the 2x ratio on `awgn/oscillatory` are both paper Sec. VI material.
+
+* **D.2.b — Extend Boccuzzi anchor block.** Per the Sprint 10 notes section's commitment to "carry the exact numbers" for the calibration claim, the `boccuzzi_rue_sched_calibration_anchor` block extends to carry: `v1_anchor_mean`, `v1_anchor_ci` (already present as `rue_sched_mean` / `rue_sched_ci_lower` / `rue_sched_ci_upper`; rename for clarity), `boccuzzi_band: [0.45, 0.49]` (the Boccuzzi 6G reference range), `gate_a_band: [0.38, 0.50]` (the Phase-3 gate-(a) acceptance window), `passes_gate_a: bool` (computed as `gate_a_band[0] <= v1_anchor_mean <= gate_a_band[1]`), `within_boccuzzi_band: bool`. The paper Sec. VI / Sec. VII text quoting "v1's RUE telemetry calibrates against the Boccuzzi 6G spectral-efficiency benchmark" has a numerical anchor that survives review.
+
+* **D.2.c — Dedup `notable_rue_waste_signatures`.** Currently the list carries duplicate `(channel, attack_operator, baseline)` tuples at different strength values; the top-5 view shows five identical-looking awgn/over_report/olla entries which is noise, not signal. Dedup to one entry per tuple keeping the highest waste-share representative; add a sibling field `n_strength_points_above_threshold` for each entry so a reviewer can see how broad the cell's waste-share signature is.
+
+* **D.2.d — `harq_path_invariant_coverage_by_triple`.** Currently `vanilla_salad_immunity_extent.coordinates` lists all 23 triples flat. Restructure into a nested map `{channel: {attack: [baselines]}}` with a derived `coverage_density: float in [0, 1]` describing what fraction of the rank-1 cube the immunity verdict covers. This is the structural form Phase 5's verifier training will consume as the "absence of harm" label set.
+
+* **D.2.e — Saturation-knee finite-check.** Currently the knee dict carries `lower`, `upper`, `label`. Add a derived `regime: str` field (`absorbing_barrier`, `phase_transition`, `no_knee_detected`) so the paper-text macro that quotes "AWGN exhibits an absorbing-barrier saturation regime above 18 dB while TDL-C/D exhibit a phase transition at 15-16 dB" has a direct key match. The regime label already lives in `label`; this is a copy with a more paper-natural name.
+
+### Phase D.3 — Claim-coverage gate G11
+
+The Sprint 10 notes section commits that "the discussion-metrics log does not paper over [coverage gaps]; cells that the archive does not support emit `null` or `n/a` values in the log so the discussion prose cannot accidentally assert a number that is not measured." G11 enforces this invariant programmatically.
+
+* **G11 — Claim-coverage attestation.** For every numerical claim the paper Section III or Section VI makes, the claim must resolve to a key path in `discussion_metrics.json` whose value is finite (not `null`, not `n/a`, not NaN). The claim-anchor map is a new YAML file `configs/paper/claim_anchor_map.yaml` that lists each paper claim with: `claim_id`, `section` (e.g. `VI.B.2`), `prose_excerpt` (a short string from the paper text), `anchor_key_path` (a dotted path into `discussion_metrics.json`, e.g. `headline_findings.pf_vs_round_robin_jain_inversion_under_ri_inflate.delta_pf_minus_rr`), `expected_band` (optional `[lower, upper]` tolerance band for sanity-check assertion). The G11 gate walks the YAML, resolves each `anchor_key_path` against the live discussion-metrics dict, and asserts: (i) the path resolves to a finite scalar (not `None`, not a dict, not a list-without-aggregation), and (ii) when `expected_band` is set, the value falls inside it. The gate also enforces the inverse: every named entry under `headline_findings` and `notable_rue_waste_signatures` must be referenced by at least one claim in the YAML, so dead values do not accumulate.
+
+The G11 implementation lives in a new module `src/validation/claim_coverage.py` and a new test `tests/integration/test_claim_coverage.py`. The claim_anchor_map.yaml is the canonical paper-claim provenance ledger; its short_sha is tracked in git so paper diffs against earlier preprint revisions can be replayed.
+
+### Phase D.4 — Orchestration and gates G8/G9/G10 (original Phase D)
+
+Unchanged from the original Phase D scope, except that the `validate_asr.sh` orchestrator's high-level flow extends to also run the new D.1/D.2/D.3 gates in sequence:
+
+```text
+# 0. Sanity. Lint patched files; assert wheatley-csi conda env is active;
+#    assert release archive 5be11ad4dd29 is present in
+#    dataset/wheatley_csi/manifests/v1/release/.
+# 1. Pre-emit hygiene. Move existing artifacts to .pre_sprint_10_backup/.
+# 2. (D.1.a) Run 02_run_attack_impact.py --emit per_attack_metrics + rue_table
+#    + ... against the post-Sprint-10 archive (re-emit needed because D.1.a
+#    patches the per_attack_metrics emitter).
+# 3. Run 10_make_paper_figures.py against the same archive.
+# 4. Run 11_make_paper_artifacts.py against the same archive.
+# 5. G8: assert per-artifact SHA-256 matches metadata.
+# 6. G9: re-run steps 2-4 into a temp dir; assert byte-equality.
+# 7. G10: re-run 10_make_paper_figures.py against the v95 archive
+#    pinning to results/figures/v95/; assert byte-equality on the v95
+#    set; assert the post-Sprint-10 set continues to match its metadata.
+# 8. G11: walk configs/paper/claim_anchor_map.yaml; assert every claim's
+#    anchor resolves to a finite scalar in discussion_metrics.json.
+# 9. Phase-4-close composite assertion: G1-G3 (existing validate_v1.sh)
+#    AND G4-G7 (existing validate_v1.sh) AND G8-G11 (new this sprint)
+#    all return exit 0 in a single orchestrator invocation.
+```
+
+The composite assertion in step 9 is the Phase-4-close gate, now covering 11 gates total. The orchestrator returns exit 0 if and only if all 11 gates fire green; it returns exit 1 on any individual gate failure with a per-gate diagnostic dump to stderr.
+
+### Phase D expanded deliverables
+
+```
+src/attacks/impact/per_attack_metrics.py (patched; MIMO selective coverage)   D.1.a
+src/attacks/impact/figures.py (load_per_attack_metrics_dir 6-tuple keys)      D.1.a
+src/attacks/impact/tables.py (Table 1 cube-gap defensive entries)             D.1.d
+src/attacks/impact/dataset_description.py (strength + block YAML walkers)     D.1.b, D.1.c
+src/attacks/impact/discussion.py (headline_findings, extended Boccuzzi,       D.2.a, D.2.b,
+    dedup, harq triple coverage, knee regime)                                 D.2.c, D.2.d, D.2.e
+src/validation/claim_coverage.py (NEW)                                        D.3 / G11
+scripts/11_make_paper_artifacts.py (extended; threads check_dataset_report    D.1.c
+    through to dataset_description)
+scripts/infra/validate_asr.sh (NEW; orchestrator covering D.1-D.4)            D.4
+scripts/infra/validate_v1.sh (extended; --mode close-phase-4)                 D.4
+configs/paper/claim_anchor_map.yaml (NEW; paper-claim provenance ledger)      D.3 / G11
+tests/unit/test_per_attack_metrics_selective.py (NEW)                         D.1.a
+tests/unit/test_dataset_description_walkers.py (NEW)                          D.1.b, D.1.c
+tests/unit/test_discussion_headline_findings.py (NEW)                         D.2.a-e
+tests/integration/test_validate_asr.py (NEW; G8-G11 wiring)                   D.4 / G11
+tests/integration/test_phase_4_close.py (NEW; composite gate)                 D.4
+tests/integration/test_claim_coverage.py (NEW; G11)                           D.3 / G11
+results/rq1/per_attack_metrics/*.json (re-emitted; post-D.1.a)                D.1.a
+results/figures/discussion_metrics.json (re-emitted; schema p4s10d.v1)        D.2
+results/figures/dataset_axes_table.{tex,csv,md} (re-emitted; strength row)    D.1.b
+results/figures/dataset_description.{tex,md} (re-emitted; block list)         D.1.c
+results/figures/table_1_attack_success_contrasts.{tex,csv,md} (re-emitted)    D.1.a, D.1.d
+results/figures/tables_metadata.json (re-emitted; new SHAs)                   D.1, D.2
+```
+
+### Phase D expanded execution order and budget
+
+The execution order separates the bug-fix close-outs (D.1) from the discussion-metrics finalization (D.2) from the new gate (D.3) from the orchestration (D.4), so a failure in one sub-phase can be triaged without re-running the others.
+
+1. **Day 7 — D.1.a (per_attack_metrics MIMO patch).** Largest sub-phase; mirrors the Sprint 10 Phase C RUE-emitter patch. Wall clock: ~4 hours including the parallel test suite.
+2. **Day 7 — D.1.b/c/d (dataset description walkers + Table 1 defensive cube-gap).** Three small fixes; can land in one half-day. Wall clock: ~2 hours.
+3. **Day 8 — D.2 (discussion-metrics finalization).** Schema bump, headline_findings section, Boccuzzi extension, dedup, harq triple-coverage restructure, knee regime field. Includes test extensions for the new schema. Wall clock: ~5 hours.
+4. **Day 8 — D.3 (G11 implementation + claim_anchor_map.yaml).** New module, new YAML, new test. The YAML drafting requires a pass through the paper Section III / VI text to list every numerical claim and map it to an anchor key. Wall clock: ~4 hours (~2 hours for the code, ~2 hours for the claim list).
+5. **Day 9 — D.4 (orchestrator + gates G8-G11 wiring).** Per the original Phase D scope plus the G11 step in the orchestrator flow. Wall clock: ~4 hours.
+6. **Day 10 — Phase 4 close pass and documentation.** Run `validate_v1.sh --mode close-phase-4` end-to-end; verify all 11 gates fire green simultaneously; update DEVELOPMENT.md with the Sprint 10 closing-state record. Wall clock: ~3 hours.
+
+Total Phase D expanded wall-clock: ~22 hours over 4 working days, on top of the original Phase D 4-hour estimate (which is now subsumed by D.4). Total Sprint 10 expanded wall-clock: ~51 hours over 10 working days. Phase 5 (verifier training, RQ2) begins after Sprint 10 closes; the post-Sprint-10 paper-figure-and-table artifact set is the canonical RQ1 evidence baseline.
+
+### Acceptance gate (Phase D expanded)
+
+Phase D acceptance — and therefore Phase 4 acceptance — is now defined by the joint condition:
+
+```bash
+scripts/infra/validate_v1.sh --mode close-phase-4
+```
+
+returning exit 0 on the post-Sprint-10 codebase, *and* the composite test `tests/integration/test_phase_4_close.py::test_all_phase_4_gates_pass` returning exit 0, *and* every paper Section III / VI numerical claim in `configs/paper/claim_anchor_map.yaml` resolving to a finite scalar in `discussion_metrics.json` via G11. Phase 4 closes when all three conditions hold simultaneously on the workstation against the post-Sprint-10 release archive.
+
 Phase 5 (verifier training, RQ2) begins after Sprint 9 closes. The post-Sprint-9 release archive is what Phase 5 trains on: the extended strength grids give the verifier its calibration headroom against the gradient-defeating dynamic-corruption regime that the v1.1 dataset does not yet exercise, the MIMO axis gives the RI-plausibility head real multi-rank traces (previously available only on CDL-A's single-seed cells), the 3GPP-faithful precoder model from Sprint 9.2 provides per-layer SINR features the verifier can supervise on for PMI plausibility (previously a write-only column with no downstream signal), and the per-UE differentiated multi-UE block from Sprint 9.5 Phase B + Phase C provides selective-attacker training data the v1.1 lockstep convention could not. The Sprint 9.1 flat-cell attestation is the verifier's "what does the absence of harm look like" label set, which is structurally necessary for the false-accept-rate measurement that the paper Sec. VI specifies as the verifier-headline metric. A single `dataset/wheatley_csi/manifests/v1/` directory remains the canonical Wheatley-CSI artifact; the three SHA-keyed release archives in `release/` (pre-RCA, post-RCA, post-Sprint-9) record the dataset's evolution without forking the directory tree.

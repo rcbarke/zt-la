@@ -1,0 +1,32 @@
+\section*{Dataset description (v1 release)}
+
+Release fingerprint: short\_sha=5be11ad4dd29, schema=1.4, n\_scenarios=13443, frozen\_at=2026-05-15T04:16:32Z.
+
+\subsection*{1. Tier structure}
+
+The v1 sweep is partitioned into two mutually exclusive tiers. Tier B is the SRK-online-eligible subset (SISO, single-UE, AWGN / TDL-C / TDL-D, stationary, low-rate URLLC traffic). Tier A covers the offline-only superset that the SRK CUDA channel emulator and RFSim transport cannot reproduce faithfully online: CDL-A, multi-UE and multi-UE-MIMO scenarios, saturating eMBB traffic, and non-zero UE mobility. The full set of nine attacks runs on Tier A; Tier B excludes the RI and PMI attacks because SRK is SISO.
+
+\subsection*{2. Per-axis enumeration}
+
+\begin{itemize}
+\item Channels (7): awgn, cdl\_a, cdl\_a\_rt, tdl\_c, tdl\_d, urban\_canyon\_multiue, urban\_canyon\_multiue\_mimo. The cdl\_a\_rt channel is reserved for SRK-RT integration and carries no v1 scenarios; the urban\_canyon\_multiue\_mimo channel exists to surface the rank-2 spatial degrees of freedom that ri\_inflate and pmi\_randomize exercise.
+\item Attacks (9): harq\_tamper, null, oscillatory, over\_report, pmi\_randomize, ri\_deflate, ri\_inflate, targeted\_tail, under\_report. The ri\_inflate / ri\_deflate / pmi\_randomize trio is Tier-A only (SRK is SISO so these degenerate online). The remaining operators (over\_report, under\_report, oscillatory, targeted\_tail, harq\_tamper, plus the null control leg) exercise both tiers.
+\item Baselines (5): olla, pf, round\_robin, salad, salad\_cqi. The olla / salad / salad\_cqi triad is the inner-controller axis. The pf / round\_robin pair is the multi-UE allocator axis; the multi-UE harness places these on a separate field so the inner-controller axis stays orthogonal.
+\item Selective per-UE: the Sprint 9.5 Phase B/C selective-attacker convention adds a selective\_target\_ue\_id axis (values 0, 1, 2, 3 plus None for lockstep). The multi-UE-MIMO channel only carries selective shards; the lockstep null leg on urban\_canyon\_multiue serves as the rank-1 reference for the selective block.
+\item Strength: per-attack grid declared in configs/attacks/<attack>.yaml. Every grid includes a no-op anchor value (strength=0.0 or codebook\_index=0) attested by the flat\_cell\_diagnostic no\_op\_strength\_anchor verdict.
+\item Seeds: five per cube cell (0-4).
+\item Traffic: urllc\_low\_rate\_udp (Tier B online) and embb\_saturating (Tier A only).
+\item Mobility: stationary (Tier B online) and mobile\_3kmh (Tier A only).
+\end{itemize}
+
+\subsection*{3. Per-block cardinality and documented gaps}
+
+The v1 archive is partitioned into the following blocks (scenario counts shown reflect the materialized manifest):
+
+
+Documented gaps and their evidence-coverage path:
+
+1. cdl\_a\_rt has no v1 scenarios. The channel is reserved for the SRK-RT integration milestone scheduled for Phase 5+. The rue\_table, jain\_fairness, and per\_attack\_metrics tables carry no cells on this channel.
+2. urban\_canyon\_multiue x targeted\_tail has no v1 scenarios. Sprint 9.5 superseded the lockstep targeted\_tail with the per-UE selective-attacker convention on the rank-1 multi-UE channel; the evidence path is now jain\_fairness\_selective.
+3. urban\_canyon\_multiue\_mimo x \{over\_report, under\_report, oscillatory, targeted\_tail\} have no v1 scenarios. The rank-2 MIMO channel exists for the spatial RI/PMI surface (ri\_inflate and pmi\_randomize); CSI-only attacks would add no new signal on the rank-2 geometry.
+4. urban\_canyon\_multiue\_mimo RUE coverage: prior to the Sprint 10 rue\_emitter fix, the MIMO channel emitted n\_seeds=0 / NaN for every RUE cell because the per-UE selective aggregation was not implemented. The Sprint 10 compute\_per\_cell\_rue\_selective\_multiue helper pairs each attacked shard with the strength=0 no-op anchor of the same target\_ue\_id, then averages the per-UE RUE values into a per-seed scalar before bootstrapping. The post-Sprint-10 archive populates every MIMO RUE cell; pre-Sprint-10 archives render the rows as n/a placeholders in Table 3.
