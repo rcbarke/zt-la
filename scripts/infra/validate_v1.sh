@@ -39,12 +39,14 @@
 #
 # Usage
 # -----
-#   bash scripts/infra/validate_v1.sh                  # auto-detect
-#   bash scripts/infra/validate_v1.sh --mode build     # force build
-#   bash scripts/infra/validate_v1.sh --mode accept    # force accept
-#   bash scripts/infra/validate_v1.sh --skip-tests     # skip Step 1
-#   bash scripts/infra/validate_v1.sh --skip-freeze    # gates only
-#   bash scripts/infra/validate_v1.sh --dry-run        # echo commands
+#   bash scripts/infra/validate_v1.sh                       # auto-detect
+#   bash scripts/infra/validate_v1.sh --mode build          # force build
+#   bash scripts/infra/validate_v1.sh --mode accept         # force accept
+#   bash scripts/infra/validate_v1.sh --mode close-phase-4  # composite:
+#                                                          # accept + asr accept
+#   bash scripts/infra/validate_v1.sh --skip-tests          # skip Step 1
+#   bash scripts/infra/validate_v1.sh --skip-freeze         # gates only
+#   bash scripts/infra/validate_v1.sh --dry-run             # echo commands
 #
 # Exit codes
 # ----------
@@ -102,7 +104,13 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -h|--help)
-            grep '^# ' "$0" | sed 's/^# \?//' | head -60
+            # `grep | sed | head` SIGPIPEs when head closes the pipe
+            # before grep+sed finish writing. Under `set -euo pipefail`
+            # the SIGPIPE propagates as rc=141 (Sprint 10 Phase D
+            # bug-fix). The `|| true` is a localized guard so --help
+            # always exits 0. The head limit is widened from 60 to 120
+            # so the Sprint 10 close-phase-4 help block fits.
+            grep '^# ' "$0" | sed 's/^# \?//' | head -120 || true
             exit 0
             ;;
         *)
@@ -123,9 +131,9 @@ else
 fi
 
 case "$MODE" in
-    build|accept) ;;
+    build|accept|close-phase-4) ;;
     *)
-        echo "[validate_v1] FATAL: --mode must be 'build' or 'accept' (got: $MODE)" >&2
+        echo "[validate_v1] FATAL: --mode must be 'build' | 'accept' | 'close-phase-4' (got: $MODE)" >&2
         exit 1
         ;;
 esac
@@ -157,6 +165,64 @@ log "log file: $LOG_FILE"
 log "repo:     $REPO_ROOT"
 log "mode:     $MODE  ($([ -f "$V1_MANIFEST" ] && echo "v1 manifest exists" || echo "v1 manifest absent"))"
 log "dry-run:  $DRY_RUN"
+
+# =============================================================================
+# Sprint 10 Phase D -- close-phase-4 composite mode
+# =============================================================================
+# Chains validate_v1.sh --mode accept (dataset gates G1-G7) with
+# validate_asr.sh --mode accept (paper-artifact gates G8-G10). Both must
+# return rc=0 simultaneously for Phase 4 to close. The two sub-invocations
+# run as separate bash processes (not 'exec'; not recursion) so this
+# block's logger captures both transcripts and the composite exit code
+# discipline is explicit.
+#
+# Why the composite gate matters
+# ------------------------------
+# G1-G3 anchor the Sprint-7-RCA archive 1b3778971f57; G4-G7 anchor the
+# post-Sprint-9 archive 5be11ad4dd29; G8-G10 anchor the post-Sprint-10
+# paper artifacts against the same 5be11ad4dd29 archive plus the v95
+# regression set against 1b3778971f57. Phase 4 closes if-and-only-if all
+# three anchor relationships hold; missing any one of them is a release
+# defect.
+if [[ "$MODE" == "close-phase-4" ]]; then
+    log "Phase 4 close: chaining validate_v1.sh --mode accept and validate_asr.sh --mode accept"
+
+    SUB_ARGS=()
+    if [[ "$SKIP_TESTS" -eq 1 ]]; then SUB_ARGS+=(--skip-tests); fi
+    if [[ "$SKIP_FREEZE" -eq 1 ]]; then SUB_ARGS+=(--skip-freeze); fi
+    if [[ "$ACCEPT_WITHOUT_G7" -eq 1 ]]; then SUB_ARGS+=(--accept-without-g7); fi
+    if [[ "$DRY_RUN" -eq 1 ]]; then SUB_ARGS+=(--dry-run); fi
+
+    # Leg 1 -- dataset acceptance. Re-enter this script with --mode accept.
+    log ""
+    log "===== Phase 4 close leg 1/2: validate_v1.sh --mode accept ====="
+    if bash "$0" --mode accept "${SUB_ARGS[@]}"; then
+        log "===== Leg 1 PASS ====="
+    else
+        rc=$?
+        log "===== Leg 1 FAILED (rc=${rc}); Phase 4 does NOT close ====="
+        exit 3
+    fi
+
+    # Leg 2 -- paper-artifact acceptance. Invoke the sister orchestrator.
+    log ""
+    log "===== Phase 4 close leg 2/2: validate_asr.sh --mode accept ====="
+    ASR_ARGS=(--mode accept)
+    if [[ "$DRY_RUN" -eq 1 ]]; then ASR_ARGS+=(--dry-run); fi
+    if bash "$REPO_ROOT/scripts/infra/validate_asr.sh" "${ASR_ARGS[@]}"; then
+        log "===== Leg 2 PASS ====="
+    else
+        rc=$?
+        log "===== Leg 2 FAILED (rc=${rc}); Phase 4 does NOT close ====="
+        exit 2
+    fi
+
+    log ""
+    log "==============================================================="
+    log "Phase 4 CLOSES: G1-G3 + G4-G7 + G8-G10 all simultaneously green"
+    log "==============================================================="
+    exit 0
+fi
 
 # =============================================================================
 # Environment hygiene -- always runs

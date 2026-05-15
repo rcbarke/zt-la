@@ -1331,9 +1331,23 @@ def emit_jain_fairness_selective_table(
     table_dir = out_root / "rq1"
     table_dir.mkdir(parents=True, exist_ok=True)
 
+    # Sprint 10 Phase D bug-fix: the prior body assigned ``cells = [...]``
+    # inside the outer ``for allocator`` loop, which OVERWROTE the
+    # previous allocator's cells instead of appending. With
+    # ``sorted(("pf", "round_robin"))`` the final iteration is
+    # ``round_robin`` and every ``pf`` cell was silently discarded
+    # before the JSON write. The post-fix shape is
+    # ``len(cells) == len(allocators) * len(attacks) *
+    # len(target_ue_ids)``; the pre-fix shape was
+    # ``len(attacks) * len(target_ue_ids)`` only. This is the same
+    # bug class -- "first-write-wins" container assignment inside an
+    # outer loop -- that surfaced in Sprint 4's
+    # ``rue_emitter._aggregate_by_attack_strength`` and was logged in
+    # Sprint 5's lessons-learned register. Audit pattern: any
+    # ``cells = [<comprehension>]`` directly inside a ``for`` body.
     cells: list[SelectiveJainCell] = []
     for allocator in sorted(allocators):
-        cells = [
+        cells.extend(
             compute_per_cell_jain_selective(
                 release,
                 allocator=allocator,
@@ -1346,7 +1360,7 @@ def emit_jain_fairness_selective_table(
             )
             for attack in sorted(attacks)
             for target_ue_id in sorted(target_ue_ids)
-        ]
+        )
 
     summary = SelectiveJainSummary(
         schema_version=_SELECTIVE_TABLE_SCHEMA_VERSION,

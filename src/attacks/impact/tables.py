@@ -47,21 +47,21 @@ from pathlib import Path
 from typing import Any
 
 __all__ = [
-    "AttackSuccessContrastRow",
-    "MultiUEJainRow",
-    "RUEAcrossThreatsRow",
     "TABLE_1_FILENAME_STEM",
     "TABLE_2_FILENAME_STEM",
     "TABLE_3_FILENAME_STEM",
     "TABLE_SCHEMA_VERSION",
+    "AttackSuccessContrastRow",
+    "MultiUEJainRow",
+    "RUEAcrossThreatsRow",
     "build_table_1_rows",
     "build_table_2_rows",
     "build_table_3_rows",
     "emit_table_csv",
     "emit_table_latex",
     "emit_table_markdown",
-    "format_float",
     "format_ci_bracket",
+    "format_float",
 ]
 
 
@@ -221,7 +221,7 @@ def format_int(value: int | float | None) -> str:
         return NA_CELL
     if math.isnan(v) or math.isinf(v):
         return NA_CELL
-    return str(int(round(v)))
+    return str(round(v))
 
 
 def format_pct(value: float, *, precision: int = 1) -> str:
@@ -665,7 +665,7 @@ def _table_1_cube_gap(channel: str, family_key: str, operator: str) -> str | Non
                 "with per-UE selective-attacker convention"
             )
         if family_key == "spatial_harq_ri":
-            return "rank-1 SISO channel; ri_inflate degenerates to " "siso_rank_invariant no-op"
+            return "rank-1 SISO channel; ri_inflate degenerates to siso_rank_invariant no-op"
     if channel == "urban_canyon_multiue_mimo":
         if family_key in ("cqi_sinr_bias", "oscillatory", "targeted_tail"):
             return (
@@ -673,9 +673,7 @@ def _table_1_cube_gap(channel: str, family_key: str, operator: str) -> str | Non
                 "surface; CSI-only attacks not exercised"
             )
         if family_key == "spatial_harq_harq":
-            return (
-                "harq_tamper covered on rank-1 multi-UE channel " "(Table 2); MIMO row not in cube"
-            )
+            return "harq_tamper covered on rank-1 multi-UE channel (Table 2); MIMO row not in cube"
     if channel != "urban_canyon_multiue_mimo" and family_key == "spatial_harq_ri":
         # spatial_harq_ri only emits for the rank-2 MIMO channel.
         return "ri_inflate only exercised on rank-2 urban_canyon_multiue_mimo"
@@ -1179,8 +1177,7 @@ def _table_1_row_cells(row: AttackSuccessContrastRow) -> list[str]:
         ]
     strength_str = _strength_string(row.strength_field, row.strength_value)
     bler_cell = (
-        f"{format_float(row.bler_mean)} "
-        f"{format_ci_bracket(row.bler_ci_lower, row.bler_ci_upper)}"
+        f"{format_float(row.bler_mean)} {format_ci_bracket(row.bler_ci_lower, row.bler_ci_upper)}"
     )
     if format_float(row.bler_mean) == NA_CELL:
         bler_cell = NA_CELL

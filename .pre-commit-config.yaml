@@ -33,13 +33,6 @@ repos:
         args: [--fix, --exit-non-zero-on-fix]
       - id: ruff-format
 
-  # --- Black: keeps formatting consistent in case ruff-format is bypassed ---
-  - repo: https://github.com/psf/black
-    rev: 24.8.0
-    hooks:
-      - id: black
-        language_version: python3.11
-
   # --- nbstripout: prevent committing notebook outputs ----------------------
   # Notebooks under notebooks/ are exploratory; their outputs (cell counts,
   # large plots, dataset previews) bloat git history. Strip on commit.

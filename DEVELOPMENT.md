@@ -2576,3 +2576,159 @@ scripts/infra/validate_v1.sh --mode close-phase-4
 returning exit 0 on the post-Sprint-10 codebase, *and* the composite test `tests/integration/test_phase_4_close.py::test_all_phase_4_gates_pass` returning exit 0, *and* every paper Section III / VI numerical claim in `configs/paper/claim_anchor_map.yaml` resolving to a finite scalar in `discussion_metrics.json` via G11. Phase 4 closes when all three conditions hold simultaneously on the workstation against the post-Sprint-10 release archive.
 
 Phase 5 (verifier training, RQ2) begins after Sprint 9 closes. The post-Sprint-9 release archive is what Phase 5 trains on: the extended strength grids give the verifier its calibration headroom against the gradient-defeating dynamic-corruption regime that the v1.1 dataset does not yet exercise, the MIMO axis gives the RI-plausibility head real multi-rank traces (previously available only on CDL-A's single-seed cells), the 3GPP-faithful precoder model from Sprint 9.2 provides per-layer SINR features the verifier can supervise on for PMI plausibility (previously a write-only column with no downstream signal), and the per-UE differentiated multi-UE block from Sprint 9.5 Phase B + Phase C provides selective-attacker training data the v1.1 lockstep convention could not. The Sprint 9.1 flat-cell attestation is the verifier's "what does the absence of harm look like" label set, which is structurally necessary for the false-accept-rate measurement that the paper Sec. VI specifies as the verifier-headline metric. A single `dataset/wheatley_csi/manifests/v1/` directory remains the canonical Wheatley-CSI artifact; the three SHA-keyed release archives in `release/` (pre-RCA, post-RCA, post-Sprint-9) record the dataset's evolution without forking the directory tree.
+
+---
+
+## Phase 4 Sprint 10 Phase D — Execution record (Phase D.4 delivery + latent selective-Jain bug discovery)
+
+This record covers the Phase D.4 deliverables (the original Phase D scope: `validate_asr.sh`, `--mode close-phase-4`, integration tests `test_validate_asr.py` and `test_phase_4_close.py`) and one additional load-bearing bug discovered during the Phase D audit. The expanded Phase D.1 / D.2 / D.3 close-outs (per-attack-metrics MIMO patch, discussion-metrics finalization, G11 claim-coverage gate) listed earlier in this document remain open work for the next session; everything below describes what landed in this commit.
+
+### Latent bug discovered during the Phase D audit — selective-Jain emitter dropped every PF allocator
+
+While auditing the post-RUE-emitter-fix `rq1/` artifact set against the Sprint 10 Phase A Fig. 1 Panel (d) spec (DEVELOPMENT.md line 2125: "Three controller curves overlaid by two allocators (PF vs round-robin)"), I noticed that `jain_fairness_selective.json` carried 24 cells, all of them `allocator="round_robin"`. The data on disk supports both allocators — the lockstep `jain_fairness.json` has 4 PF + 4 RR cells, and the post-fix `rue_table.json` MIMO rows have both `pf` and `round_robin` populated — but the selective Jain emit was silently losing the PF half.
+
+**Root cause.** `src/attacks/impact/jain_fairness.py::emit_jain_fairness_selective_table` at the original line 1335:
+
+```python
+cells: list[SelectiveJainCell] = []
+for allocator in sorted(allocators):
+    cells = [          # OVERWRITE, not extend
+        compute_per_cell_jain_selective(release, allocator=allocator, ...)
+        for attack in sorted(attacks)
+        for target_ue_id in sorted(target_ue_ids)
+    ]
+```
+
+The `cells = [...]` inside the outer loop **overwrites** the list on every allocator iteration. With `sorted(("pf", "round_robin"))` returning `["pf", "round_robin"]`, the second iteration discards every PF cell. This is exactly the "first-write-wins / last-write-wins" container-assignment bug class that Sprint 4 found in `rue_emitter.py::_aggregate_by_attack_strength`; the same anti-pattern recurred here and survived in production because the pre-existing integration test (`tests/integration/test_sprint_9_5.py::TestJainSelective::test_emit_selective_table_produces_stable_json`) only exercised `allocators=("pf",)` — a single-allocator case where the bug is invisible.
+
+**Audit scope.** I ran a static AST scan across the entire `src/` tree looking for the pattern "a list-typed variable named `cells`/`rows`/`items`/`results`/`records`/`entries` assigned to a list-comprehension *directly inside a `for` loop body*". Exactly one hit: the jain_fairness one I fixed. No other instance of this anti-pattern in the codebase. The scan logic is recorded in this section's commit message for future audits.
+
+**Impact on the paper.** Every numerical claim about per-UE selective-attacker Jain fairness in the round-robin allocator survives unchanged in the current `rq1/` artifacts; every PF-allocator selective-Jain claim is currently absent from `jain_fairness_selective.json`. Specifically: Fig. 1 Panel (d)'s PF curve on the rank-2 MIMO channel cannot be drawn from the current selective JSON, and Table 2's selective block carries only round-robin rows. The fix recovers the PF cells without re-running any shard generation — only `02_run_attack_impact.py` needs to be re-invoked to regenerate `jain_fairness_selective.json`, and then `11_make_paper_artifacts.py` to refresh Table 2.
+
+**Fix (applied).** `cells = [...]` → `cells.extend(...)` with a generator expression so the per-allocator results accumulate instead of overwriting. The post-fix cardinality contract is `len(cells) == len(allocators) * len(attacks) * len(target_ue_ids)` (48 cells on the v1 sweep grid), versus the pre-fix `len(attacks) * len(target_ue_ids)` (24 cells, RR only). The change is byte-additive to the JSON: the existing 24 RR cells remain byte-equal to their pre-fix bytes; 24 new PF cells join them.
+
+**Regression test (added).** `tests/integration/test_sprint_9_5.py::TestJainSelective::test_selective_emit_covers_all_allocators` pins the multi-allocator cardinality contract. The test was verified to fail on the pre-fix code with the diagnostic message `expected 8 cells (2 allocators x 1 attack x 4 UEs); got 4 (the first-write-wins bug would have produced 4)`, and to pass on the fix. This regression is now part of the standard pytest sweep so a future refactor cannot silently re-introduce the pattern.
+
+### Phase D.4 deliverables (the original Phase D scope)
+
+* **`scripts/infra/validate_asr.sh` (NEW)**. Sister orchestrator to `validate_v1.sh`. Modes `build` / `accept` / `dryrun` with auto-detection. Steps: (0) ruff lint+format on the Phase 10 source files, environment-name check, release-archive presence; (1) pre-emit hygiene (move prior `fig_*`, `table_*`, `dataset_*`, `discussion_*`, `*_metadata.json` artifacts to `results/figures/.pre_sprint_10_backup/`, idempotent); (2) emit via `scripts/10_make_paper_figures.py` and `scripts/11_make_paper_artifacts.py`; (3) gates G8 (per-artifact SHA-256 integrity walked from `fig_metadata.json` + `tables_metadata.json`), G9 (cross-artifact byte-equality re-emit via the two drivers' `--check-bit-equality` flags), and G10 (dual-anchor strict-superset: post-Sprint-9 5be11ad4dd29 for the post-Sprint-10 artifact set + Sprint-7-RCA 1b3778971f57 for the v95 archive). Helpful flags: `--skip-g10` for workstations missing the v95 archive, `--dry-run` for echo-only invocation. Exit codes: 0 / 1 (pre-emit hygiene) / 2 (gate failure) / 3 (composite leg-1 failure when invoked from `validate_v1.sh --mode close-phase-4`).
+
+* **`scripts/infra/validate_v1.sh` — `--mode close-phase-4` (extended)**. The composite Phase-4-close mode. Short-circuits the main dataset pipeline and instead chains: leg 1 = `bash $0 --mode accept` (the same script re-entered as a subprocess so the logs interleave correctly without `exec` or recursion concerns), leg 2 = `bash $REPO_ROOT/scripts/infra/validate_asr.sh --mode accept`. Both legs must return rc=0 simultaneously for Phase 4 to close; leg-1 failure exits with rc=3, leg-2 failure exits with rc=2, so the diagnostic shows which family broke. Pre-existing CLI flags (`--skip-tests`, `--skip-freeze`, `--accept-without-g7`, `--dry-run`) propagate to leg 1; `--dry-run` propagates to leg 2.
+
+* **`scripts/infra/validate_v1.sh` — SIGPIPE fix (collateral)**. The pre-existing `--help` handler used `grep '^# ' "$0" | sed 's/^# \?//' | head -60` which exits with rc=141 (128 + SIGPIPE) under `set -euo pipefail` because head closes the pipe before sed finishes writing. The same pattern was duplicated into the new `validate_asr.sh`. Both are now `head -120 || true` — the `|| true` localizes the SIGPIPE swallow to the help handler, and the bump from 60 to 120 lines covers the longer post-Sprint-10 help block. The `test_phase_4_close.py::TestCLIWiring::test_help_text_mentions_close_phase_4` test surfaced this; without the fix, `bash validate_v1.sh --help` returned rc=141 instead of rc=0.
+
+* **`tests/integration/test_validate_asr.py` (NEW)**. 16 tests across five classes:
+  * `TestModeResolution` (4) — CLI surface: script existence, `--help` enumerates all three modes, invalid-mode rejection, unknown-flag rejection. Runs anywhere.
+  * `TestG8Integrity` (4) — synthetic-fixture tests of the G8 helper, extracted as a heredoc string from `validate_asr.sh` at module-import time so the integration test exercises the same code path the production gate runs. Covers the happy path, tampered figure, tampered table, and metadata-names-missing-file paths. Runs anywhere.
+  * `TestG9ReEmitByteEquality` (2) — exercises each driver's `--check-bit-equality` flag against the workstation's `results/rq1/`. SKIPs when the v1 archive or `rue_table.json` is absent or is a git-LFS pointer.
+  * `TestG10DualAnchor` (3) — asserts release-archive pinning on `fig_metadata.json`, `tables_metadata.json`, and `results/figures/v95/fig_metadata.json`. SKIPs when the corresponding file is absent or is an LFS pointer.
+  * `TestOrchestrator` (3) — full end-to-end invocations of `--mode accept` and `--mode dryrun`. The dryrun test asserts the safety property that `results/figures/fig_metadata.json` and `results/rq1/tables_metadata.json` are byte-identical before and after the run. SKIPs when the prerequisites are absent.
+  * LFS-pointer guard: an `_is_lfs_pointer(path)` helper reads the first 128 bytes and returns True iff they begin with `version https://git-lfs.github.com/spec/`. Every `skipif` clause that depends on artifact-file content uses `_real_file(path)` instead of `path.is_file()` so tests SKIP gracefully on a workstation where `git lfs pull` has not been run. Without this guard, the JSON-decoding tests would FAIL spuriously on the pointer content instead of skipping.
+
+* **`tests/integration/test_phase_4_close.py` (NEW)**. The composite Phase-4-close test. Two classes:
+  * `TestCLIWiring` (5) — validates the `close-phase-4` mode is reachable via the CLI. Asserts the script exists, the `validate_asr.sh` sister script exists, an invalid-mode diagnostic enumerates `close-phase-4`, the `--help` text mentions it, and `--mode close-phase-4 --dry-run` prints the two-leg plan to stdout. Runs anywhere.
+  * `TestCompositeClose` (2) — exercises `validate_v1.sh --mode close-phase-4` end-to-end. `test_all_phase_4_gates_pass` is the headline acceptance test (asserts rc=0 and the "Phase 4 CLOSES" log marker). `test_close_phase_4_propagates_leg_1_failure` builds a synthetic dataset-less tmp tree, invokes the composite mode, and asserts rc in (1, 3) — never rc=0 (false-pass) and never rc=2 (mis-attribution to leg 2). SKIPs when the v1 archive or paper-artifact set is absent.
+
+### Acceptance evidence
+
+In the Phase D delivery environment (no v1 archive, no LFS-pulled shards, ruff and pytest available):
+
+* All 13 dataset-independent tests pass across `test_validate_asr.py` + `test_phase_4_close.py`: 4 mode-resolution + 4 G8-helper-on-synthetic + 5 close-phase-4 CLI-wiring.
+* 10 dataset-dependent tests skip cleanly with the LFS-pointer-aware guards.
+* The broader Phase-4 regression sweep (`test_sprint_9_5.py` + `test_fairness.py` + `test_tables.py` + `test_rue_emitter_selective.py` + `test_per_attack_metrics.py` + the two new files) reports **131 passed, 10 skipped, 0 failed**.
+* The selective-Jain regression test was verified to fail on the pre-fix code (rc=1, with the exact diagnostic message) and pass on the post-fix code, confirming it is a real regression test and not a tautology.
+* ruff `check` and `format --check` are clean on every new and modified Python file (`src/attacks/impact/jain_fairness.py`, `tests/integration/test_sprint_9_5.py`, `tests/integration/test_validate_asr.py`, `tests/integration/test_phase_4_close.py`).
+* `bash -n` passes on `scripts/infra/validate_asr.sh` and `scripts/infra/validate_v1.sh`.
+
+### Workstation execution path to close Phase 4
+
+The Phase 4 close criterion requires the workstation to:
+
+1. Run `python scripts/02_run_attack_impact.py --manifest dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__5be11ad4dd29.json --emit jain_fairness_selective` to regenerate `results/rq1/jain_fairness_selective.json` against the post-fix selective emitter. The on-disk file's cell count must change from 24 to 48 (and the `index.json` SHA pointer updates). This is the load-bearing data-regeneration step that recovers the PF cells.
+2. Run `bash scripts/infra/validate_asr.sh --mode build` to re-emit Tables 1-3 + the dataset description + the discussion metrics + `tables_metadata.json` against the now-complete selective JSON. Table 2 selective block grows from 24 rows to 48 rows; Fig. 1 Panel (d) Phase A's PF curve is now drawable. The `--mode build` step writes the new metadata SHAs as part of its normal emit; G8 and G9 then fire against the new bytes.
+3. Run `bash scripts/infra/validate_v1.sh --mode close-phase-4` to invoke the composite gate. Phase 4 closes when this returns rc=0.
+
+Step 1 is the only step that depends on having the v1 archive shards on disk. Steps 2-3 are CPU-only and run in minutes on the reference workstation.
+
+### Out-of-scope for this commit (expanded Phase D.1 / D.2 / D.3 plan)
+
+The "Phase D expanded" plan earlier in this document (D.1 per-attack-metrics MIMO patch, D.2 discussion-metrics finalization, D.3 G11 claim-coverage gate) describes Phase 4-acceptance items that are *not* delivered in this commit. The selective-Jain bug-fix delivered here is parallel in spirit to D.1.a (per-attack-metrics MIMO patch) but operates on a different emitter and a different artifact; closing D.1.a would require the same shape of patch applied to `src/attacks/impact/per_attack_metrics.py`. D.2 and D.3 remain open as documented. The composite Phase-4-close gate as currently wired (`validate_v1.sh --mode close-phase-4`) gates G1-G3 + G4-G7 + G8-G10; G11 (claim-coverage) is not yet wired into `validate_asr.sh` and is the next Phase D item to land.
+
+### Post-delivery defect: orchestrator passed `--rue-table` to a driver that does not accept it
+
+A workstation run of `bash scripts/infra/validate_asr.sh --mode build` failed at Step 2 with:
+
+```
+10_make_paper_figures.py: error: unrecognized arguments: --rue-table results/rq1/rue_table.json
+Step 2 FAILED: 10_make_paper_figures.py emit
+```
+
+Root cause: I fabricated a `--rue-table` flag on three invocation sites in `validate_asr.sh` (build-mode Step 2, dryrun-mode Step 2, and the G9 byte-equality re-emit in Step 3) plus one site in `tests/integration/test_validate_asr.py::TestG9ReEmitByteEquality::test_figures_driver_byte_equality`. The driver auto-discovers `rue_table.json` inside `--input-dir` and never needed an explicit path. The flag was an unforced fabrication, not a misread of an existing spec.
+
+Fix applied: removed the four `--rue-table` lines. A new regression test `test_validate_asr.py::TestModeResolution::test_orchestrator_only_passes_flags_drivers_accept` scans `validate_asr.sh` for every `python scripts/<driver>.py` invocation, extracts the long-form flag list (with backslash-continuation handling), cross-checks each against the driver's argparse surface via `--help`, and fails with a precise diagnostic naming the offending flag and script. Verified to fail on the buggy version with message `"orchestrator passes '--rue-table' but driver does not accept it (would print usage and exit non-zero at runtime)"` and pass on the fix. This regression test would have caught the bug in CI before delivery.
+
+### Post-delivery defect: `_build_metadata` recorded filename keys without their extension
+
+A workstation run of `bash scripts/infra/validate_asr.sh --mode build`, on a tree where `python scripts/10_make_paper_figures.py` and `python scripts/11_make_paper_artifacts.py` had already been invoked manually beforehand, failed at Step 3 with:
+
+```
+[validate_asr 21:12:50Z] Step 2 PASS
+[validate_asr 21:12:50Z] Step 3/4 -- G8 (per-artifact integrity)
+G8 FAIL: metadata names discussion_metrics but file is absent
+```
+
+The workstation operator's framing was "race condition", but the empirical evidence in the same log rules that out. The manual emit at 17:12:44 produced `discussion_metrics.json` with `sha256=45140303f792`. After Step 1 hygiene moved the file to `.pre_sprint_10_backup/`, Step 2's re-emit at 17:12:50 produced `discussion_metrics.json` byte-equal to the prior (`sha256=45140303f792` again). The file IS on disk when G8 runs; what's missing is the filename's `.json` extension in `tables_metadata.json::files`.
+
+Root cause: `scripts/11_make_paper_artifacts.py::_build_metadata` at the previous line 462 used the dict key of `emit_results` as the filename:
+
+```python
+elif isinstance(result, dict):
+    sha = result.get("sha256")
+    if isinstance(sha, str):
+        files[name] = {"sha256": sha}   # <-- "discussion_metrics", no extension
+```
+
+The dict key is the emit-pipeline label (`"discussion_metrics"`); the on-disk filename is `"discussion_metrics.json"`. The sibling dict-sha branch (for `dataset_description`) already did the right thing by reading `result["paths"][fmt]`. The string-sha branch (used for single-file artifacts) was the one I missed.
+
+Fix applied: the string-sha branch now resolves the filename from `result["path"]`:
+
+```python
+if isinstance(sha, str):
+    p = result.get("path")
+    fname = Path(p).name if p else name
+    files[fname] = {"sha256": sha}
+```
+
+Regression coverage: `tests/unit/test_paper_artifacts_metadata.py` adds five tests covering the contract — single-file string-sha, multi-file dict-sha, object-result, sorted-keys invariant, and a broad property test `test_every_recorded_filename_has_extension` that asserts every key in the emitted `files` block contains a `.` character. The single-file test was verified to fail on the pre-fix code with the diagnostic message `metadata did not record the .json extension; got keys: ['discussion_metrics']. This is the Sprint 10 Phase D bundle v1 defect that produced 'G8 FAIL: metadata names discussion_metrics but file is absent' on the workstation.` and pass on the fix.
+
+UX-hardening counterpart: the orchestrator's Step 1 hygiene previously left the operator stranded when Step 3 failed -- their pre-existing artifacts were under `.pre_sprint_10_backup/`, requiring a manual `mv` to recover. `validate_asr.sh` now installs an EXIT trap that arms when Step 1 runs and disarms at the end of Step 3 (after G8 + G9 + G10 all pass). When the trap fires, it restores every file in `$BACKUP_DIR` to its canonical location (`results/figures/` for figures and `fig_metadata.json`; `results/rq1/` for tables, dataset description, `discussion_metrics.json`, and `tables_metadata.json`). The rollback is idempotent and logs a `ROLLBACK:` marker. Regression test: `tests/integration/test_validate_asr.py::TestRollbackOnGateFailure::test_rollback_restores_priors_on_step_3_failure` builds a synthetic repo, forces a Step 3 failure via stub drivers that emit metadata pointing to nonexistent files, and asserts the prior artifacts are back in the canonical locations after the orchestrator exits non-zero. Verified to fail when the trap is disabled (the canonical files do not reappear) and pass with the trap installed.
+
+### Post-delivery defect: G10 leg-1 assumed fig_metadata.json had a top-level release block
+
+A workstation run after the v3 bundle apply failed at G10 leg 1 with:
+
+```
+[validate_asr 21:27:34Z] Step 3 PASS (G9 OK)
+[validate_asr 21:27:34Z] Step 3/4 -- G10 (Phase-4 close strict-superset; dual-anchor)
+G10 FAIL: post-Sprint-9 anchor leg:
+  fig_metadata.json release.short_sha='' != '5be11ad4dd29'
+```
+
+Root cause: `fig_metadata.json` and `tables_metadata.json` have different shapes, but my G10 leg-1 check assumed they were the same. `tables_metadata.json` carries an explicit top-level `release.short_sha` (built by `scripts/11_make_paper_artifacts.py::_build_metadata`). `fig_metadata.json` does NOT -- the `FigureMetadata` dataclass in `src/attacks/impact/figures.py` (Sprint 6 emit) has `schema_version, timestamp, matplotlib_version, hashsalt, rng_seeds, sources, figures, n_curves_total, notes` and no `release` field. The pre-fix G10 helper read `md.get("release") or {}` -> `{}`, then `.get("short_sha", "")` -> `''`, and compared `'' != '5be11ad4dd29'` -> the workstation diagnostic.
+
+Why the figures have no release block: figures' archive identity is implicit and transitive. The `sources` dict in `fig_metadata.json` records the SHA of each input source JSON (`rue_table.json`, `jain_fairness.json`, etc.), and each of THOSE files carries its own top-level `release` block per the Sprint-3/Sprint-5 emitters. To verify `fig_metadata.json`'s archive pin, you have to walk to a cited source file and read ITS release block.
+
+Fix applied: G10 leg 1 now uses two different mechanisms for the two metadata shapes:
+
+* `tables_metadata.json`: read `release.short_sha` directly (unchanged).
+* `fig_metadata.json`: walk its `sources` dict in priority order (`rue_table`, `jain_fairness`, `three_way_separation`, `per_attack_metrics`), open the first cited source file that exists on disk, and read its `release.short_sha`. The transitive pin is asserted via the source file's release block rather than a (nonexistent) top-level field on `fig_metadata.json`.
+
+The same fix applies to G10 leg 2 (the v95 archive). The v95-archived `fig_metadata.json` is byte-equal to the post-Sprint-7-RCA emit, so it has the same shape -- no top-level release block, with archive identity carried transitively by the v95-pinned source files. The fixed helper handles both legs uniformly.
+
+Regression coverage: three new tests in `tests/integration/test_validate_asr.py::TestG10DualAnchor` exercise the helper logic on synthetic fixtures so the gate has coverage regardless of dataset state:
+
+* `test_helper_passes_when_source_pins_to_expected_archive` -- happy path; synth fig_metadata.json cites a synth rue_table.json with the correct short_sha; helper returns None.
+* `test_helper_fails_when_source_pins_to_wrong_archive` -- archive-mismatch path; helper returns a diagnostic naming both SHAs.
+* `test_helper_does_not_misread_empty_release_field` -- the v3-defect regression test. Synth fig_metadata.json has no top-level release; helper must NOT produce the buggy `release.short_sha=''` diagnostic. Verified to fail on the pre-fix code (which produced exactly that diagnostic) and pass on the fix.
+
+Two pre-existing tests in `TestG10DualAnchor` were rewritten to use the same source-relay helper (`test_post_sprint_10_figures_pin_to_post_sprint_9_archive` and `test_v95_figures_pin_to_sprint_7_rca_archive`); the pre-rewrite versions would have surfaced the workstation defect in CI had they run against a real fig_metadata.json, but they were skip-guarded by file presence so the defect slipped through to the workstation run.

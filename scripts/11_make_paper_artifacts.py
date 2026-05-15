@@ -450,7 +450,28 @@ def _build_metadata(
     seed: int,
     schema_version: str,
 ) -> dict[str, Any]:
-    """Build the tables_metadata.json payload from per-emit results."""
+    """Build the tables_metadata.json payload from per-emit results.
+
+    The ``files`` block records the on-disk filename (e.g.
+    ``discussion_metrics.json``), not the in-memory dict key (e.g.
+    ``discussion_metrics``). The G8 acceptance gate
+    (``scripts/infra/validate_asr.sh``) resolves the names in this
+    block against the actual on-disk artifacts, so any mismatch
+    surfaces there as ``G8 FAIL: metadata names <X> but file is
+    absent``. For single-file dict results that carry a string
+    ``sha256``, we look up the filename from the result's ``path``
+    field; for multi-file dict results that carry a per-format
+    ``sha256`` map, we look up each filename from ``paths[fmt]``;
+    for object results (``TableEmitResult``) we use ``stem``.
+
+    Regression test
+    ---------------
+    ``tests/unit/test_paper_artifacts_metadata.py::test_single_file_
+    string_sha_records_real_filename`` pins this filename-resolution
+    contract; without the fix, the test fails with
+    ``KeyError: 'discussion_metrics.json' not in files`` because the
+    pre-fix code recorded the bare dict key instead.
+    """
     files: dict[str, dict[str, str]] = {}
     for name, result in emit_results.items():
         if hasattr(result, "sha256"):
@@ -459,7 +480,14 @@ def _build_metadata(
         elif isinstance(result, dict):
             sha = result.get("sha256")
             if isinstance(sha, str):
-                files[name] = {"sha256": sha}
+                # Single-file dict result (e.g. discussion_metrics).
+                # The dict KEY is the emit-pipeline label (no
+                # extension); the on-disk FILENAME comes from the
+                # result's ``path`` field. Using the key as the
+                # filename was the Sprint-10-Phase-D-bundle-v1 defect.
+                p = result.get("path")
+                fname = Path(p).name if p else name
+                files[fname] = {"sha256": sha}
             elif isinstance(sha, dict):
                 for fmt, fsha in sha.items():
                     p = result.get("paths", {}).get(fmt)

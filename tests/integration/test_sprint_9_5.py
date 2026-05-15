@@ -853,6 +853,100 @@ class TestJainSelective:
         # selective_target_ue_id field on its tuple).
         assert cell.n_shards == 0
 
+    def test_selective_emit_covers_all_allocators(self, tmp_path: Path) -> None:
+        """Regression test for the Sprint 10 Phase D selective-emitter
+        bug: ``emit_jain_fairness_selective_table`` previously assigned
+        ``cells = [<comprehension>]`` inside its outer ``for allocator``
+        loop, silently discarding every allocator's cells except the
+        last one (alphabetically ``round_robin``). The fix is
+        ``cells.extend(...)``; this test pins the multi-allocator
+        cardinality contract so a future refactor cannot reintroduce
+        the first-write-wins pattern.
+
+        The bug only triggers when ``len(allocators) > 1``. The pre-
+        existing single-allocator test (``test_emit_selective_table_
+        produces_stable_json``) passed against the buggy code, which
+        is why this defect survived to the post-Sprint-9.8 v1 emit.
+        """
+        # Build one selective shard per allocator x target_ue_id.
+        # Two allocators ("pf", "round_robin") x 2 target UEs (0, 1)
+        # x 1 attack = 4 shards. The bug would have dropped the "pf"
+        # shards entirely, halving the cell count.
+        manifest_dir = tmp_path / "manifests" / "v1"
+        manifest_dir.mkdir(parents=True, exist_ok=True)
+        scenarios: list[dict[str, Any]] = []
+        for allocator in ("pf", "round_robin"):
+            for target_ue_id in (0, 1):
+                shard_path = tmp_path / f"sel_{allocator}_ue{target_ue_id}.h5"
+                _write_multiue_selective_shard(
+                    shard_path, target_ue_id=target_ue_id, seed=target_ue_id
+                )
+                scenarios.append(
+                    _selective_manifest_entry(
+                        scenario_id_str=(
+                            "tierA__ch_urban_canyon_multiue"
+                            "__atk_over_report__bl_olla"
+                            f"__seed_{target_ue_id}__nues_4"
+                            f"__alloc_{allocator}__sel_ue_{target_ue_id}"
+                        ),
+                        shard_path=shard_path,
+                        attack="over_report",
+                        baseline="olla",
+                        seed=target_ue_id,
+                        target_ue_id=target_ue_id,
+                        allocator=allocator,
+                    )
+                )
+        manifest_path = _write_manifest(manifest_dir, sweep_name="synth", scenarios=scenarios)
+        _stamp_manifest_as_frozen(manifest_path)
+
+        release = load_frozen_release(manifest_path)
+        paths = emit_jain_fairness_selective_table(
+            release,
+            output_dir=tmp_path / "results",
+            allocators=("pf", "round_robin"),
+            attacks=("over_report",),
+            target_ue_ids=(0, 1, 2, 3),
+        )
+        payload = json.loads(paths["jain_fairness_selective"].read_text())
+        cells = payload["cells"]
+
+        # Cardinality contract: 2 allocators x 1 attack x 4 target_ue_ids
+        # = 8 cells. The buggy code emitted 4 cells (RR only).
+        assert len(cells) == 8, (
+            f"expected 8 cells (2 allocators x 1 attack x 4 UEs); "
+            f"got {len(cells)} (the first-write-wins bug would have "
+            f"produced 4)"
+        )
+
+        # Both allocators must be represented.
+        allocators_emitted = sorted({c["allocator"] for c in cells})
+        assert allocators_emitted == [
+            "pf",
+            "round_robin",
+        ], f"expected both allocators emitted; got {allocators_emitted}"
+
+        # Per-allocator cardinality: each must own 4 cells (one per UE).
+        from collections import Counter
+
+        per_allocator = Counter(c["allocator"] for c in cells)
+        assert per_allocator["pf"] == 4
+        assert per_allocator["round_robin"] == 4
+
+        # The PF cells must carry the same target_ue_id grid as the
+        # RR cells. This rules out an "extend half then break"
+        # regression where one allocator silently lost a target.
+        pf_targets = sorted(int(c["target_ue_id"]) for c in cells if c["allocator"] == "pf")
+        rr_targets = sorted(
+            int(c["target_ue_id"]) for c in cells if c["allocator"] == "round_robin"
+        )
+        assert pf_targets == rr_targets == [0, 1, 2, 3]
+
+        # The target_ue_id=0 cell on PF must have its shard counted
+        # (n_shards == 1), not absorbed into the RR list.
+        pf_ue0 = next(c for c in cells if c["allocator"] == "pf" and int(c["target_ue_id"]) == 0)
+        assert pf_ue0["n_shards"] == 1
+
 
 # ---------------------------------------------------------------------------
 # TestSelectiveDispatch -- runner's per-UE dispatch

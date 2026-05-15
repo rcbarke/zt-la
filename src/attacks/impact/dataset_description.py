@@ -283,8 +283,7 @@ def build_dataset_axes_table_rows(
             tier_coverage="A only",
             online_eligible="no",
             notes=(
-                "Multi-UE block only. Single-UE shards have allocator=null "
-                "in the scenario_tuple."
+                "Multi-UE block only. Single-UE shards have allocator=null in the scenario_tuple."
             ),
         )
     )
@@ -333,8 +332,7 @@ def build_dataset_axes_table_rows(
             tier_coverage="A only carries mobile_3kmh",
             online_eligible="partial",
             notes=(
-                "Stationary is the Tier-B online-eligible mode; mobile "
-                "scenarios are Tier-A only."
+                "Stationary is the Tier-B online-eligible mode; mobile scenarios are Tier-A only."
             ),
         )
     )
