@@ -11,14 +11,31 @@ CLI entry point that loads the Sprint 1-5 result tables under
   ``urban_canyon_multiue_mimo``. Three controller curves per panel
   for panels (a)-(c); six curves (3 controllers x 2 allocators) on
   panel (d).
-* Fig. 3(d) (preserved from Sprint 6): RUE family
+* Fig. 2 (Sprint 10 Phase B): per-Tier-B-channel three-way
+  controller separation under constant CSI bias. 1x3 grid (AWGN,
+  TDL-C, TDL-D) of the OLLA / vanilla SALAD / SALAD-with-CQI BLER
+  cliff curves under ``over_report`` across the full 0-30 dB
+  strength grid, with a bounded labeled saturation-knee window per
+  channel (AWGN: ``absorbing_barrier`` [18, 30]; TDL-C/TDL-D:
+  ``phase_transition`` [15, 16]).
+* Fig. 2 supplementary (Sprint 10 Phase B): RUE family
   (``rue_sched``, ``rue_good``, ``rue_waste``, ``delta_rue_good``)
-  across attack and defense. Sprint 10 Phase B rewrites this as
-  Fig. 2; until Phase B lands the Sprint 6 emission is the canonical.
+  across attack and defense. Cosmetic relocation of the
+  pre-Sprint-10 Fig. 3(d) -- the paper Sec. VI body cites Table 3
+  (Phase C) for per-cell RUE evidence, and the supplementary
+  figure stays available for reviewers.
+* Fig. 3(d) (preserved from Sprint 6): RUE family panel emitted
+  at the top-level ``fig_3d.{svg,pdf,png}`` for backwards
+  compatibility with the Sprint 6 integration tests.
 * Fig. 3(a) (Sprint 6, preserved as v95): BLER / outage vs tampering
   strength on the pre-Sprint-10 four-channel cube. Emitted into
   ``<output_dir>/v95/`` so the v95 bit-equality regression test
   continues to pass without disturbing the post-Sprint-10 figure set.
+* Fig. 3(d) (Sprint 6, preserved as v95): RUE family 2x2 grid
+  archived under ``<output_dir>/v95/``. Sprint 10 Phase B adds the
+  v95 archive emit so the bit-equality regression test continues
+  to pass after the top-level RUE figure is renamed to Fig. 2
+  supplementary.
 
 Fig. 3(b) (throughput-BLER tradeoff under defenses) and Fig. 3(c)
 (MCS / rank stability under oscillatory tampering) are Phase 8
@@ -29,7 +46,8 @@ stable across phases.
 
 Bit-equality contract
 ---------------------
-The Sprint-6 acceptance gate (extended in Sprint 10 Phase A) is::
+The Sprint-6 acceptance gate (extended in Sprint 10 Phase A and
+Phase B) is::
 
     scripts/10_make_paper_figures.py --check-bit-equality
 
@@ -44,9 +62,10 @@ flow is:
    tmp-dir and asserts SHA-256 equality against the previously
    emitted files.
 
-Both ``fig_1.svg`` (the Sprint 10 paper figure) and
-``v95/fig_3a.svg`` (the v95 regression anchor) are checked when the
-corresponding ``--skip-*`` flag is not passed.
+The bit-equality check covers ``fig_1.svg`` (Phase A), ``fig_2.svg``
+(Phase B), ``fig_2_supplementary.svg`` (Phase B), ``v95/fig_3a.svg``
+(Sprint 6 archive), and ``v95/fig_3d.svg`` (Phase B archive); each
+can be skipped via the corresponding ``--skip-*`` flag.
 
 Sprint 7's G3 gate consumes ``fig_metadata.json`` to verify the
 contract without re-rendering.
@@ -73,11 +92,18 @@ Usage
     --no-emit                   Do not emit; only run the
                                 bit-equality check (requires the
                                 figures already exist on disk).
-    --skip-fig-1                Skip the Sprint 10 Fig. 1 emit.
-                                The v95 fig_3a and Sprint 6 fig_3d
-                                still emit.
-    --skip-3d                   Skip Fig. 3(d). Other figures
-                                still emit.
+    --skip-fig-1                Skip the Sprint 10 Phase A Fig. 1
+                                emit.
+    --skip-fig-2                Skip the Sprint 10 Phase B Fig. 2
+                                emit (per-Tier-B-channel three-way
+                                separation).
+    --skip-fig-2-sup            Skip the Sprint 10 Phase B Fig. 2
+                                supplementary emit (RUE 2x2 grid
+                                at top level).
+    --skip-3d                   Skip the back-compat top-level Fig.
+                                3(d) emit. Other figures still emit.
+    --skip-3d-v95               Skip the Phase B v95 archive of Fig.
+                                3(d) under ``v95/``.
     --skip-v95                  Skip the v95 fig_3a archive emit.
                                 The post-Sprint-10 figure set still
                                 emits.
@@ -180,13 +206,44 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=(
             "Do not emit Fig. 1 (the Sprint 10 Phase A multi-metric "
             "attack-success signature catalog). Useful for iterative "
-            "work on Fig. 3(d)."
+            "work on Fig. 2 or Fig. 3(d)."
+        ),
+    )
+    parser.add_argument(
+        "--skip-fig-2",
+        action="store_true",
+        help=(
+            "Do not emit Fig. 2 (the Sprint 10 Phase B per-Tier-B-"
+            "channel three-way separation with saturation-knee "
+            "window). Useful for iterative work on the other figures."
+        ),
+    )
+    parser.add_argument(
+        "--skip-fig-2-sup",
+        action="store_true",
+        help=(
+            "Do not emit Fig. 2 supplementary (the Sprint 10 Phase "
+            "B RUE 2x2 grid relocated to the top level). The "
+            "per-cell RUE evidence is also carried in Table 3."
         ),
     )
     parser.add_argument(
         "--skip-3d",
         action="store_true",
-        help="Do not emit Fig. 3(d). Useful for iterative work on Fig. 1.",
+        help=(
+            "Do not emit the back-compat top-level Fig. 3(d). Useful "
+            "for iterative work on other figures; the Phase B v95 "
+            "archive and Fig. 2 supplementary still emit."
+        ),
+    )
+    parser.add_argument(
+        "--skip-3d-v95",
+        action="store_true",
+        help=(
+            "Do not emit the v95 archive of Fig. 3(d) under "
+            "``v95/``. Sprint 10 Phase B addition; the v95 archive "
+            "is needed only by the v95 bit-equality regression test."
+        ),
     )
     parser.add_argument(
         "--skip-v95",
@@ -236,6 +293,81 @@ def make_fig_1(
     from attacks.impact.figures import make_fig_1 as _make_fig_1
 
     return _make_fig_1(
+        input_dir=input_dir,
+        output_dir=output_dir,
+        formats=formats,
+    )
+
+
+def make_fig_2(
+    *,
+    input_dir: Path,
+    output_dir: Path,
+    formats: tuple[str, ...] = _DEFAULT_FORMATS,
+) -> dict[str, Any]:
+    """Emit the Sprint 10 Phase B Fig. 2 into ``output_dir``.
+
+    Thin pass-through to :func:`attacks.impact.figures.make_fig_2`.
+    The figure is the per-Tier-B-channel three-way controller
+    separation under constant CSI bias with a bounded labeled
+    saturation-knee window per channel. Kept as a CLI-script-level
+    shim so a downstream consumer can mock the figure generator at
+    the script boundary.
+    """
+    from attacks.impact.figures import make_fig_2 as _make_fig_2
+
+    return _make_fig_2(
+        input_dir=input_dir,
+        output_dir=output_dir,
+        formats=formats,
+    )
+
+
+def make_fig_2_supplementary(
+    *,
+    input_dir: Path,
+    output_dir: Path,
+    formats: tuple[str, ...] = _DEFAULT_FORMATS,
+) -> dict[str, Any]:
+    """Emit the Sprint 10 Phase B Fig. 2 supplementary into ``output_dir``.
+
+    Thin pass-through to
+    :func:`attacks.impact.figures.make_fig_2_supplementary`. The
+    figure is a cosmetic relocation of the pre-Sprint-10 Fig. 3(d)
+    RUE 2x2 grid (renamed for the post-Sprint-10 paper layout: the
+    paper Sec. VI body cites Table 3 for per-cell RUE evidence, and
+    the supplementary figure stays available for reviewers).
+    """
+    from attacks.impact.figures import (
+        make_fig_2_supplementary as _make_fig_2_supplementary,
+    )
+
+    return _make_fig_2_supplementary(
+        input_dir=input_dir,
+        output_dir=output_dir,
+        formats=formats,
+    )
+
+
+def make_fig_3d_v95(
+    *,
+    input_dir: Path,
+    output_dir: Path,
+    formats: tuple[str, ...] = _DEFAULT_FORMATS,
+) -> dict[str, Any]:
+    """Emit the v95 archive of Fig. 3(d) into ``output_dir/v95/``.
+
+    Thin pass-through to
+    :func:`attacks.impact.figures.make_fig_3d_v95`. The v95 figure
+    is the pre-Sprint-10 RUE 2x2 grid; it is preserved so the v95
+    bit-equality regression test continues to pass after Sprint 10
+    Phase B renames the top-level RUE figure to Fig. 2 supplementary.
+    The figure lands under a ``v95`` subdirectory of ``output_dir``
+    so it does not collide with the post-Sprint-10 figure set.
+    """
+    from attacks.impact.figures import make_fig_3d_v95 as _make_fig_3d_v95
+
+    return _make_fig_3d_v95(
         input_dir=input_dir,
         output_dir=output_dir,
         formats=formats,
@@ -320,8 +452,11 @@ def _check_bit_equality(
     input_dir: Path,
     formats: tuple[str, ...],
     skip_fig_1: bool,
+    skip_fig_2: bool,
+    skip_fig_2_sup: bool,
     skip_v95: bool,
     skip_3d: bool,
+    skip_3d_v95: bool,
     quiet: bool = False,
 ) -> tuple[bool, list[str]]:
     """Re-render figures into a tmpdir and assert SVG byte-equality.
@@ -331,17 +466,20 @@ def _check_bit_equality(
     are not checked (they are sensitive to matplotlib patch
     versions); only SVG bit-equality is the Sprint 7 G3 gate.
 
-    Sprint 10 Phase A widens the check to cover three figures:
+    Sprint 10 Phase A and Phase B widen the check to cover the
+    full post-Sprint-10 figure set:
 
-    * ``fig_1.svg`` (the post-Sprint-10 paper figure) -- skipped
-      when ``skip_fig_1`` is True.
-    * ``v95/fig_3a.svg`` (the v95 archive of the pre-Sprint-10
-      Fig. 3(a)) -- skipped when ``skip_v95`` is True. Lives one
-      level deep under ``canonical_dir/v95/`` so it does not
-      collide with the post-Sprint-10 figure set.
-    * ``fig_3d.svg`` (the Sprint 6 Fig. 3(d), preserved until
-      Sprint 10 Phase B replaces it with Fig. 2) -- skipped when
-      ``skip_3d`` is True.
+    * ``fig_1.svg`` (Sprint 10 Phase A) -- skipped via ``skip_fig_1``.
+    * ``fig_2.svg`` (Sprint 10 Phase B) -- skipped via ``skip_fig_2``.
+    * ``fig_2_supplementary.svg`` (Sprint 10 Phase B) -- skipped
+      via ``skip_fig_2_sup``.
+    * ``v95/fig_3a.svg`` (Sprint 6 archive) -- skipped via
+      ``skip_v95``. Lives one level deep under ``canonical_dir/v95/``
+      so it does not collide with the post-Sprint-10 figure set.
+    * ``v95/fig_3d.svg`` (Sprint 10 Phase B archive) -- skipped
+      via ``skip_3d_v95``. Same archive convention as fig_3a.
+    * ``fig_3d.svg`` (back-compat Sprint 6 top-level) -- skipped
+      via ``skip_3d``.
     """
     if "svg" not in formats:
         return True, ["[bit-equality] SVG not in --formats; cannot run bit-equality check."]
@@ -350,15 +488,21 @@ def _check_bit_equality(
         return False, [f"canonical_dir does not exist: {canonical_dir}"]
 
     mismatches: list[str] = []
-    # List of (relative_path_under_canonical_dir, relative_path_under_tmp_out)
-    # for each figure to check. The tmp-out path mirrors the canonical
-    # path (e.g. v95/fig_3a.svg is re-rendered into <tmp>/v95/fig_3a.svg)
+    # List of relative paths under canonical_dir for each figure to
+    # check. The tmp-out path mirrors the canonical path (e.g.
+    # v95/fig_3a.svg is re-rendered into <tmp>/v95/fig_3a.svg)
     # because the figure builder owns its own subdir convention.
     expected_files: list[str] = []
     if not skip_fig_1:
         expected_files.append("fig_1.svg")
+    if not skip_fig_2:
+        expected_files.append("fig_2.svg")
+    if not skip_fig_2_sup:
+        expected_files.append("fig_2_supplementary.svg")
     if not skip_v95:
         expected_files.append("v95/fig_3a.svg")
+    if not skip_3d_v95:
+        expected_files.append("v95/fig_3d.svg")
     if not skip_3d:
         expected_files.append("fig_3d.svg")
     for fname in expected_files:
@@ -375,8 +519,14 @@ def _check_bit_equality(
         tmp_out = Path(tmpdir)
         if not skip_fig_1:
             make_fig_1(input_dir=input_dir, output_dir=tmp_out, formats=("svg",))
+        if not skip_fig_2:
+            make_fig_2(input_dir=input_dir, output_dir=tmp_out, formats=("svg",))
+        if not skip_fig_2_sup:
+            make_fig_2_supplementary(input_dir=input_dir, output_dir=tmp_out, formats=("svg",))
         if not skip_v95:
             make_fig_3a_v95(input_dir=input_dir, output_dir=tmp_out, formats=("svg",))
+        if not skip_3d_v95:
+            make_fig_3d_v95(input_dir=input_dir, output_dir=tmp_out, formats=("svg",))
         if not skip_3d:
             make_fig_3d(input_dir=input_dir, output_dir=tmp_out, formats=("svg",))
 
@@ -423,8 +573,11 @@ def _build_sources_record(
     *,
     input_dir: Path,
     skip_fig_1: bool,
+    skip_fig_2: bool,
+    skip_fig_2_sup: bool,
     skip_v95: bool,
     skip_3d: bool,
+    skip_3d_v95: bool,
 ) -> dict[str, dict[str, Any]]:
     """Walk the input directory and record per-source SHA-256s.
 
@@ -489,12 +642,15 @@ def _build_sources_record(
 
     # Annotate skipped figures so the metadata records the user's
     # intent, not just the file presence.
-    if skip_fig_1 or skip_v95 or skip_3d:
+    if any([skip_fig_1, skip_fig_2, skip_fig_2_sup, skip_v95, skip_3d, skip_3d_v95]):
         sources["__build_options"] = {
             "filename": "__build_options",
             "skip_fig_1": bool(skip_fig_1),
+            "skip_fig_2": bool(skip_fig_2),
+            "skip_fig_2_sup": bool(skip_fig_2_sup),
             "skip_v95": bool(skip_v95),
             "skip_3d": bool(skip_3d),
+            "skip_3d_v95": bool(skip_3d_v95),
         }
     return sources
 
@@ -511,9 +667,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     skip_fig_1 = bool(args.skip_fig_1)
+    skip_fig_2 = bool(args.skip_fig_2)
+    skip_fig_2_sup = bool(args.skip_fig_2_sup)
     # --skip-3a is the deprecated alias for --skip-v95; OR them.
     skip_v95 = bool(args.skip_v95) or bool(args.skip_3a)
     skip_3d = bool(args.skip_3d)
+    skip_3d_v95 = bool(args.skip_3d_v95)
 
     if not input_dir.is_dir():
         print(
@@ -553,6 +712,67 @@ def main(argv: list[str] | None = None) -> int:
                     f"[10_make_paper_figures] Fig 1 emitted "
                     f"({r1['n_curves']} curves) -> {output_dir}"
                 )
+        if not skip_fig_2:
+            try:
+                r2 = make_fig_2(
+                    input_dir=input_dir,
+                    output_dir=output_dir,
+                    formats=formats,
+                )
+            except FileNotFoundError as exc:
+                print(
+                    f"[10_make_paper_figures] missing input for Fig 2: {exc}",
+                    file=sys.stderr,
+                )
+                return 2
+            figures_record["fig_2"] = {
+                fmt: {
+                    "filename": r2["paths"][fmt].name,
+                    "sha256": r2["sha256"][fmt],
+                }
+                for fmt in r2["paths"]
+            }
+            n_curves_total += int(r2["n_curves"])
+            if not args.quiet:
+                # Surface the per-channel knee classifications so a
+                # human running the driver gets immediate confirmation
+                # the saturation regimes match the paper-Sec.-VI prose.
+                knee_summary = ", ".join(
+                    f"{ch}={k.label}[{k.lower:g},{k.upper:g}]"
+                    for ch, k in r2.get("knees", {}).items()
+                )
+                print(
+                    f"[10_make_paper_figures] Fig 2 emitted "
+                    f"({r2['n_curves']} curves) -> {output_dir}"
+                )
+                if knee_summary:
+                    print(f"[10_make_paper_figures] Fig 2 knees: {knee_summary}")
+        if not skip_fig_2_sup:
+            try:
+                r2sup = make_fig_2_supplementary(
+                    input_dir=input_dir,
+                    output_dir=output_dir,
+                    formats=formats,
+                )
+            except FileNotFoundError as exc:
+                print(
+                    f"[10_make_paper_figures] missing input for Fig 2 sup: {exc}",
+                    file=sys.stderr,
+                )
+                return 2
+            figures_record["fig_2_supplementary"] = {
+                fmt: {
+                    "filename": r2sup["paths"][fmt].name,
+                    "sha256": r2sup["sha256"][fmt],
+                }
+                for fmt in r2sup["paths"]
+            }
+            n_curves_total += int(r2sup["n_curves"])
+            if not args.quiet:
+                print(
+                    f"[10_make_paper_figures] Fig 2 sup emitted "
+                    f"({r2sup['n_curves']} curves) -> {output_dir}"
+                )
         if not skip_v95:
             try:
                 r3a = make_fig_3a_v95(
@@ -585,6 +805,33 @@ def main(argv: list[str] | None = None) -> int:
                 print(
                     f"[10_make_paper_figures] v95 Fig 3(a) emitted "
                     f"({r3a['n_curves']} curves) -> {output_dir}/v95/"
+                )
+        if not skip_3d_v95:
+            try:
+                r3d_v95 = make_fig_3d_v95(
+                    input_dir=input_dir,
+                    output_dir=output_dir,
+                    formats=formats,
+                )
+            except FileNotFoundError as exc:
+                print(
+                    f"[10_make_paper_figures] missing input for v95 Fig 3d: {exc}",
+                    file=sys.stderr,
+                )
+                return 2
+            figures_record["fig_3d_v95"] = {
+                fmt: {
+                    "filename": r3d_v95["paths"][fmt].name,
+                    "subdir": "v95",
+                    "sha256": r3d_v95["sha256"][fmt],
+                }
+                for fmt in r3d_v95["paths"]
+            }
+            n_curves_total += int(r3d_v95["n_curves"])
+            if not args.quiet:
+                print(
+                    f"[10_make_paper_figures] v95 Fig 3(d) emitted "
+                    f"({r3d_v95['n_curves']} curves) -> {output_dir}/v95/"
                 )
         if not skip_3d:
             try:
@@ -622,21 +869,37 @@ def main(argv: list[str] | None = None) -> int:
         sources = _build_sources_record(
             input_dir=input_dir,
             skip_fig_1=skip_fig_1,
+            skip_fig_2=skip_fig_2,
+            skip_fig_2_sup=skip_fig_2_sup,
             skip_v95=skip_v95,
             skip_3d=skip_3d,
+            skip_3d_v95=skip_3d_v95,
         )
         notes: list[str] = []
         if skip_fig_1:
             notes.append("Fig 1 skipped via --skip-fig-1")
+        if skip_fig_2:
+            notes.append("Fig 2 skipped via --skip-fig-2")
+        if skip_fig_2_sup:
+            notes.append("Fig 2 supplementary skipped via --skip-fig-2-sup")
         if skip_v95:
             notes.append("v95 Fig 3(a) archive skipped via --skip-v95")
         if skip_3d:
             notes.append("Fig 3(d) skipped via --skip-3d")
+        if skip_3d_v95:
+            notes.append("v95 Fig 3(d) archive skipped via --skip-3d-v95")
         notes.append("Fig 3(b) reserved for Phase 8 (PPO-ZT-LA dependency)")
         notes.append("Fig 3(c) reserved for Phase 8 (PPO-ZT-LA dependency)")
         notes.append(
             "Sprint 10 Phase A: Fig 1 supersedes the pre-Sprint-10 Fig 3(a); "
             "the latter is preserved as the v95 archive at v95/fig_3a.*"
+        )
+        notes.append(
+            "Sprint 10 Phase B: Fig 2 is the per-Tier-B-channel three-way "
+            "separation with bounded labeled saturation-knee window; "
+            "Fig 2 supplementary relocates the pre-Sprint-10 Fig 3(d) "
+            "RUE 2x2 grid; the pre-Sprint-10 Fig 3(d) is also preserved "
+            "as the v95 archive at v95/fig_3d.*"
         )
         meta_path = emit_fig_metadata(
             output_dir,
@@ -654,8 +917,11 @@ def main(argv: list[str] | None = None) -> int:
             input_dir=input_dir,
             formats=formats,
             skip_fig_1=skip_fig_1,
+            skip_fig_2=skip_fig_2,
+            skip_fig_2_sup=skip_fig_2_sup,
             skip_v95=skip_v95,
             skip_3d=skip_3d,
+            skip_3d_v95=skip_3d_v95,
             quiet=args.quiet,
         )
         if not ok:
