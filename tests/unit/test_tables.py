@@ -563,7 +563,7 @@ def test_extract_discussion_metrics_anchor_and_histogram() -> None:
         per_attack_bundle=per_attack,
     )
 
-    assert dm["schema_version"] == "p4s10.v1"
+    assert dm["schema_version"] == "p4s10d.v1"
     assert dm["boccuzzi_rue_sched_calibration_anchor"]["rue_sched_mean"] == 0.4091
     assert dm["flat_cell_verdict_histogram"]["harq_path_invariant"] == 1
     assert dm["vanilla_salad_immunity_extent"]["n_verdicts"] == 1

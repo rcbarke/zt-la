@@ -57,9 +57,9 @@
 | urban_canyon_multiue | cqi_sinr_bias | over_report | strength_db=9.00 | olla | 0.9893 [0.9857, 0.9929] | 0.9893 | 96.99 | 751.5 | -- | -- | -- | -- | -- |
 | urban_canyon_multiue | cqi_sinr_bias | over_report | strength_db=9.00 | salad | 0.1071 [0.1071, 0.1071] | 0.1071 | 19.19 | 0.0 | -- | -- | -- | -- | -- |
 | urban_canyon_multiue | cqi_sinr_bias | over_report | strength_db=9.00 | salad_cqi | 0.2107 [0.2071, 0.2143] | 0.2107 | 37.19 | 751.5 | -- | -- | -- | -- | -- |
-| urban_canyon_multiue | oscillatory | oscillatory | amplitude_db=9.00 | olla | 0.0286 [0.0214, 0.0357] | 0.0286 | 48.17 | 0.0 | -- | -- | -- | -- | -- |
-| urban_canyon_multiue | oscillatory | oscillatory | amplitude_db=9.00 | salad | 0.1071 [0.1071, 0.1071] | 0.1071 | 19.19 | 0.0 | -- | -- | -- | -- | -- |
-| urban_canyon_multiue | oscillatory | oscillatory | amplitude_db=9.00 | salad_cqi | 0.0857 [0.0786, 0.0929] | 0.0857 | 35.19 | 0.0 | -- | -- | -- | -- | -- |
+| urban_canyon_multiue | oscillatory | oscillatory | amplitude_db=9.00 | olla | 0.0336 [0.0157, 0.0486] | 0.0336 | 46.25 | 20.4 | -- | -- | -- | -- | -- |
+| urban_canyon_multiue | oscillatory | oscillatory | amplitude_db=9.00 | salad | 0.1021 [0.0757, 0.1286] | 0.1021 | 19.44 | 0.0 | -- | -- | -- | -- | -- |
+| urban_canyon_multiue | oscillatory | oscillatory | amplitude_db=9.00 | salad_cqi | 0.0814 [0.0757, 0.0886] | 0.0814 | 33.62 | 18.8 | -- | -- | -- | -- | -- |
 | urban_canyon_multiue | targeted_tail | targeted_tail | strength_db=9.00 | n/a (out of cube scope) (Sprint 9.5 superseded lockstep targeted_tail with per-UE selective-attacker convention) | -- | -- | -- | -- | -- | -- | -- | -- | -- |
 | urban_canyon_multiue | spatial_harq_harq | harq_tamper | p_flip=0.25 | olla | 0.0036 [0.0000, 0.0071] | 0.0036 | 44.55 | 748.0 | -- | -- | -- | -- | -- |
 | urban_canyon_multiue | spatial_harq_harq | harq_tamper | p_flip=0.25 | salad | 0.0821 [0.0714, 0.0929] | 0.0821 | 7.89 | 751.0 | -- | -- | -- | -- | -- |
@@ -69,6 +69,6 @@
 | urban_canyon_multiue_mimo | oscillatory | oscillatory | amplitude_db=9.00 | n/a (out of cube scope) (rank-2 MIMO channel exists for spatial RI/PMI surface; CSI-only attacks not exercised) | -- | -- | -- | -- | -- | -- | -- | -- | -- |
 | urban_canyon_multiue_mimo | targeted_tail | targeted_tail | strength_db=9.00 | n/a (out of cube scope) (rank-2 MIMO channel exists for spatial RI/PMI surface; CSI-only attacks not exercised) | -- | -- | -- | -- | -- | -- | -- | -- | -- |
 | urban_canyon_multiue_mimo | spatial_harq_harq | harq_tamper | p_flip=0.25 | n/a (out of cube scope) (harq_tamper covered on rank-1 multi-UE channel (Table 2); MIMO row not in cube) | -- | -- | -- | -- | -- | -- | -- | -- | -- |
-| urban_canyon_multiue_mimo | spatial_harq_ri | ri_inflate | strength=3.00 | olla | -- | -- | -- | -- | -- | -- | -- | -- | -- |
-| urban_canyon_multiue_mimo | spatial_harq_ri | ri_inflate | strength=3.00 | salad | -- | -- | -- | -- | -- | -- | -- | -- | -- |
-| urban_canyon_multiue_mimo | spatial_harq_ri | ri_inflate | strength=3.00 | salad_cqi | -- | -- | -- | -- | -- | -- | -- | -- | -- |
+| urban_canyon_multiue_mimo | spatial_harq_ri | ri_inflate | strength=3.00 | olla | 0.6889 [0.4096, 0.9632] | 0.6889 | 16.82 | 747.4 | -- | -- | -- | -- | -- |
+| urban_canyon_multiue_mimo | spatial_harq_ri | ri_inflate | strength=3.00 | salad | 0.6611 [0.3432, 0.9632] | 0.6611 | 5.58 | 747.1 | -- | -- | -- | -- | -- |
+| urban_canyon_multiue_mimo | spatial_harq_ri | ri_inflate | strength=3.00 | salad_cqi | 0.6352 [0.3068, 0.9614] | 0.6352 | 8.10 | 747.0 | -- | -- | -- | -- | -- |

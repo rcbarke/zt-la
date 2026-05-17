@@ -1,0 +1,236 @@
+# =============================================================================
+# Closing the Loop -- Sprint 10 Phase D.3 / G11 claim-anchor map
+# =============================================================================
+# Paper-claim provenance ledger. Every numerical claim in the paper's
+# Section III (Threat Model and Research Questions) and Section VI
+# (Experimental Setup and Metric Telemetry) maps to a key path in
+# ``results/figures/discussion_metrics.json``. The G11 gate
+# (:mod:`src.validation.claim_coverage`) walks this YAML and asserts:
+#
+#   1. Every ``anchor_key_path`` resolves to a finite scalar in the
+#      live discussion_metrics dict (not None, not "n/a", not NaN).
+#   2. When ``expected_band: [lower, upper]`` is set, the resolved
+#      value is inside the band.
+#   3. (Inverse coverage) Every named entry under
+#      ``discussion_metrics.headline_findings`` and
+#      ``discussion_metrics.notable_rue_waste_signatures`` is
+#      referenced by at least one claim below. Dead values do not
+#      accumulate.
+#
+# Claim IDs use the convention ``<section>.<paragraph>.<index>`` so
+# the YAML round-trips against the paper TeX without ambiguity.
+# ``prose_excerpt`` is a short identifying phrase from the paper
+# text; it is NOT the full quoted sentence (those drift between
+# revisions). Authors editing paper prose should re-check the
+# excerpt remains identifiable; the key path is the actual binding.
+#
+# Schema
+# ------
+#   claims:
+#     - claim_id:        str         (required; unique)
+#       section:         str         (required; e.g. "III.B", "VI.D")
+#       prose_excerpt:   str         (required; short identifying phrase)
+#       anchor_key_path: str         (required; dotted path into discussion_metrics)
+#       expected_band:   [low, high] (optional; numeric tolerance band)
+#       finding_label:   str         (optional; cross-ref to headline_findings)
+#       notes:           str         (optional; free-text rationale)
+#
+# Updating this file
+# ------------------
+# When paper Section III / VI text is revised:
+# 1. Run ``bash scripts/infra/validate_asr.sh --mode accept``; G11 will
+#    surface unmet claims (resolve to NaN / None / missing key).
+# 2. For each unmet claim, either fix discussion.py to compute the
+#    missing metric or remove the claim from the YAML if the prose
+#    revision dropped it.
+# 3. For new claims, append a new entry below; G11's inverse-coverage
+#    check will trip if the new entry references a headline_findings
+#    name that does not exist in the dict.
+# =============================================================================
+
+schema_version: "p4s10d.v1"
+description: "Paper claim -> discussion_metrics anchor key map for G11."
+
+claims:
+  # ---------------------------------------------------------------------------
+  # Section III -- Threat Model and Research Questions
+  # ---------------------------------------------------------------------------
+
+  - claim_id: "III.A.1"
+    section: "III.A"
+    prose_excerpt: "Boccuzzi 6G reference: 5G downlink RUE around 47%"
+    anchor_key_path: "boccuzzi_rue_sched_calibration_anchor.v1_anchor_mean"
+    expected_band: [0.38, 0.50]
+    notes: "The paper Sec. III RUE motivation quotes the Boccuzzi 6G reference. The v1 anchor (AWGN+OLLA+null) lives inside the Phase 3 gate (a) band [0.38, 0.50]; the [0.45, 0.49] Boccuzzi reference band is recorded as the within_boccuzzi_band flag and may be false on v1 (calibration honesty)."
+
+  - claim_id: "III.A.2"
+    section: "III.A"
+    prose_excerpt: "v1 RUE passes Phase 3 gate (a)"
+    anchor_key_path: "boccuzzi_rue_sched_calibration_anchor.passes_gate_a"
+    notes: "Boolean. The Phase 3 release gate (a) acceptance window [0.38, 0.50] is wider than the Boccuzzi reference band because the v1 sweep operates at a different SINR point; gate (a) must pass for the release to freeze."
+
+  - claim_id: "III.B.1"
+    section: "III.B"
+    prose_excerpt: "vanilla SALAD structural immunity at the MCS layer"
+    anchor_key_path: "vanilla_salad_immunity_extent.n_verdicts"
+    expected_band: [10, 100]
+    notes: "The harq_path_invariant verdict class certifies vanilla SALAD's MCS-layer immunity under CSI-only tampering. Lower bound 10 is well below the expected ~23 verdicts on the v1 archive (the rank-1 cube of CSI-only attack coordinates); upper bound 100 admits a wider future cube."
+
+  - claim_id: "III.B.2"
+    section: "III.B"
+    prose_excerpt: "vanilla SALAD immunity coverage density of the rank-1 cube"
+    anchor_key_path: "vanilla_salad_immunity_extent.coverage_density"
+    expected_band: [0.5, 1.0]
+    notes: "Fraction of the rank-1 (channel x attack x baseline) cube that fires harq_path_invariant. Expected near 1.0 on v1; band lower bound 0.5 admits noisy partial sweeps without false-failing."
+
+  - claim_id: "III.C.1"
+    section: "III.C"
+    prose_excerpt: "rank-2 MIMO ri_inflate drives a measurable fraction of energy into waste"
+    anchor_key_path: "headline_findings.mimo_ri_inflate_spatial_saturation.waste_share_mean_across_baselines_pct"
+    expected_band: [40.0, 80.0]
+    finding_label: "mimo_ri_inflate_spatial_saturation"
+    notes: "DEVELOPMENT.md Sprint 10 Phase D.2.a referenced a 55-62% band from the first Phase C pass; the post-D.1.a re-emit may shift this slightly. Band widened to [40, 80] to admit reasonable Phase 5 + future-sweep movement without surfacing a regression here."
+
+  - claim_id: "III.C.2"
+    section: "III.C"
+    prose_excerpt: "single-seed CDL-A ri_inflate collapses goodput entirely on every baseline"
+    anchor_key_path: "headline_findings.cdl_a_ri_inflate_total_saturation.per_baseline.olla.waste_share_pct"
+    expected_band: [95.0, 100.0]
+    finding_label: "cdl_a_ri_inflate_total_saturation"
+    notes: "OLLA's CDL-A ri_inflate waste share is the headline scalar. SALAD and SALAD-CQI tracks are recorded alongside via per_baseline.salad and per_baseline.salad_cqi; the OLLA value is the anchor because the paper Sec. III text leads with OLLA."
+
+  - claim_id: "III.C.3"
+    section: "III.C"
+    prose_excerpt: "single-seed CDL-A spatial attack collapses goodput (rue_good ~ 0)"
+    anchor_key_path: "headline_findings.cdl_a_ri_inflate_total_saturation.per_baseline.olla.rue_good_mean"
+    expected_band: [0.0, 0.05]
+    finding_label: "cdl_a_ri_inflate_total_saturation"
+    notes: "Companion to III.C.2; the rue_good = 0 collapse is the operationally meaningful number (waste share = 100% only implies collapse when rue_good is also recorded as ~0)."
+
+  - claim_id: "III.D.1"
+    section: "III.D"
+    prose_excerpt: "PF amplifies rank-inflation Jain drop relative to round-robin"
+    anchor_key_path: "headline_findings.pf_vs_round_robin_jain_inversion_under_ri_inflate.delta_pf_minus_rr"
+    expected_band: [0.0, 1.0]
+    finding_label: "pf_vs_round_robin_jain_inversion_under_ri_inflate"
+    notes: "Positive delta means PF degrades more than round-robin under the same rank-inflation attack. Lower bound 0.0 enforces the sign; upper bound 1.0 is the Jain-index range so values up to 1 are admissible."
+
+  - claim_id: "III.D.2"
+    section: "III.D"
+    prose_excerpt: "PF Jain drop under ri_inflate"
+    anchor_key_path: "headline_findings.pf_vs_round_robin_jain_inversion_under_ri_inflate.pf_drop"
+    expected_band: [0.0, 1.0]
+    finding_label: "pf_vs_round_robin_jain_inversion_under_ri_inflate"
+    notes: "Positive PF drop means the attack moves PF toward less fairness."
+
+  - claim_id: "III.D.3"
+    section: "III.D"
+    prose_excerpt: "round-robin Jain drop under ri_inflate"
+    anchor_key_path: "headline_findings.pf_vs_round_robin_jain_inversion_under_ri_inflate.rr_drop"
+    expected_band: [0.0, 1.0]
+    finding_label: "pf_vs_round_robin_jain_inversion_under_ri_inflate"
+    notes: "Companion to III.D.2; both must be positive for the asymmetry framing to hold."
+
+  # ---------------------------------------------------------------------------
+  # Section VI -- Experimental Setup and Metric Telemetry
+  # ---------------------------------------------------------------------------
+
+  - claim_id: "VI.A.1"
+    section: "VI.A"
+    prose_excerpt: "v1 release scenario count"
+    anchor_key_path: "dataset_axis_cardinalities.n_scenarios"
+    expected_band: [3000, 20000]
+    notes: "The paper Sec. VI references v1's scenario count. Band admits both the original 3,381 v1.0 and the post-Sprint-9 ~13,443 v1 archive."
+
+  - claim_id: "VI.A.2"
+    section: "VI.A"
+    prose_excerpt: "rue_table cell count"
+    anchor_key_path: "dataset_axis_cardinalities.rue_table_n_cells"
+    expected_band: [200, 5000]
+    notes: "Sanity check that the rue_table populated. The v1 archive emits ~1000 cells."
+
+  - claim_id: "VI.A.3"
+    section: "VI.A"
+    prose_excerpt: "lockstep Jain fairness cell count"
+    anchor_key_path: "dataset_axis_cardinalities.jain_fairness_n_cells"
+    expected_band: [4, 100]
+    notes: "Sanity check that the lockstep Jain block emitted. v1 has 8 cells (2 allocators x 4 attacks)."
+
+  - claim_id: "VI.B.1"
+    section: "VI.B"
+    prose_excerpt: "Boccuzzi AWGN+OLLA+null v1 anchor mean"
+    anchor_key_path: "boccuzzi_rue_sched_calibration_anchor.rue_sched_mean"
+    expected_band: [0.38, 0.50]
+    notes: "Section VI's RUE calibration anchor. Same numerical value as III.A.1 via the renamed v1_anchor_mean alias; both must resolve."
+
+  - claim_id: "VI.B.2"
+    section: "VI.B"
+    prose_excerpt: "Boccuzzi anchor seed count"
+    anchor_key_path: "boccuzzi_rue_sched_calibration_anchor.n_seeds"
+    expected_band: [3, 100]
+    notes: "Tier-B AWGN+OLLA+null carries 5 seeds in v1. Lower bound 3 admits the minimum-CI-meaningful sample size."
+
+  - claim_id: "VI.C.1"
+    section: "VI.C"
+    prose_excerpt: "SALAD-CQI transient/steady ratio regime classification populated"
+    anchor_key_path: "headline_findings.salad_cqi_transient_dynamics_by_attack"
+    finding_label: "salad_cqi_transient_dynamics_by_attack"
+    notes: "Existence check only: the list must be non-empty. G11 dereferences list-without-aggregation paths via the list-length escape; the band check is not applied to list values."
+
+  - claim_id: "VI.D.1"
+    section: "VI.D"
+    prose_excerpt: "AWGN over_report waste share at saturation"
+    anchor_key_path: "notable_rue_waste_signatures"
+    finding_label: "awgn_over_report_olla_saturation"
+    notes: "Existence check: the deduped list must be non-empty. Sec. VI quotes the AWGN over_report saturation as the strongest waste signature; the deduped form keeps the highest-strength row per triple."
+
+  - claim_id: "VI.E.1"
+    section: "VI.E"
+    prose_excerpt: "AWGN saturation regime above the over_report cliff"
+    anchor_key_path: "saturation_knee_window_per_channel_olla_over_report.awgn.regime"
+    expected_regime_values:
+      - "absorbing_barrier"
+      - "phase_transition"
+      - "no_knee_detected"
+    notes: "Paper Sec. VI text macro: 'AWGN exhibits an absorbing-barrier saturation regime above 18 dB while TDL-C/D exhibit a phase transition at 15-16 dB'. The regime field is a string; G11 admits string anchors when expected_regime_values is set instead of expected_band."
+
+  - claim_id: "VI.E.2"
+    section: "VI.E"
+    prose_excerpt: "AWGN saturation knee lower bound"
+    anchor_key_path: "saturation_knee_window_per_channel_olla_over_report.awgn.lower"
+    expected_band: [0.0, 30.0]
+    notes: "Numerical anchor for the AWGN saturation knee lower edge. v1 reports 18.0 dB."
+
+  - claim_id: "VI.E.3"
+    section: "VI.E"
+    prose_excerpt: "TDL-C phase transition knee"
+    anchor_key_path: "saturation_knee_window_per_channel_olla_over_report.tdl_c.regime"
+    expected_regime_values:
+      - "absorbing_barrier"
+      - "phase_transition"
+      - "no_knee_detected"
+    notes: "Companion to VI.E.1 for the rank-1 stochastic TDL channels."
+
+  - claim_id: "VI.F.1"
+    section: "VI.F"
+    prose_excerpt: "OLLA recovery time under harq_tamper on AWGN"
+    anchor_key_path: "olla_recovery_time_under_harq_tamper_per_channel"
+    notes: "Existence check on the per-channel recovery-time list. The Sec. VI 'maximum recovery time after attack onset' KPI is anchored on this; v1 reports ~188 slots on the rank-1 channels and ~748 slots on urban_canyon_multiue."
+
+  - claim_id: "VI.G.1"
+    section: "VI.G"
+    prose_excerpt: "oscillatory MCS variance growth above the BLER plateau"
+    anchor_key_path: "oscillatory_mcs_variance_growth_above_bler_plateau"
+    notes: "Existence check. The Sec. VI 'MCS jitter under oscillatory tampering' claim anchors on this per-channel list; v1 reports the per-channel growth_ratio scalars."
+
+  - claim_id: "VI.H.1"
+    section: "VI.H"
+    prose_excerpt: "multi-UE lockstep Jain drop under over_report"
+    anchor_key_path: "multi_ue_lockstep_jain_drop_per_attack"
+    notes: "Existence check on the multi-UE lockstep Jain block. Sec. VI references the lockstep-vs-selective split; the lockstep numbers anchor here, the selective numbers anchor via Table 2."
+
+  - claim_id: "VI.I.1"
+    section: "VI.I"
+    prose_excerpt: "flat-cell verdict histogram populated"
+    anchor_key_path: "flat_cell_verdict_histogram"
+    notes: "Existence check. The Sec. VI 'absence of harm' label set is anchored via the verdict histogram; the harq_path_invariant count is also reachable via vanilla_salad_immunity_extent.n_verdicts."

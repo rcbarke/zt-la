@@ -518,6 +518,8 @@ def load_per_attack_metrics_dir(per_attack_dir: Path) -> dict[str, Any]:
             "files":      [{"filename": ..., "sha256": ...,
                             "payload": <parsed file>}, ...],
             "by_triple":  {(channel, family, baseline): <payload>},
+            "by_cell":    {(channel, attack, baseline, strength_field,
+                           strength_value, allocator | None): <cell>},
             "source_sha256": <sha256 of index.json on disk>,
         }
 
@@ -527,6 +529,18 @@ def load_per_attack_metrics_dir(per_attack_dir: Path) -> dict[str, Any]:
     one file per. SHA-256s are recomputed from the on-disk bytes
     (not trusted from the index) so the loader fails fast if the
     files have drifted from the index.
+
+    Sprint 10 Phase D.1.a -- ``by_cell`` map
+    ----------------------------------------
+    ``by_cell`` is a 6-tuple keyed map admitting the ``allocator``
+    axis the Phase D.1.a selective MIMO rows populate. The 6-tuple
+    is ``(channel, attack, baseline, strength_field,
+    strength_value, allocator)`` where ``allocator`` is ``None`` on
+    the single-UE / lockstep rows (the pre-Sprint-10 row shape) and
+    a string (``"pf"`` or ``"round_robin"``) on the Sprint-10
+    selective per-UE rows. Mirrors the ``by_cell`` shape on
+    :func:`load_rue_table` so Table 1's MIMO ``ri_inflate`` lookup
+    can use the same allocator-aware selection pattern Table 3 uses.
 
     Raises
     ------
@@ -549,6 +563,7 @@ def load_per_attack_metrics_dir(per_attack_dir: Path) -> dict[str, Any]:
 
     files: list[dict[str, Any]] = []
     by_triple: dict[tuple[str, str, str], dict[str, Any]] = {}
+    by_cell: dict[tuple[str, str, str, str, float, str | None], dict[str, Any]] = {}
     for record in sorted(index_payload.get("files", []), key=lambda r: r["filename"]):
         filename = record["filename"]
         path = per_attack_dir / filename
@@ -575,11 +590,27 @@ def load_per_attack_metrics_dir(per_attack_dir: Path) -> dict[str, Any]:
             payload["baseline"],
         )
         by_triple[triple] = payload
+        # Sprint 10 Phase D.1.a: populate the 6-tuple by_cell map.
+        # Pre-Sprint-10 archives carry cells without an ``allocator``
+        # field; ``cell.get("allocator")`` returns ``None`` for them
+        # and the key falls through to the canonical 6-tuple slot.
+        for cell in payload.get("cells", []):
+            alloc = cell.get("allocator")
+            key = (
+                str(cell.get("channel", payload["channel"])),
+                str(cell.get("attack", "")),
+                str(cell.get("baseline", payload["baseline"])),
+                str(cell.get("strength_field", "")),
+                float(cell.get("strength_value", 0.0)),
+                str(alloc) if alloc is not None else None,
+            )
+            by_cell[key] = cell
 
     return {
         "index": index_payload,
         "files": files,
         "by_triple": by_triple,
+        "by_cell": by_cell,
         "source_sha256": index_sha,
     }
 

@@ -23,6 +23,14 @@ The v1 sweep is partitioned into two mutually exclusive tiers. Tier B is the SRK
 
 The v1 archive is partitioned into the following blocks (scenario counts shown reflect the materialized manifest):
 
+\begin{itemize}
+\item tier\_a: tier=A, channels=4, attacks=9, baselines=3, num\_ues=1, allocators=1, traffic=2, mobility=2, scenarios=?
+\item tier\_a\_multiue: tier=A, channels=1, attacks=4, baselines=3, num\_ues=4, allocators=2, traffic=1, mobility=1, scenarios=?
+\item tier\_a\_multiue\_selective\_csi: tier=A, channels=1, attacks=3, baselines=3, num\_ues=4, allocators=2, traffic=1, mobility=1, scenarios=?
+\item tier\_a\_multiue\_selective\_spatial: tier=A, channels=1, attacks=2, baselines=3, num\_ues=4, allocators=2, traffic=1, mobility=1, scenarios=?
+\item tier\_b: tier=B, channels=3, attacks=6, baselines=3, num\_ues=1, allocators=1, traffic=1, mobility=1, scenarios=?
+\item tier\_b\_mimo: tier=B, channels=2, attacks=3, baselines=3, num\_ues=1, allocators=1, traffic=1, mobility=1, scenarios=?
+\end{itemize}
 
 Documented gaps and their evidence-coverage path:
 

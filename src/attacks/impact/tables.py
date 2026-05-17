@@ -40,6 +40,7 @@ References
 from __future__ import annotations
 
 import csv
+import dataclasses
 import io
 import math
 from dataclasses import dataclass
@@ -321,7 +322,33 @@ def _select_cell(
     strength_value: float,
     tol: float = 1e-9,
 ) -> dict[str, Any] | None:
-    """Find the per-attack-metrics cell at the requested coordinate."""
+    """Find the per-attack-metrics cell at the requested coordinate.
+
+    Sprint 10 Phase D.1.a -- MIMO allocator-aware selection
+    -------------------------------------------------------
+    Per-attack-metrics cells on ``urban_canyon_multiue_mimo`` carry
+    an ``allocator`` field (``"pf"`` or ``"round_robin"``) populated
+    by the selective MIMO emit path. When that path runs, the cells
+    list contains one cell per allocator at the same coordinate.
+    The pre-Sprint-10 lookup returned the lex-first match (which
+    silently dropped one of the two allocators). The fix mirrors
+    :func:`_select_table_3_cell` in this module:
+
+    * Canonical first: return the cell whose ``allocator is None``
+      (single-UE / lockstep rows; the pre-Sprint-10 shape). This
+      hits every non-MIMO row unchanged.
+    * Fallback: collect all allocator-keyed cells at the coordinate
+      and return the PF/RR-averaged composite via
+      :func:`_average_per_attack_cells_across_allocators` so the
+      Table 1 row reflects the combined MIMO measurement.
+
+    A single allocator-keyed cell round-trips unchanged through the
+    averager.
+    """
+    # Try the canonical (no-allocator) match first; this hits every
+    # pre-Sprint-10 single-UE / lockstep row.
+    canonical: list[dict[str, Any]] = []
+    allocator_keyed: list[dict[str, Any]] = []
     for c in cells:
         if c.get("attack") != attack:
             continue
@@ -333,8 +360,68 @@ def _select_cell(
             continue
         if abs(sv - float(strength_value)) > tol:
             continue
-        return c
-    return None
+        if c.get("allocator") is None:
+            canonical.append(c)
+        else:
+            allocator_keyed.append(c)
+    if canonical:
+        return canonical[0]
+    if not allocator_keyed:
+        return None
+    if len(allocator_keyed) == 1:
+        return allocator_keyed[0]
+    return _average_per_attack_cells_across_allocators(allocator_keyed)
+
+
+def _average_per_attack_cells_across_allocators(
+    cells: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Average per-attack-metrics cells across the allocator axis.
+
+    Sprint 10 Phase D.1.a -- the MIMO selective emit path produces
+    one cell per allocator at the same ``(channel, attack, baseline,
+    strength)`` coordinate. Table 1 surfaces a single row per
+    coordinate so we average the per-allocator scalars (BLER mean,
+    outage, MCS variance, recovery time) and widen the BLER CI to
+    the union bounding box. The provenance field ``allocator`` is
+    set to the sentinel ``"pf_rr_mean"`` so a downstream consumer
+    can distinguish averaged rows from native single-allocator rows
+    -- this matches the same sentinel
+    :func:`_select_table_3_cell` uses for the Table 3 path.
+    """
+    avg: dict[str, Any] = dict(cells[0])
+
+    def _floats(field: str) -> list[float]:
+        out: list[float] = []
+        for c in cells:
+            try:
+                v = float(c.get(field))
+            except (TypeError, ValueError):
+                continue
+            if math.isnan(v):
+                continue
+            out.append(v)
+        return out
+
+    for field in (
+        "bler_mean",
+        "outage_prob",
+        "mcs_variance",
+        "mcs_oscillation_rate_per_slot",
+        "mcs_oscillation_rate_per_100_slots",
+        "rank_oscillation_rate",
+        "deadline_miss_prob",
+        "recovery_time_slots_mean",
+    ):
+        vals = _floats(field)
+        avg[field] = sum(vals) / len(vals) if vals else float("nan")
+    # BLER CI: widen to the union bounding box across allocators.
+    lows = _floats("bler_ci_lower")
+    highs = _floats("bler_ci_upper")
+    avg["bler_ci_lower"] = min(lows) if lows else float("nan")
+    avg["bler_ci_upper"] = max(highs) if highs else float("nan")
+    avg["allocator"] = "pf_rr_mean"
+    return avg
 
 
 def _select_three_way_contrast(
@@ -533,6 +620,24 @@ def build_table_1_rows(
                 if cell is not None:
                     row = _populate_row_from_cell(row, cell)
 
+                # Sprint 10 Phase D.1.d -- defensive note for the
+                # MIMO spatial_harq_ri rows when the cell is empty.
+                # After D.1.a lands and the archive is regenerated,
+                # ``n_seeds > 0`` and the note is suppressed; this
+                # branch fires only on pre-patch archives where
+                # :func:`compute_per_cell_metrics` emitted
+                # ``n_seeds=0`` and NaN means. See
+                # :data:`_MIMO_SPATIAL_HARQ_RI_NOTE`.
+                if channel == "urban_canyon_multiue_mimo" and family_key == "spatial_harq_ri":
+                    n_seeds_loaded = 0
+                    if cell is not None:
+                        try:
+                            n_seeds_loaded = int(cell.get("n_seeds", 0) or 0)
+                        except (TypeError, ValueError):
+                            n_seeds_loaded = 0
+                    if n_seeds_loaded == 0:
+                        row = dataclasses.replace(row, note=_MIMO_SPATIAL_HARQ_RI_NOTE)
+
                 if baseline == "olla":
                     row = _populate_olla_row_extras(
                         row,
@@ -655,6 +760,19 @@ def _table_1_cube_gap(channel: str, family_key: str, operator: str) -> str | Non
     Additionally: the spatial_harq_ri row is meaningful only on
     rank-2 channels (urban_canyon_multiue_mimo); on Tier-B SISO
     channels and the rank-1 multi-UE channel it's a no-op anchor.
+
+    Sprint 10 Phase D.1.d -- urban_canyon_multiue_mimo x spatial_harq_ri
+    -------------------------------------------------------------------
+    Returns ``None`` so :func:`build_table_1_rows` renders real data
+    from the D.1.a selective per-attack-metrics emit path. Pre-patch
+    archives (where the selective cells were emitted with
+    ``n_seeds=0`` and NaN means) fall through to the same code path;
+    :func:`build_table_1_rows` injects a defensive note on those
+    empty rows pointing the reader to Table 3 for the RUE evidence
+    path. The cube-gap function is deliberately silent here so the
+    post-patch behavior is "render real data" rather than "render an
+    out-of-scope marker". See :data:`_MIMO_SPATIAL_HARQ_RI_NOTE` for
+    the defensive text.
     """
     if channel == "cdl_a_rt":
         return "cdl_a_rt is reserved for SRK-RT integration; no v1 scenarios"
@@ -674,10 +792,27 @@ def _table_1_cube_gap(channel: str, family_key: str, operator: str) -> str | Non
             )
         if family_key == "spatial_harq_harq":
             return "harq_tamper covered on rank-1 multi-UE channel (Table 2); MIMO row not in cube"
+        # family_key == "spatial_harq_ri" falls through to None on
+        # purpose: Sprint 10 Phase D.1.a populates these cells with
+        # the selective per-UE per-attack-metrics path. See
+        # :data:`_MIMO_SPATIAL_HARQ_RI_NOTE` for the defensive
+        # fallback applied when the cell is still empty (pre-patch
+        # archive emitted before D.1.a was applied).
     if channel != "urban_canyon_multiue_mimo" and family_key == "spatial_harq_ri":
         # spatial_harq_ri only emits for the rank-2 MIMO channel.
         return "ri_inflate only exercised on rank-2 urban_canyon_multiue_mimo"
     return None
+
+
+# Sprint 10 Phase D.1.d -- defensive note text for the MIMO
+# spatial_harq_ri rows. Surfaces in :func:`build_table_1_rows` only
+# when the loaded cell is empty (``n_seeds == 0`` or all-NaN). Once
+# D.1.a's selective per-attack-metrics emit lands and the archive is
+# regenerated, the rows carry real numbers and this note is
+# suppressed.
+_MIMO_SPATIAL_HARQ_RI_NOTE: str = (
+    "rank-2 MIMO spatial RI coverage; see Table 3 for RUE evidence path"
+)
 
 
 def _as_float(value: Any) -> float:

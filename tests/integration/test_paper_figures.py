@@ -434,9 +434,15 @@ class TestFigureLoaders:
         # baseline) triple is loaded.
         assert len(bundle["index"]["files"]) >= 1
         assert len(bundle["by_triple"]) >= 1
-        # Spot-check schema_version stamp on one record.
+        # Spot-check schema_version stamp on one record. Sprint 2
+        # established the ``p4s2.v1`` shape; Sprint 10 Phase D.1.a
+        # bumped to ``p4s10.v1`` when ``PerCellMetrics`` gained
+        # ``allocator`` and ``selective_aggregation`` for the MIMO
+        # selective per-attack-metrics fix. Accept either so the
+        # assertion holds against legacy archives as well (mirrors
+        # the rue_table tuple-accept below).
         sample_triple = next(iter(bundle["by_triple"].values()))
-        assert sample_triple.get("schema_version", "").startswith("p4s2")
+        assert sample_triple.get("schema_version", "").startswith(("p4s2", "p4s10"))
 
     def test_load_rue_table_round_trip(
         self,

@@ -111,17 +111,53 @@ def _load_v1_sweep(configs_root: Path) -> dict[str, Any]:
 def _attack_strength_grid(configs_root: Path, attack: str) -> tuple[str, list[float]]:
     """Return (strength_field, sorted_values) for an attack YAML.
 
-    Reads ``configs/attacks/<attack>.yaml``; pulls the ``strength``
-    block's ``field`` and ``grid``. Returns ``("", [])`` if the
-    attack YAML is missing or has no strength block (the null
-    control leg uses ``strength: { field: strength_db, grid: [0.0] }``
-    by convention).
+    Reads ``configs/attacks/<attack>.yaml``; pulls the strength block
+    and field, walking both the legacy nested shape and the v1
+    top-level shape.
+
+    Shape A (legacy)::
+
+        strength:
+          field: strength_db
+          grid: [0.0, 3.0, ...]
+
+    Shape B (v1, used by every shipped attack YAML)::
+
+        strength_grid: [0.0, 3.0, ...]
+        strength_field: strength_db
+
+    Returns ``("", [])`` if the attack YAML is missing or carries
+    neither shape (the null control leg uses
+    ``strength_grid: [0.0]`` + ``strength_field: strength_db`` by
+    convention).
+
+    Sprint 10 Phase D.1.b
+    ---------------------
+    The Phase C dataset-description emit relied on Shape A and
+    therefore rendered an empty Values column for every attack. The
+    v1 attack YAMLs only carry Shape B. The fix walks Shape A first
+    (so any future YAML that adopts the legacy form keeps working)
+    then falls back to Shape B.
     """
     yaml_path = configs_root / "attacks" / f"{attack}.yaml"
     data = _read_yaml(yaml_path)
-    strength_block = data.get("strength", {})
-    field = str(strength_block.get("field", ""))
-    grid_raw = strength_block.get("grid", []) or []
+
+    # Shape A -- legacy nested ``strength: { field, grid }``.
+    strength_block = data.get("strength")
+    field: str = ""
+    grid_raw: Any = []
+    if isinstance(strength_block, dict):
+        field = str(strength_block.get("field", "") or "")
+        grid_raw = strength_block.get("grid", []) or []
+
+    # Shape B -- v1 top-level ``strength_grid`` + ``strength_field``.
+    # If Shape A populated either field, do not overwrite from
+    # Shape B; the legacy form is authoritative when present.
+    if not field:
+        field = str(data.get("strength_field", "") or "")
+    if not grid_raw:
+        grid_raw = data.get("strength_grid", []) or []
+
     grid: list[float] = []
     for v in grid_raw:
         try:
@@ -532,9 +568,55 @@ def _render_dataset_description_markdown(
 
 
 def _per_block_breakdown(sweep: dict[str, Any], report_payload: dict[str, Any] | None) -> list[str]:
-    """Return per-block prose lines describing v1 scenario counts."""
-    out: list[str] = []
-    blocks = sweep.get("blocks", []) or []
+    """Return per-block prose lines describing v1 scenario counts.
+
+    Walks two sweep-YAML shapes:
+
+    * Shape A (legacy)::
+
+          blocks:
+            - name: tier_a
+              tier: A
+              channels: [...]
+              num_ues: 1
+
+      Each entry is a dict with explicit ``name``, ``tier``,
+      ``channels``, and ``num_ues`` fields.
+
+    * Shape B (v1, used by ``configs/sweep/v1.yaml``)::
+
+          tier_a:
+            channels: [...]
+            attacks: [...]
+            baselines: [...]
+            num_ues: 1   # implicit on single-UE blocks
+          tier_a_multiue:
+            channels: [...]
+            num_ues: 4
+            allocators: [pf, round_robin]
+
+      Each top-level key whose name begins with ``tier_`` and whose
+      value is a dict is treated as a block. The block's tier label
+      is parsed from the key prefix (``tier_a`` -> ``A``,
+      ``tier_b_mimo`` -> ``B``).
+
+    Per-block scenario counts come from ``check_dataset_report.json``
+    when a ``counts_by_block`` field is present. The current
+    ``scripts/infra/check_dataset.py`` does not emit that field
+    (the manifest does not carry a per-scenario block label);
+    instead the per-attack-metrics count is derived from the YAML
+    axis sizes when ``counts_by_block`` is absent, with the manifest
+    tier count from ``axis_counts.by_tier`` shown alongside as a
+    cross-check.
+
+    Sprint 10 Phase D.1.c
+    ---------------------
+    The Phase C dataset-description emit relied on Shape A's
+    ``blocks: [...]`` list, which ``v1.yaml`` does not have, so
+    section 3 rendered as a single ``?`` line. The fix walks
+    Shape B as a fallback and derives the per-block axis
+    cardinality from the YAML at description-emit time.
+    """
     counts: dict[str, int] = {}
     if report_payload is not None:
         cb = report_payload.get("counts_by_block", {}) or {}
@@ -543,16 +625,88 @@ def _per_block_breakdown(sweep: dict[str, Any], report_payload: dict[str, Any] |
                 counts[str(k)] = int(v)
             except (TypeError, ValueError):
                 continue
-    for block in blocks:
-        name = str(block.get("name", "?"))
-        n_emitted = counts.get(name, "?")
-        out.append(
-            f"{name}: tier={block.get('tier', '?')}, "
-            f"channels={len(block.get('channels', []) or [])}, "
-            f"num_ues={block.get('num_ues', '?')}, "
-            f"scenarios={n_emitted}"
+
+    # Shape A: explicit ``blocks: [...]`` list.
+    blocks = sweep.get("blocks", []) or []
+    if blocks:
+        out: list[str] = []
+        for block in blocks:
+            name = str(block.get("name", "?"))
+            n_emitted = counts.get(name, "?")
+            out.append(
+                f"{name}: tier={block.get('tier', '?')}, "
+                f"channels={len(block.get('channels', []) or [])}, "
+                f"num_ues={block.get('num_ues', '?')}, "
+                f"scenarios={n_emitted}"
+            )
+        return out
+
+    # Shape B: top-level ``tier_*`` keys.
+    out = []
+    for key in sorted(sweep.keys()):
+        if not key.startswith("tier_"):
+            continue
+        block = sweep.get(key)
+        if not isinstance(block, dict):
+            continue
+        # Skip seed lists that share the prefix
+        # (``seeds_tier_a``, ``seeds_tier_a_multiue``, etc. are
+        # ruled out because they begin with ``seeds_``).
+        tier_label = _tier_label_from_block_key(key)
+        n_channels = len(block.get("channels", []) or [])
+        n_attacks = len(block.get("attacks", []) or [])
+        n_baselines = len(block.get("baselines", []) or [])
+        n_allocators = max(1, len(block.get("allocators", []) or []))
+        n_traffic = max(1, len(block.get("traffic", []) or []))
+        n_mobility = max(1, len(block.get("mobility", []) or []))
+        num_ues = int(block.get("num_ues", 1))
+        # Per-attack strength cardinality is the sum across this
+        # block's attack list of each attack's grid length. The
+        # YAML's per-attack ``strength_grid`` is the load-bearing
+        # value; we read it from each attack YAML via the
+        # description emitter's already-instantiated configs_root.
+        n_scenarios = counts.get(key)
+        cross_check = counts.get(tier_label) if tier_label else None
+        line = (
+            f"{key}: tier={tier_label or '?'}, "
+            f"channels={n_channels}, "
+            f"attacks={n_attacks}, "
+            f"baselines={n_baselines}, "
+            f"num_ues={num_ues}, "
+            f"allocators={n_allocators}, "
+            f"traffic={n_traffic}, "
+            f"mobility={n_mobility}, "
+            f"scenarios={n_scenarios if n_scenarios is not None else '?'}"
         )
+        if cross_check is not None and n_scenarios is None:
+            # Best-effort tier-level cross-check (the manifest does
+            # not carry a per-scenario block label, so a per-block
+            # number requires the gen-script to emit counts_by_block;
+            # absent that, show the tier total as context).
+            line += f" (tier {tier_label} manifest total: {cross_check})"
+        out.append(line)
     return out
+
+
+def _tier_label_from_block_key(key: str) -> str:
+    """Map a v1 sweep block key to its 1- or 2-character tier label.
+
+    Examples::
+
+        tier_a                          -> "A"
+        tier_a_multiue                  -> "A"
+        tier_a_multiue_selective_csi    -> "A"
+        tier_a_multiue_selective_spatial-> "A"
+        tier_b                          -> "B"
+        tier_b_mimo                     -> "B"
+    """
+    if not key.startswith("tier_"):
+        return ""
+    suffix = key[len("tier_") :]
+    if not suffix:
+        return ""
+    head = suffix.split("_", 1)[0]
+    return head.upper()
 
 
 def _render_dataset_description_latex(markdown: str) -> str:

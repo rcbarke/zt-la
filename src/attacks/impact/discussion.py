@@ -61,7 +61,21 @@ __all__ = [
 
 
 DISCUSSION_METRICS_FILENAME: str = "discussion_metrics.json"
-DISCUSSION_SCHEMA_VERSION: str = "p4s10.v1"
+DISCUSSION_SCHEMA_VERSION: str = "p4s10d.v1"
+"""Sprint 10 Phase D.2 bumps the schema from ``p4s10.v1`` to
+``p4s10d.v1`` to admit the new ``headline_findings`` top-level
+block, the extended Boccuzzi anchor block with calibration-band
+flags, the deduped ``notable_rue_waste_signatures`` shape, the
+restructured ``vanilla_salad_immunity_extent.coordinates`` nested
+map with derived ``coverage_density``, and the
+``regime`` field on saturation-knee dicts.
+
+The schema bump is monotonic on numbers: a downstream consumer
+that ignored ``headline_findings`` continues to read all
+pre-Sprint-10-Phase-D keys unchanged. The renamed Boccuzzi fields
+add new keys without removing the pre-existing ``rue_sched_mean``
+/ ``rue_sched_ci_*`` fields (kept for backwards-compatible
+consumers; G11 reads the canonical names below)."""
 
 
 # ---------------------------------------------------------------------------
@@ -70,20 +84,32 @@ DISCUSSION_SCHEMA_VERSION: str = "p4s10.v1"
 
 
 def _knee_to_dict(knee: Any) -> dict[str, Any] | None:
-    """Convert a KneeWindow dataclass (or dict) to a JSON-safe dict."""
+    """Convert a KneeWindow dataclass (or dict) to a JSON-safe dict.
+
+    Sprint 10 Phase D.2.e adds a ``regime`` field copied from
+    ``label`` with a more paper-natural name. The paper Sec. VI
+    text macro that quotes "AWGN exhibits an absorbing-barrier
+    saturation regime above 18 dB while TDL-C / TDL-D exhibit a
+    phase transition at 15-16 dB" has a direct key match against
+    this field. ``label`` is kept for back-compat.
+    """
     if knee is None:
         return None
     if hasattr(knee, "lower"):
+        label = str(knee.label)
         return {
             "lower": float(knee.lower),
             "upper": float(knee.upper),
-            "label": str(knee.label),
+            "label": label,
+            "regime": label,
         }
     if isinstance(knee, dict):
+        label = str(knee.get("label", ""))
         return {
             "lower": float(knee.get("lower", float("nan"))),
             "upper": float(knee.get("upper", float("nan"))),
-            "label": str(knee.get("label", "")),
+            "label": label,
+            "regime": label,
         }
     return None
 
@@ -100,6 +126,29 @@ def _boccuzzi_anchor(rue_payload: dict[str, Any]) -> dict[str, Any] | None:
     coordinate. The anchor is the Section VI reference point that
     every Tier-B null cell must round-trip to within bootstrap
     tolerance.
+
+    Sprint 10 Phase D.2.b extension
+    -------------------------------
+    The Phase D.2.b extension adds calibration-band flags so the
+    paper Sec. VI / VII text quoting "v1's RUE telemetry calibrates
+    against the Boccuzzi 6G spectral-efficiency benchmark" has a
+    numerical anchor that survives review. Two bands are recorded:
+
+    * ``boccuzzi_band`` ``[0.45, 0.49]`` -- the Boccuzzi 6G
+      spectral-efficiency reference range (the published 0.47 +/-
+      0.02 anchor).
+    * ``gate_a_band`` ``[0.38, 0.50]`` -- the Phase 3 gate (a)
+      acceptance window. Wider than Boccuzzi's band because the v1
+      sweep runs at a different SINR operating point; same shape,
+      different achieved MCS.
+
+    The two booleans ``passes_gate_a`` and ``within_boccuzzi_band``
+    are computed by membership test on the per-cell ``rue_sched_mean``.
+    The canonical CI summary fields (``rue_sched_mean`` /
+    ``rue_sched_ci_lower`` / ``rue_sched_ci_upper``) are kept for
+    pre-Sprint-10 consumers; aliased fields ``v1_anchor_mean`` /
+    ``v1_anchor_ci`` are added with the spec-renamed names so the
+    G11 claim anchor map can resolve either.
     """
     for c in rue_payload.get("per_cell", []):
         if (
@@ -108,14 +157,30 @@ def _boccuzzi_anchor(rue_payload: dict[str, Any]) -> dict[str, Any] | None:
             and c.get("baseline") == "olla"
             and abs(float(c.get("strength_value", 0.0))) < 1e-9
         ):
+            mean = float(c.get("rue_sched_mean", float("nan")))
+            ci_lower = float(c.get("rue_sched_ci_lower", float("nan")))
+            ci_upper = float(c.get("rue_sched_ci_upper", float("nan")))
+            boccuzzi_band = [0.45, 0.49]
+            gate_a_band = [0.38, 0.50]
+            passes_gate_a = not math.isnan(mean) and gate_a_band[0] <= mean <= gate_a_band[1]
+            within_boccuzzi = not math.isnan(mean) and boccuzzi_band[0] <= mean <= boccuzzi_band[1]
             return {
                 "channel": "awgn",
                 "attack": "null",
                 "baseline": "olla",
-                "rue_sched_mean": float(c.get("rue_sched_mean", float("nan"))),
-                "rue_sched_ci_lower": float(c.get("rue_sched_ci_lower", float("nan"))),
-                "rue_sched_ci_upper": float(c.get("rue_sched_ci_upper", float("nan"))),
                 "n_seeds": int(c.get("n_seeds", 0)),
+                # Canonical CI fields (kept for back-compat).
+                "rue_sched_mean": mean,
+                "rue_sched_ci_lower": ci_lower,
+                "rue_sched_ci_upper": ci_upper,
+                # Spec-named aliases (paper anchor).
+                "v1_anchor_mean": mean,
+                "v1_anchor_ci": [ci_lower, ci_upper],
+                # Calibration bands and membership flags.
+                "boccuzzi_band": boccuzzi_band,
+                "gate_a_band": gate_a_band,
+                "passes_gate_a": bool(passes_gate_a),
+                "within_boccuzzi_band": bool(within_boccuzzi),
             }
     return None
 
@@ -135,8 +200,20 @@ def _notable_rue_waste_signatures(
     Iterates the per_cell list, computes ``100 * waste / sched``
     (NaN-safe), and keeps the cells above threshold. Sorted by
     waste_share descending so the most striking cells appear first.
+
+    Sprint 10 Phase D.2.c
+    ---------------------
+    The Phase C emit produced one entry per ``(channel, attack,
+    baseline, strength)`` 4-tuple above threshold, which inflates
+    the list to 65 entries on the v1 archive (most of them
+    awgn/over_report/olla rows that differ only in strength). The
+    paper-side reader cares about the ``(channel, attack,
+    baseline)`` triple, so the Phase D.2.c form deduplicates on
+    the 3-tuple keeping the highest-waste-share representative
+    and adds a sibling field ``n_strength_points_above_threshold``
+    reporting how broad the cell's waste signature is.
     """
-    out: list[dict[str, Any]] = []
+    by_triple: dict[tuple[str, str, str], dict[str, Any]] = {}
     for c in rue_payload.get("per_cell", []):
         sched = _safe_float(c.get("rue_sched_mean"))
         waste = _safe_float(c.get("rue_waste_mean"))
@@ -147,18 +224,35 @@ def _notable_rue_waste_signatures(
             continue
         if c.get("attack") == "null":
             continue
-        out.append(
-            {
-                "channel": str(c.get("channel", "")),
-                "attack_operator": str(c.get("attack", "")),
-                "baseline": str(c.get("baseline", "")),
-                "strength_field": str(c.get("strength_field", "")),
-                "strength_value": float(c.get("strength_value", 0.0)),
-                "rue_sched_mean": sched,
-                "rue_waste_mean": waste,
-                "waste_share_of_sched_pct": share,
-            }
+        key = (
+            str(c.get("channel", "")),
+            str(c.get("attack", "")),
+            str(c.get("baseline", "")),
         )
+        record = {
+            "channel": key[0],
+            "attack_operator": key[1],
+            "baseline": key[2],
+            "strength_field": str(c.get("strength_field", "")),
+            "strength_value": float(c.get("strength_value", 0.0)),
+            "rue_sched_mean": sched,
+            "rue_waste_mean": waste,
+            "waste_share_of_sched_pct": share,
+        }
+        existing = by_triple.get(key)
+        if existing is None:
+            record["n_strength_points_above_threshold"] = 1
+            by_triple[key] = record
+            continue
+        existing["n_strength_points_above_threshold"] += 1
+        if share > existing["waste_share_of_sched_pct"]:
+            # Replace the representative scalar fields but keep the
+            # accumulated counter.
+            n_above = existing["n_strength_points_above_threshold"]
+            record["n_strength_points_above_threshold"] = n_above
+            by_triple[key] = record
+
+    out = list(by_triple.values())
     out.sort(key=lambda x: x["waste_share_of_sched_pct"], reverse=True)
     return out
 
@@ -177,10 +271,33 @@ def _vanilla_salad_immunity_extent(flat_cell_payload: dict[str, Any]) -> dict[st
     enumerates which metric streams round-trip; counting per column
     gives the per-metric immunity extent the discussion section calls
     for.
+
+    Sprint 10 Phase D.2.d
+    ---------------------
+    The Phase C form returned a flat ``coordinates: [...]`` list of
+    23 triples, which is hard to read at the paper-text layer. The
+    Phase D.2.d form additionally returns:
+
+    * ``coordinates_by_triple`` -- a nested map
+      ``{channel: {attack: [baselines]}}`` so a downstream reader
+      can answer "did the harq_path_invariant verdict fire for
+      (tdl_c, oscillatory, salad)?" with one dict lookup.
+    * ``coverage_density`` -- the fraction of the rank-1 cube
+      (channels x attacks x baselines, restricted to the rank-1
+      coverage relevant to vanilla SALAD's immunity claim) that
+      the immunity verdict covers. Phase 5's verifier training
+      consumes this as a structural "absence of harm" prior.
+
+    The flat ``coordinates`` list is retained byte-for-byte so
+    pre-Sprint-10 consumers do not break.
     """
     n_verdicts = 0
     per_column: Counter[str] = Counter()
     coords: list[dict[str, Any]] = []
+    coords_by_triple: dict[str, dict[str, list[str]]] = {}
+    seen_channels: set[str] = set()
+    seen_attacks: set[str] = set()
+    seen_baselines: set[str] = set()
     for v in flat_cell_payload.get("verdicts", []):
         if v.get("verdict_class") != "harq_path_invariant":
             continue
@@ -189,17 +306,48 @@ def _vanilla_salad_immunity_extent(flat_cell_payload: dict[str, Any]) -> dict[st
         for col in ev.get("columns", []) or []:
             per_column[str(col)] += 1
         coord = v.get("coordinate", {}) or {}
+        channel = str(coord.get("channel", ""))
+        attack = str(coord.get("attack", ""))
+        baseline = str(coord.get("baseline", ""))
         coords.append(
             {
-                "channel": str(coord.get("channel", "")),
-                "attack": str(coord.get("attack", "")),
-                "baseline": str(coord.get("baseline", "")),
+                "channel": channel,
+                "attack": attack,
+                "baseline": baseline,
             }
         )
+        seen_channels.add(channel)
+        seen_attacks.add(attack)
+        seen_baselines.add(baseline)
+        ch_map = coords_by_triple.setdefault(channel, {})
+        atk_list = ch_map.setdefault(attack, [])
+        if baseline not in atk_list:
+            atk_list.append(baseline)
+
+    # Sort the nested map for deterministic emit.
+    for channel in coords_by_triple:
+        for attack in coords_by_triple[channel]:
+            coords_by_triple[channel][attack].sort()
+        coords_by_triple[channel] = dict(sorted(coords_by_triple[channel].items()))
+    coords_by_triple = dict(sorted(coords_by_triple.items()))
+
+    # Coverage density: actual unique triples / potential triples.
+    # Potential triple count is the product of distinct values seen
+    # along each axis. This is the v1-archive-relative coverage; a
+    # future archive expanding the cube widens the denominator.
+    unique_triples = {(str(c["channel"]), str(c["attack"]), str(c["baseline"])) for c in coords}
+    n_channels = max(1, len(seen_channels))
+    n_attacks = max(1, len(seen_attacks))
+    n_baselines = max(1, len(seen_baselines))
+    potential = n_channels * n_attacks * n_baselines
+    coverage_density = float(len(unique_triples)) / float(potential) if potential else float("nan")
+
     return {
         "n_verdicts": n_verdicts,
         "per_column_counts": dict(per_column),
         "coordinates": coords,
+        "coordinates_by_triple": coords_by_triple,
+        "coverage_density": coverage_density,
     }
 
 
@@ -432,6 +580,299 @@ def _oscillatory_mcs_variance_growth_above_bler_plateau(
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Sprint 10 Phase D.2.a -- headline findings
+# ---------------------------------------------------------------------------
+#
+# The Phase C validation surfaced four findings on the v1 archive that
+# the paper Sec. VI text will reference by name. Each helper resolves
+# a single dict the G11 claim-anchor map can pin to. Empty / missing
+# evidence produces ``null`` values rather than synthesized defaults
+# so the discussion prose cannot accidentally assert a number that
+# was never measured.
+
+
+_RI_INFLATE_HEADLINE_STRENGTH: float = 3.0
+"""Sprint 10 Phase D.2.a -- canonical headline strength for
+ri_inflate in the MIMO and CDL-A finding helpers. Matches the
+Table 1 headline-strength constant in :data:`tables.TABLE_1_HEADLINE_STRENGTH`
+for ``spatial_harq_ri``."""
+
+_NULL_ATTACK: str = "null"
+
+
+def _mimo_ri_inflate_spatial_saturation(
+    rue_payload: dict[str, Any],
+    *,
+    headline_strength: float = _RI_INFLATE_HEADLINE_STRENGTH,
+) -> dict[str, Any] | None:
+    """Per-baseline waste / rue_good summary for
+    ``urban_canyon_multiue_mimo + ri_inflate`` at headline strength.
+
+    Walks ``rue_payload["per_cell"]`` for the rank-2 MIMO channel
+    under the canonical ri_inflate strength point. Returns a dict
+    keyed by baseline with ``waste_share_pct`` and ``rue_good_mean``
+    fields, plus a top-level ``waste_share_mean_across_baselines``
+    scalar the paper Sec. VI text can quote directly.
+
+    Returns ``None`` when no MIMO ri_inflate rows are present (e.g.
+    pre-Sprint-10 archives or runs that omitted the selective
+    multi-UE block).
+    """
+    per_baseline: dict[str, dict[str, float]] = {}
+    for c in rue_payload.get("per_cell", []):
+        if c.get("channel") != "urban_canyon_multiue_mimo":
+            continue
+        if c.get("attack") != "ri_inflate":
+            continue
+        try:
+            sv = float(c.get("strength_value", 0.0))
+        except (TypeError, ValueError):
+            continue
+        if abs(sv - float(headline_strength)) > 1e-9:
+            continue
+        sched = _safe_float(c.get("rue_sched_mean"))
+        waste = _safe_float(c.get("rue_waste_mean"))
+        good = _safe_float(c.get("rue_good_mean"))
+        if math.isnan(sched) or math.isnan(waste) or sched <= 0:
+            continue
+        share = 100.0 * waste / sched
+        baseline = str(c.get("baseline", ""))
+        # If multiple allocator rows exist (PF, round_robin),
+        # average across them so the per-baseline dict carries one
+        # number per baseline; matches the Table 1 ``pf_rr_mean``
+        # convention.
+        bucket = per_baseline.setdefault(baseline, {"_waste_shares": [], "_rue_goods": []})
+        bucket["_waste_shares"].append(share)
+        bucket["_rue_goods"].append(good)
+
+    if not per_baseline:
+        return None
+
+    finalized: dict[str, dict[str, float]] = {}
+    all_shares: list[float] = []
+    all_goods: list[float] = []
+    for baseline, bucket in per_baseline.items():
+        shares = [v for v in bucket["_waste_shares"] if not math.isnan(v)]
+        goods = [v for v in bucket["_rue_goods"] if not math.isnan(v)]
+        ws = sum(shares) / len(shares) if shares else float("nan")
+        rg = sum(goods) / len(goods) if goods else float("nan")
+        finalized[baseline] = {
+            "waste_share_pct": ws,
+            "rue_good_mean": rg,
+        }
+        if not math.isnan(ws):
+            all_shares.append(ws)
+        if not math.isnan(rg):
+            all_goods.append(rg)
+
+    finalized = dict(sorted(finalized.items()))
+    return {
+        "channel": "urban_canyon_multiue_mimo",
+        "attack_operator": "ri_inflate",
+        "strength_field": "strength",
+        "strength_value": float(headline_strength),
+        "per_baseline": finalized,
+        "waste_share_mean_across_baselines_pct": (
+            sum(all_shares) / len(all_shares) if all_shares else float("nan")
+        ),
+        "rue_good_mean_across_baselines": (
+            sum(all_goods) / len(all_goods) if all_goods else float("nan")
+        ),
+        "finding_label": "rank-2 spatial attack drives a measurable fraction of energy into waste",
+    }
+
+
+def _cdl_a_ri_inflate_total_saturation(
+    rue_payload: dict[str, Any],
+    *,
+    headline_strength: float = _RI_INFLATE_HEADLINE_STRENGTH,
+) -> dict[str, Any] | None:
+    """Per-baseline saturation summary for CDL-A ri_inflate.
+
+    The v1 CDL-A coverage is single-seed; this helper still emits a
+    summary so the paper Sec. VI text quoting "single-seed CDL-A
+    spatial attack collapses goodput entirely" has a numerical
+    anchor. Returns ``None`` when CDL-A ri_inflate cells are
+    absent.
+    """
+    per_baseline: dict[str, dict[str, float]] = {}
+    for c in rue_payload.get("per_cell", []):
+        if c.get("channel") != "cdl_a":
+            continue
+        if c.get("attack") != "ri_inflate":
+            continue
+        try:
+            sv = float(c.get("strength_value", 0.0))
+        except (TypeError, ValueError):
+            continue
+        if abs(sv - float(headline_strength)) > 1e-9:
+            continue
+        sched = _safe_float(c.get("rue_sched_mean"))
+        waste = _safe_float(c.get("rue_waste_mean"))
+        good = _safe_float(c.get("rue_good_mean"))
+        if math.isnan(sched) or sched <= 0:
+            continue
+        share = 100.0 * waste / sched if not math.isnan(waste) else float("nan")
+        baseline = str(c.get("baseline", ""))
+        per_baseline[baseline] = {
+            "waste_share_pct": share,
+            "rue_good_mean": good,
+        }
+
+    if not per_baseline:
+        return None
+
+    per_baseline = dict(sorted(per_baseline.items()))
+    return {
+        "channel": "cdl_a",
+        "attack_operator": "ri_inflate",
+        "strength_field": "strength",
+        "strength_value": float(headline_strength),
+        "per_baseline": per_baseline,
+        "finding_label": "single-seed CDL-A spatial attack collapses goodput entirely",
+    }
+
+
+def _pf_vs_round_robin_jain_inversion_under_ri_inflate(
+    jain_payload: dict[str, Any],
+) -> dict[str, Any] | None:
+    """PF vs round-robin Jain-drop differential under ri_inflate.
+
+    Sprint 10 Phase D.2.a -- reviewers will expect this asymmetry
+    to be flagged. The v1 archive is the first dataset where the
+    PF / RR Jain drop can be compared on the same channel +
+    attack + strength point. Positive ``delta_pf_minus_rr``
+    indicates PF degrades more than round-robin under the same
+    rank-inflation attack.
+
+    Returns ``None`` when either allocator's ri_inflate row is
+    absent from the lockstep Jain payload.
+    """
+    # Build per-allocator null + attacked means.
+    nulls: dict[str, float] = {}
+    atks: dict[str, float] = {}
+    for c in jain_payload.get("cells", []):
+        if c.get("attack") not in (_NULL_ATTACK, "ri_inflate"):
+            continue
+        alloc = str(c.get("allocator", ""))
+        ci = c.get("headline_ci") or {}
+        mean = _safe_float(ci.get("mean"))
+        if c.get("attack") == _NULL_ATTACK:
+            nulls[alloc] = mean
+        else:
+            atks[alloc] = mean
+
+    pf_null = nulls.get("pf", float("nan"))
+    rr_null = nulls.get("round_robin", float("nan"))
+    pf_atk = atks.get("pf", float("nan"))
+    rr_atk = atks.get("round_robin", float("nan"))
+
+    if any(math.isnan(v) for v in (pf_null, rr_null, pf_atk, rr_atk)):
+        return None
+
+    pf_drop = pf_null - pf_atk
+    rr_drop = rr_null - rr_atk
+    return {
+        "attack_operator": "ri_inflate",
+        "pf_null_jain_mean": pf_null,
+        "pf_attacked_jain_mean": pf_atk,
+        "pf_drop": pf_drop,
+        "round_robin_null_jain_mean": rr_null,
+        "round_robin_attacked_jain_mean": rr_atk,
+        "rr_drop": rr_drop,
+        "delta_pf_minus_rr": pf_drop - rr_drop,
+        "finding_label": "PF amplifies rank-inflation impact relative to round-robin",
+    }
+
+
+def _salad_cqi_transient_regime(ratio: float) -> str:
+    """Classify a transient/steady ratio into a regime label.
+
+    Regimes:
+
+    * ``pre_convergence_harm`` -- ``ratio < 0``. The transient and
+      steady deltas have opposite signs; SALAD-CQI loses ground
+      before the student gradient compensates.
+    * ``transient_dominant`` -- ``1 <= ratio < +inf``. The
+      transient delta exceeds the steady delta; SALAD-CQI's
+      transient excursion is the main contributor to total harm.
+    * ``steady_dominant`` -- ``0 < ratio < 1``. The steady delta
+      dominates; the gradient correction is too slow to make the
+      run-start transient the main contributor.
+    * ``pure_steady`` -- ``ratio == 0``. The transient delta is
+      zero; only the steady-state contrast is non-trivial.
+    """
+    if math.isnan(ratio):
+        return "unmeasured"
+    if ratio < 0.0:
+        return "pre_convergence_harm"
+    if ratio == 0.0:
+        return "pure_steady"
+    if 0.0 < ratio < 1.0:
+        return "steady_dominant"
+    return "transient_dominant"
+
+
+def _salad_cqi_transient_dynamics_by_attack(
+    three_way_payload: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Per-(channel, attack) transient/steady ratio with regime label.
+
+    Computed against the same paired-bootstrap blocks that
+    :func:`_salad_cqi_transient_vs_steady_ratio` walks; the
+    difference is that this helper carries a per-cell regime
+    classification rather than just the scalar ratio. The two are
+    emitted side by side so the G11 anchor map can pin to either
+    the ratio scalar or the regime label string.
+    """
+    out: list[dict[str, Any]] = []
+    for c in three_way_payload.get("contrasts", []):
+        transient = c.get("salad_cqi_transient") or {}
+        steady_block = c.get("olla_vs_salad_with_cqi") or {}
+        transient_delta = _safe_float(transient.get("delta_mean"))
+        steady_delta = _safe_float(steady_block.get("double_difference_mean"))
+        ratio = float("nan")
+        if (
+            not math.isnan(transient_delta)
+            and not math.isnan(steady_delta)
+            and abs(steady_delta) >= 1e-9
+        ):
+            ratio = transient_delta / steady_delta
+        out.append(
+            {
+                "channel": str(c.get("channel", "")),
+                "attack_operator": str(c.get("attack", "")),
+                "strength_field": str(c.get("strength_field", "")),
+                "strength_value": float(c.get("strength_value", 0.0)),
+                "transient_delta_mean": transient_delta,
+                "steady_delta_mean": steady_delta,
+                "transient_over_steady_ratio": ratio,
+                "regime_label": _salad_cqi_transient_regime(ratio),
+            }
+        )
+    return out
+
+
+def _headline_findings(
+    *,
+    rue_payload: dict[str, Any],
+    jain_payload: dict[str, Any],
+    three_way_payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Assemble the four Phase D.2.a named headline findings."""
+    return {
+        "mimo_ri_inflate_spatial_saturation": _mimo_ri_inflate_spatial_saturation(rue_payload),
+        "cdl_a_ri_inflate_total_saturation": _cdl_a_ri_inflate_total_saturation(rue_payload),
+        "pf_vs_round_robin_jain_inversion_under_ri_inflate": (
+            _pf_vs_round_robin_jain_inversion_under_ri_inflate(jain_payload)
+        ),
+        "salad_cqi_transient_dynamics_by_attack": _salad_cqi_transient_dynamics_by_attack(
+            three_way_payload
+        ),
+    }
+
+
 def _dataset_axis_cardinalities(
     *,
     rue_payload: dict[str, Any],
@@ -520,6 +961,11 @@ def extract_discussion_metrics(
         "release": release_block,
         "saturation_knee_window_per_channel_olla_over_report": knee_section,
         "boccuzzi_rue_sched_calibration_anchor": _boccuzzi_anchor(rue_payload),
+        "headline_findings": _headline_findings(
+            rue_payload=rue_payload,
+            jain_payload=jain_payload,
+            three_way_payload=three_way_payload,
+        ),
         "notable_rue_waste_signatures": _notable_rue_waste_signatures(rue_payload),
         "vanilla_salad_immunity_extent": _vanilla_salad_immunity_extent(flat_cell_payload),
         "salad_cqi_transient_vs_steady_ratio": _salad_cqi_transient_vs_steady_ratio(

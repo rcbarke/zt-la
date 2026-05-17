@@ -36,6 +36,13 @@
 #       artifact's bytes match its previously-emitted copy at the
 #       Phase-4-close commit. Both pinning relationships must hold
 #       simultaneously for Phase 4 to close.
+#   G11 Claim-coverage attestation (Sprint 10 Phase D.3). Every numerical
+#       claim listed in configs/paper/claim_anchor_map.yaml resolves to a
+#       finite scalar (or non-empty container, or recognized regime
+#       string) in results/figures/discussion_metrics.json. The inverse
+#       check enforces that every named entry under
+#       discussion_metrics.headline_findings is referenced by at least
+#       one claim, so dead values do not accumulate.
 #
 # Composite Phase-4-close mode (validate_v1.sh --mode close-phase-4)
 # ------------------------------------------------------------------
@@ -758,7 +765,66 @@ PY
     log "Step 3 PASS (G10 OK)"
 fi
 
-# Step 3 succeeded: disarm the rollback trap so a successful build does
+# =============================================================================
+# Step 3.5 -- G11 (claim-coverage attestation)
+# =============================================================================
+# Sprint 10 Phase D.3 / G11 enforces that every numerical claim the
+# paper Section III or Section VI makes resolves to a finite scalar
+# in discussion_metrics.json. The claim-anchor ledger is
+# configs/paper/claim_anchor_map.yaml; the validator lives at
+# src/validation/claim_coverage.py.
+#
+# G11 fires after G10 because (a) G10's byte-equality re-emit is the
+# canonical source of truth for the post-Sprint-10 discussion_metrics
+# bytes, and (b) G11 is a content gate (does every claim resolve),
+# not a byte-stability gate (does the bytes match the metadata
+# SHA-256). Separating G11 from G8/G9/G10 keeps the diagnostic
+# stream clean: a G11 failure points the operator at the
+# discussion-metrics content / claim-anchor YAML mismatch rather
+# than at a byte drift.
+if [[ "$MODE" == "build" || "$MODE" == "accept" ]]; then
+    log "Step 3.5 -- G11 (claim-coverage attestation)"
+    # discussion_metrics.json is written by 11_make_paper_artifacts.py
+    # into its --output-dir, which is RQ1_DIR (results/rq1/) in both the
+    # build-mode and G9 invocations above -- NOT figures/. We therefore
+    # resolve it the same way G8 resolves tables_metadata.json: search
+    # RQ1_DIR first (the canonical output location), then FIGURES_DIR as
+    # a fallback for any pipeline variant that redirects there. Hard-
+    # coding results/figures/ was a path bug that made --mode accept
+    # fail with "discussion_metrics.json missing" even when the file
+    # existed at results/rq1/discussion_metrics.json.
+    CLAIM_MAP_PATH="${REPO_ROOT}/configs/paper/claim_anchor_map.yaml"
+    DISCUSSION_PATH=""
+    for _d in "${REPO_ROOT}/${RQ1_DIR}" "${REPO_ROOT}/${FIGURES_DIR}"; do
+        if [[ -f "${_d}/discussion_metrics.json" ]]; then
+            DISCUSSION_PATH="${_d}/discussion_metrics.json"
+            break
+        fi
+    done
+    if [[ -z "$DISCUSSION_PATH" ]]; then
+        log "G11 FAIL: discussion_metrics.json not found under ${RQ1_DIR}/ or ${FIGURES_DIR}/"
+        log "          (run validate_asr.sh --mode build first to emit it)"
+        exit 2
+    fi
+    log "Step 3.5 -- G11 reads ${DISCUSSION_PATH#${REPO_ROOT}/}"
+    if [[ ! -f "$CLAIM_MAP_PATH" ]]; then
+        log "G11 FAIL: claim_anchor_map.yaml missing at $CLAIM_MAP_PATH"
+        exit 2
+    fi
+    # Run the validator as a Python -m invocation. PYTHONPATH=src
+    # so the package resolves; the validator returns rc=0 on pass
+    # and rc=1 on any gate failure (per-claim or inverse coverage).
+    if ! PYTHONPATH="${REPO_ROOT}/src" python3 -m validation.claim_coverage \
+        --discussion-metrics "$DISCUSSION_PATH" \
+        --claim-anchor-map "$CLAIM_MAP_PATH" \
+        --quiet; then
+        log "Step 3.5 FAIL (G11)"
+        exit 2
+    fi
+    log "Step 3.5 PASS (G11 OK)"
+fi
+
+# Step 3 + 3.5 succeeded: disarm the rollback trap so a successful build does
 # not roll back. (The trap function self-guards on $_ROLLBACK_ARMED.)
 _ROLLBACK_ARMED=0
 
