@@ -1,6 +1,6 @@
 # `configs/verifier/`
 
-Phase 5 stub. Detector hyperparameters for the four feature-fusion ablations land here once `src/verifier/` is populated.
+Phase 5 stub — **Phase 5 is the next phase**. Detector hyperparameters for the feature-fusion ablations land here once `src/verifier/` is populated. The verifier's central novelty is a Mixture-of-Experts (MoE) anomaly-detection ensemble; the ablation configs below select which evidence streams the experts consume.
 
 | Planned YAML | Inputs |
 |---|---|

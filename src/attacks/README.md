@@ -51,7 +51,26 @@ The integer IDs that populate `WheatleyCSIRecord.attack_label_id` are canonical 
  9: pmi_randomize, 10: composite}
 ```
 
-Slot 8 (`ri_oscillatory`) is reserved — Phase 4 may add the rank-axis oscillatory variant for symmetry with the CSI-axis one. The corresponding YAML lives at `configs/attacks/`; the bare keyword `null` is quoted in every sweep YAML (`- "null"`) so PyYAML keeps it as the string `"null"` rather than collapsing it to Python `None`.
+Slot 8 (`ri_oscillatory`) remains reserved — a rank-axis oscillatory variant, symmetric to the CSI-axis one, was scoped but not materialized in the v1 sweep. The corresponding YAML lives at `configs/attacks/`; the bare keyword `null` is quoted in every sweep YAML (`- "null"`) so PyYAML keeps it as the string `"null"` rather than collapsing it to Python `None`.
+
+## `impact/` subpackage — Phase 4 attack-impact analysis (RQ1)
+
+The `impact/` subpackage is the Phase-4 RQ1 layer. It is **replay-only**: it loads the frozen Wheatley-CSI v1 release archive and computes per-cell attack-impact metrics with no model training and no defense. `scripts/02_run_attack_impact.py` dispatches to it; `scripts/10_make_paper_figures.py` and `scripts/11_make_paper_artifacts.py` consume its output tables.
+
+| Module | Role |
+|---|---|
+| `replay.py` | Frozen-release loader + paired honest-vs-attacked leg iterator — the foundation every other emitter builds on |
+| `per_attack_metrics.py` | Per-(channel, attack family, baseline) BLER / outage / MCS-stability table emitter |
+| `rue_emitter.py` | Per-cell RUE family + directional double-difference contrast emitter |
+| `three_way_separation.py` | Paired-bootstrap CI on OLLA vs vanilla-SALAD vs SALAD-with-CQI per (channel, attack) |
+| `jain_fairness.py` | Per-UE Jain index over delivered bits and allocated PRBs; lockstep and (Sprint 9.5) selective-attacker shards |
+| `flat_cell_diagnostic.py` | Eight-class flat-cell verdict classifier; doubles as an acceptance gate |
+| `figures.py` | Helper layer behind `10_make_paper_figures.py` (Fig. 1, Fig. 2, Fig. 2 supplementary) |
+| `tables.py` | Helper layer behind `11_make_paper_artifacts.py` (Tables 1–3) |
+| `dataset_description.py` | Section V dataset-description and axes-table emitters |
+| `discussion.py` | `discussion_metrics.json` extractor consumed by the G11 claim-coverage gate |
+
+All emitters write byte-stable JSON to `results/rq1/` with SHA-256 index siblings. See `docs/metrics.md` §4.3 and §6 for the per-cell record and flat-cell taxonomy.
 
 ## What is reachable
 

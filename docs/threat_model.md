@@ -74,7 +74,7 @@ Sections 5.1–5.4 enumerate the four CSI-tampering classes that motivated Phase
 x̂_t  =  f_rep(x_t)  +  (+δ_over)         # CQI / SINR offset
 RÎ_t  =  min(RI_max, RI_t + Δr_over)     # rank inflation
 ```
-Tampering strength sweeps over 0–15 dB equivalent CQI/SINR offset.
+Tampering strength sweeps over 0–30 dB equivalent CQI/SINR offset.
 
 **Variants realized in the harness.** The two equations above describe two physically distinct attack surfaces and are exposed as separate operators in `src/attacks/`:
 

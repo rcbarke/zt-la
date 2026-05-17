@@ -2,13 +2,13 @@
 
 Output and helper-stub directory for the **Wheatley-CSI** dataset (*Wireless Heterogeneous Evidence for Adversarial Trust in Link-adaptation Evaluation*). This is the consumer-facing layout: a `pip install` of the dataset wheel surfaces the manifest tree, the loaders, and the splits modules from this directory.
 
-For the broader Phase 3 release narrative (cardinality, acceptance gates, tier rationale), see `../README.md`.
+For the broader v1 release narrative (13,443-scenario cardinality, the thirteen acceptance gates, tier rationale, release lineage), see `../README.md`.
 
 ---
 
 ## 1. Canonical artifacts
 
-* **Schema** — canonical at `src/harness/schema.py`. Defines `WheatleyCSIRecord`, `SCHEMA_VERSION`, `ATTACK_LABEL_REGISTRY`, `CHANNEL_REGISTRY`, `BASELINE_REGISTRY`, `ALLOCATOR_REGISTRY`, plus the `save_trace_hdf5` / `load_trace_hdf5` round-trip. The current schema version is **`1.3`** (Sprint 8).
+* **Schema** — canonical at `src/harness/schema.py`. Defines `WheatleyCSIRecord`, `SCHEMA_VERSION`, `ATTACK_LABEL_REGISTRY`, `CHANNEL_REGISTRY`, `BASELINE_REGISTRY`, `ALLOCATOR_REGISTRY`, `RANK_SELECTION_POLICY_REGISTRY`, plus the `save_trace_hdf5` / `load_trace_hdf5` round-trip. The current schema version is **`1.4`** (Phase 4 Sprint 9.2).
 * **Generator** — canonical at `scripts/01_generate_wheatley_csi.py`. Reads `configs/sweep/{smoke,dryrun_tier_a,dryrun_multiue,v1}.yaml`, emits per-scenario HDF5 shards plus per-scenario `provenance.json` files, then aggregates per-shard summaries into `manifests/<sweep>/manifest.json`.
 * **Materializer** — `src/harness/sweep.py`. Turns sweep YAMLs into deterministic `ScenarioSpec` lists. Same YAML at the same git commit produces byte-equal output (gate (g)).
 
@@ -18,18 +18,18 @@ For the broader Phase 3 release narrative (cardinality, acceptance gates, tier r
 
 Each manifest at `manifests/<sweep>/manifest.json` carries:
 
-* `manifest_format_version` — stable string (`"v1"` as of Sprint 7); bumped independently of `schema_version` so the manifest cadence and the per-record HDF5 cadence can evolve in isolation.
-* `schema_version` — from `src.harness.schema.SCHEMA_VERSION`.
+* `manifest_format_version` — stable string (`"v1"`); bumped independently of `schema_version` so the manifest cadence and the per-record HDF5 cadence can evolve in isolation.
+* `schema_version` — from `src.harness.schema.SCHEMA_VERSION` (currently `"1.4"`).
 * `sweep_name`, `git_commit`, `versions`, `n_scenarios`.
-* `scenarios` — sorted list of per-scenario summary dicts. Each entry carries `scenario_id`, `tier`, `shard_path`, `provenance_path`, `n_records`, `slot_count`, `wall_clock_seconds`, `online_eligible`, `shard_sha256` (hex digest of the on-disk HDF5 file), `scenario_tuple` (the full sweep-axis tuple including `num_ues`, `allocator`, mobility profile, and seeds), and `error`.
+* `scenarios` — sorted list of per-scenario summary dicts. Each entry carries `scenario_id`, `tier`, `shard_path`, `provenance_path`, `n_records`, `slot_count`, `wall_clock_seconds`, `online_eligible`, `shard_sha256` (hex digest of the on-disk HDF5 file), `scenario_tuple` (the full sweep-axis tuple including `num_ues`, `allocator`, `selective_target_ue_id`, mobility profile, and seeds), and `error`.
 
-`scripts/infra/check_dataset.py` reads this manifest and runs seven acceptance gates (Boccuzzi RUE regression, paired-bootstrap directional CSI signature, multi-rank coverage under RI inflation, strength-monotonic HARQ-tamper divergence on vanilla SALAD, multi-UE Jain-fairness sanity, manifest-checksum integrity, byte-equality regression). On green, `scripts/infra/freeze_v1_release.py` stamps `frozen=true` / `frozen_at` / `manifest_sha256` and writes a release archive at `manifests/v1/release/wheatley_csi_v1__<short-sha>.json`.
+`scripts/infra/check_dataset.py` reads this manifest and runs thirteen acceptance gates (a–m): Boccuzzi RUE regression, paired-bootstrap directional CSI signature, multi-rank coverage under RI inflation, strength-monotonic HARQ-tamper divergence on vanilla SALAD, multi-UE Jain-fairness sanity, manifest-checksum integrity, byte-equality regression, scenario-id uniqueness, MIMO rank coverage, OLLA NACK transition, urban-canyon multi-UE null threshold, per-UE differentiated separation, and three-way separation on multi-rank channels. On green, `scripts/infra/freeze_v1_release.py` stamps `frozen=true` / `frozen_at` / `manifest_sha256` and writes a release archive at `manifests/v1/release/wheatley_csi_v1__<short-sha>.json`.
 
 The release archive — not the manifest itself — is the input every Phase 5 / Phase 7 / Phase 9 run binds to. Its filename carries the short git SHA so a reviewer can map any reported number back to the exact code that produced it.
 
 ---
 
-## 3. Schema fields (v1.3)
+## 3. Schema fields (v1.4)
 
 The per-slot record has the following columns, all stored as 1-D HDF5 datasets of length `N_records` under the root group. Each scheduling slot contributes one record per UE; for single-UE scenarios `ue_id == 0` and `allocator_id == 0` ("none"). For multi-UE Tier-A scenarios `ue_id ∈ [0, num_ues)` and `allocator_id ∈ {1: pf, 2: round_robin}`.
 
@@ -40,13 +40,14 @@ The per-slot record has the following columns, all stored as 1-D HDF5 datasets o
 | **Reported `x̂_t`** | `sinr_eff_db_reported`, `cqi_honest`, `cqi_attacked`, `ri_honest`, `ri_attacked` (v1.1+), `pmi_honest`, `pmi_attacked` (v1.1+), `is_dl_layer_count` (v1.1+) |
 | **gNB evidence** | (Phase 5 features will be derived from existing channel + HARQ columns; no separate SRS/DMRS columns yet) |
 | **HARQ / decoding** | `harq_feedback`, `harq_tampered` (v1.1+, distinct from `harq_feedback`), `bler_predicted`, `bler_observed` |
+| **Four-stage scheduler** (v1.4+) | `scheduled_rank`, `precoder_mismatch_db`, `per_layer_sinr_db_str`, `n_useful_layers`, `rank_selection_policy_id` |
 | **Scheduler action** | `mcs`, `num_allocated_re`, `baseline_id`, `allocator_id` (v1.3+) |
 | **Controller state** | `olla_offset_db`, `salad_sinr_estimate_db`, `salad_bias_score` |
 | **Attack labels** | `attack_label_id`, `attack_strength`, `is_attacked` |
 | **Deadline outcome** | `deadline_outcome` |
 | **Run categoricals** | `channel_id` |
 
-Categorical columns (`attack_label_id`, `channel_id`, `baseline_id`, `allocator_id`) are stored as small unsigned integers backed by a sidecar registry persisted as an HDF5 root attribute. Integer-on-disk gives fast loads and one-hot embedding in the verifier; the registry preserves the human-readable label for inspection and debugging.
+Categorical columns (`attack_label_id`, `channel_id`, `baseline_id`, `allocator_id`, `rank_selection_policy_id`) are stored as small unsigned integers backed by a sidecar registry persisted as an HDF5 root attribute. Integer-on-disk gives fast loads and one-hot embedding in the verifier; the registry preserves the human-readable label for inspection and debugging.
 
 The root group also carries `schema_version`, `attack_label_registry`, `channel_registry`, `baseline_registry`, `allocator_registry` (all JSON-encoded), and `run_metadata` (JSON-encoded free-form: seeds, channel/baseline/attack names, OLLA params, etc.).
 
@@ -58,8 +59,9 @@ The root group also carries `schema_version`, `attack_label_registry`, `channel_
 | `1.1` | Phase 3 Sprint 0 | RI/PMI honest+attacked columns; `harq_tampered` boolean; `is_dl_layer_count`; `harq_tamper` / `ri_inflate` / `ri_deflate` / `ri_oscillatory` / `pmi_randomize` / `composite` attack labels; `salad_cqi` baseline |
 | `1.2` | Phase 3 Sprint 3 | `ue_id` column for multi-UE runner; single-UE writers default `ue_id` to `0` and remain bit-equivalent in every other column |
 | `1.3` | Phase 3 Sprint 8 | `allocator_id` column for multi-UE PF / round-robin / "none"; `pf` / `round_robin` added to `BASELINE_REGISTRY` (reserved); `ALLOCATOR_REGISTRY` introduced |
+| `1.4` | Phase 4 Sprint 9.2 | Four-stage scheduler columns (`scheduled_rank`, `precoder_mismatch_db`, `per_layer_sinr_db_str`, `n_useful_layers`, `rank_selection_policy_id`); `RANK_SELECTION_POLICY_REGISTRY` introduced; `urban_canyon_multiue_mimo` channel-registry slot (6) added in Sprint 9.5/9.8 |
 
-Single-UE writers under v1.3 default `allocator_id` to `0` ("none") and remain bit-equivalent to v1.2 writers in every other column.
+Legacy v1.3 shards read under the v1.4 reader see the four-stage-scheduler columns synthesized to their sentinel values (`scheduled_rank=1`, `precoder_mismatch_db=0.0`, `per_layer_sinr_db_str="0.0"`, `n_useful_layers=1`, `rank_selection_policy_id=0`), so legacy readers round-trip cleanly.
 
 ---
 

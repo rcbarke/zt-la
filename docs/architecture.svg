@@ -1,6 +1,6 @@
-<svg width="100%" viewBox="0 0 800 560" role="img" xmlns="http://www.w3.org/2000/svg" style="font-family: 'Anthropic Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
-  <title>Closing the Loop offline harness — Phase 3 close</title>
-  <desc>Three-tier diagram of the offline link-adaptation harness as of the Phase 3 close. Tier 1 (top, green): channel-grounded sources Sionna RT and Sionna PHY produce true state x_t. Tier 2 (middle, beige and coral): UE-side honest CSI report builder, then adversarial injector exposing nine operators across four threat families, producing reported state x_hat_t. Tier 3 (right, blue): gNB scheduler runs ILLA, OLLA, vanilla SALAD, or SALAD-CQI on x_hat_t plus independent HARQ evidence x_gNB_t from PHY abstraction, closing the loop. Trace recorder taps all three states and emits Wheatley-CSI v1.3 schema records.</desc>
+<svg width="100%" viewBox="0 0 820 640" role="img" xmlns="http://www.w3.org/2000/svg" style="font-family: 'Anthropic Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
+  <title>Closing the Loop offline harness — Phase 4 close</title>
+  <desc>Three-tier diagram of the offline link-adaptation harness as shipped at the Phase 4 close. Tier 1 (top, green): channel-grounded sources Sionna RT and Sionna PHY produce true state x_t. Tier 2 (left, beige and coral): UE-side honest CSI report builder, then the adversarial injector exposing nine operators across four threat families, producing the untrusted reported state x_hat_t. Tier 3 (right, blue): the gNB. The Phase 4 Sprint 9.2 four-stage scheduler sits between the injector and the controller — it converts the attacker-perturbed RI and PMI into a scheduled rank, a precoder mismatch, and a per-layer SINR split. The controller then runs ILLA, OLLA, vanilla SALAD, or SALAD-CQI on that input plus independent HARQ evidence x_gNB_t from PHY abstraction, closing the loop. The verifier and PPO controller are designed but not yet built (Phase 5 and Phase 7). The trace recorder taps all states and emits Wheatley-CSI v1.4 schema records.</desc>
 
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -20,48 +20,44 @@
   <rect width="100%" height="100%" fill="white"/>
 
   <!-- Title -->
-  <text x="40" y="32" font-size="14" font-weight="600" fill="#141413">Closing the Loop offline harness — augmented SYS+RT loop with x_t / x̂_t / x_gNB_t separation</text>
-  <text x="40" y="50" font-size="12" font-weight="400" fill="#5F5E5A">Phase 3 close · schema v1.3 · 9 attack operators · 3 LA baselines · single-UE path (multi-UE: see multi_ue_harness.svg)</text>
+  <text x="40" y="32" font-size="14" font-weight="600" fill="#141413">Closing the Loop offline harness — augmented SYS+RT loop with x_t / x&#770;_t / x_gNB_t separation</text>
+  <text x="40" y="50" font-size="12" font-weight="400" fill="#5F5E5A">Phase 4 close · schema v1.4 · 9 attack operators · 4 LA baselines · four-stage scheduler · single-UE path</text>
 
   <!-- ============== Tier 1: channel-grounded x_t ============== -->
   <g>
-    <rect x="40" y="70" width="640" height="92" rx="12" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
+    <rect x="40" y="70" width="660" height="92" rx="12" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
     <text x="60" y="92" font-size="13" font-weight="600" fill="#085041">Channel-grounded state x_t (trusted ground truth)</text>
 
-    <!-- Sionna RT box -->
-    <rect x="60" y="106" width="290" height="46" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
-    <text x="205" y="124" text-anchor="middle" font-size="13" font-weight="500" fill="#3C3489">Sionna RT scenes</text>
-    <text x="205" y="141" text-anchor="middle" font-size="11" font-weight="400" fill="#534AB7">urban_canyon, indoor, free-space + cdl_a_rt</text>
+    <rect x="60" y="106" width="300" height="46" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
+    <text x="210" y="124" text-anchor="middle" font-size="13" font-weight="500" fill="#3C3489">Sionna RT scenes</text>
+    <text x="210" y="141" text-anchor="middle" font-size="10.5" font-weight="400" fill="#534AB7">urban_canyon (SISO + rank-2 MIMO), indoor, free-space</text>
 
-    <!-- Sionna PHY box -->
-    <rect x="370" y="106" width="290" height="46" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
-    <text x="515" y="124" text-anchor="middle" font-size="13" font-weight="500" fill="#3C3489">Sionna PHY channels</text>
-    <text x="515" y="141" text-anchor="middle" font-size="11" font-weight="400" fill="#534AB7">AWGN · TDL-A/C/D · CDL-A/B/C/D</text>
+    <rect x="380" y="106" width="300" height="46" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
+    <text x="530" y="124" text-anchor="middle" font-size="13" font-weight="500" fill="#3C3489">Sionna PHY channels</text>
+    <text x="530" y="141" text-anchor="middle" font-size="11" font-weight="400" fill="#534AB7">AWGN · TDL-A/C/D · CDL-A/B/C/D</text>
   </g>
 
   <!-- x_t flowing down to UE-side honest reporter -->
-  <line x1="205" y1="162" x2="205" y2="196" stroke="#1D9E75" stroke-width="1.5" marker-end="url(#arrow-trusted)"/>
-  <text x="215" y="183" font-size="11" font-weight="500" fill="#0F6E56">x_t</text>
+  <line x1="210" y1="162" x2="210" y2="196" stroke="#1D9E75" stroke-width="1.5" marker-end="url(#arrow-trusted)"/>
+  <text x="220" y="183" font-size="11" font-weight="500" fill="#0F6E56">x_t</text>
 
-  <!-- x_t flowing down to PHY abstraction — routed around the right side of gNB box -->
-  <path d="M 600 162 L 600 178 L 700 178 L 700 384 L 668 384" fill="none" stroke="#1D9E75" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow-trusted)"/>
-  <text x="708" y="278" font-size="11" font-weight="500" fill="#0F6E56">x_t</text>
-  <text x="708" y="293" font-size="10" font-weight="400" fill="#0F6E56">(true SINR</text>
-  <text x="708" y="306" font-size="10" font-weight="400" fill="#0F6E56">for EESM)</text>
+  <!-- x_t flowing down the right side to PHY abstraction -->
+  <path d="M 620 162 L 620 176 L 728 176 L 728 470 L 690 470" fill="none" stroke="#1D9E75" stroke-width="1.5" stroke-dasharray="6 3" marker-end="url(#arrow-trusted)"/>
+  <text x="736" y="318" font-size="11" font-weight="500" fill="#0F6E56">x_t</text>
+  <text x="736" y="333" font-size="10" font-weight="400" fill="#0F6E56">(true SINR</text>
+  <text x="736" y="346" font-size="10" font-weight="400" fill="#0F6E56">for EESM)</text>
 
   <!-- ============== Tier 2: UE side x_hat_t ============== -->
   <g>
     <rect x="40" y="196" width="395" height="138" rx="12" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
-    <text x="60" y="218" font-size="13" font-weight="600" fill="#444441">Reported state x̂_t (untrusted scheduler-control input)</text>
+    <text x="60" y="218" font-size="13" font-weight="600" fill="#444441">Reported state x&#770;_t (untrusted scheduler-control input)</text>
 
-    <!-- Honest CSI report -->
     <rect x="60" y="232" width="160" height="80" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
     <text x="140" y="252" text-anchor="middle" font-size="13" font-weight="500" fill="#444441">Honest CSI report</text>
     <text x="140" y="269" text-anchor="middle" font-size="11" font-weight="400" fill="#5F5E5A">CQI / RI / PMI / LI</text>
-    <text x="140" y="284" text-anchor="middle" font-size="11" font-weight="400" fill="#5F5E5A">4-bit quantize + σ_meas</text>
+    <text x="140" y="284" text-anchor="middle" font-size="11" font-weight="400" fill="#5F5E5A">4-bit quantize + &#963;_meas</text>
     <text x="140" y="299" text-anchor="middle" font-size="11" font-weight="400" fill="#5F5E5A">3GPP TS 38.214</text>
 
-    <!-- Attack injector -->
     <rect x="250" y="232" width="170" height="80" rx="8" fill="#FAECE7" stroke="#993C1D" stroke-width="0.5"/>
     <text x="335" y="252" text-anchor="middle" font-size="13" font-weight="500" fill="#712B13">Attack injector</text>
     <text x="335" y="269" text-anchor="middle" font-size="11" font-weight="400" fill="#993C1D">9 operators · 4 families</text>
@@ -69,53 +65,66 @@
     <text x="335" y="299" text-anchor="middle" font-size="11" font-weight="400" fill="#993C1D">targeted-tail · spatial / HARQ</text>
   </g>
 
-  <!-- honest report → injector -->
+  <!-- honest report -> injector -->
   <line x1="220" y1="272" x2="246" y2="272" stroke="#73726C" stroke-width="1.5" marker-end="url(#arrow)"/>
 
   <!-- x_hat_t crossing to gNB -->
   <line x1="420" y1="272" x2="478" y2="272" stroke="#993C1D" stroke-width="1.5" marker-end="url(#arrow-attack)"/>
-  <text x="430" y="264" font-size="11" font-weight="500" fill="#993C1D">x̂_t</text>
+  <text x="430" y="264" font-size="11" font-weight="500" fill="#993C1D">x&#770;_t</text>
 
   <!-- ============== Tier 3: gNB ============== -->
   <g>
-    <rect x="478" y="196" width="202" height="234" rx="12" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+    <rect x="478" y="196" width="222" height="320" rx="12" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
     <text x="498" y="218" font-size="13" font-weight="600" fill="#0C447C">gNB scheduler</text>
 
+    <!-- Four-stage scheduler (Sprint 9.2) -->
+    <rect x="490" y="230" width="198" height="86" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
+    <text x="589" y="248" text-anchor="middle" font-size="12.5" font-weight="600" fill="#3C3489">Four-stage scheduler</text>
+    <text x="589" y="263" text-anchor="middle" font-size="9.5" font-style="italic" fill="#534AB7">Phase 4 Sprint 9.2</text>
+    <text x="589" y="279" text-anchor="middle" font-size="10" font-weight="400" fill="#534AB7">4a rank select · 4b precoder mismatch</text>
+    <text x="589" y="293" text-anchor="middle" font-size="10" font-weight="400" fill="#534AB7">4c per-layer SINR · 4d controller input</text>
+    <text x="589" y="308" text-anchor="middle" font-size="10" font-weight="400" fill="#534AB7">policy: ignore_report / trust / clip_to_true</text>
+
     <!-- Link adaptation -->
-    <rect x="490" y="232" width="178" height="86" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
-    <text x="579" y="252" text-anchor="middle" font-size="13" font-weight="500" fill="#0C447C">Link adaptation</text>
-    <text x="579" y="270" text-anchor="middle" font-size="11" font-weight="400" fill="#185FA5">ILLA · OLLA</text>
-    <text x="579" y="285" text-anchor="middle" font-size="11" font-weight="400" fill="#185FA5">vanilla SALAD · SALAD-CQI</text>
-    <text x="579" y="306" text-anchor="middle" font-size="10" font-style="italic" fill="#185FA5">hard-guard / PPO-ZT-LA: Phase 7</text>
+    <rect x="490" y="326" width="198" height="80" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+    <text x="589" y="345" text-anchor="middle" font-size="13" font-weight="500" fill="#0C447C">Link adaptation</text>
+    <text x="589" y="362" text-anchor="middle" font-size="11" font-weight="400" fill="#185FA5">ILLA · OLLA</text>
+    <text x="589" y="377" text-anchor="middle" font-size="11" font-weight="400" fill="#185FA5">vanilla SALAD · SALAD-CQI</text>
+    <text x="589" y="395" text-anchor="middle" font-size="10" font-style="italic" fill="#185FA5">hard-guard / PPO-ZT-LA: proposed, Phase 7</text>
 
     <!-- PHY abstraction -->
-    <rect x="490" y="346" width="178" height="76" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
-    <text x="579" y="366" text-anchor="middle" font-size="13" font-weight="500" fill="#0C447C">PHY abstraction</text>
-    <text x="579" y="384" text-anchor="middle" font-size="11" font-weight="400" fill="#185FA5">EESM → BLER → HARQ</text>
-    <text x="579" y="400" text-anchor="middle" font-size="11" font-weight="400" fill="#185FA5">x_gNB_t evidence</text>
-    <text x="579" y="416" text-anchor="middle" font-size="10" font-weight="400" fill="#185FA5">(SRS/DMRS in Phase 5)</text>
+    <rect x="490" y="416" width="198" height="78" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+    <text x="589" y="436" text-anchor="middle" font-size="13" font-weight="500" fill="#0C447C">PHY abstraction</text>
+    <text x="589" y="453" text-anchor="middle" font-size="11" font-weight="400" fill="#185FA5">per-layer EESM &#8594; BLER &#8594; HARQ</text>
+    <text x="589" y="468" text-anchor="middle" font-size="11" font-weight="400" fill="#185FA5">x_gNB_t evidence</text>
+    <text x="589" y="484" text-anchor="middle" font-size="10" font-style="italic" fill="#185FA5">SRS/DMRS heads: proposed, Phase 5</text>
   </g>
 
-  <!-- LA → PHY abs (MCS) on the right side -->
-  <line x1="630" y1="318" x2="630" y2="346" stroke="#185FA5" stroke-width="1.5" marker-end="url(#arrow-gnb)"/>
-  <text x="638" y="336" font-size="11" font-weight="500" fill="#185FA5">MCS</text>
+  <!-- four-stage -> LA (scheduled rank + per-layer SINR) -->
+  <line x1="540" y1="316" x2="540" y2="326" stroke="#534AB7" stroke-width="1.5" marker-end="url(#arrow-gnb)"/>
+  <text x="550" y="324" font-size="9" font-weight="500" fill="#534AB7">rank + per-layer SINR</text>
 
-  <!-- PHY abs → LA (HARQ) on the left side -->
-  <line x1="528" y1="346" x2="528" y2="318" stroke="#185FA5" stroke-width="1.5" marker-end="url(#arrow-gnb)"/>
-  <text x="522" y="336" text-anchor="end" font-size="11" font-weight="500" fill="#185FA5">HARQ / BLER</text>
+  <!-- LA -> PHY abs (MCS) on the right side -->
+  <line x1="640" y1="406" x2="640" y2="416" stroke="#185FA5" stroke-width="1.5" marker-end="url(#arrow-gnb)"/>
+  <text x="648" y="414" font-size="10" font-weight="500" fill="#185FA5">MCS</text>
+
+  <!-- PHY abs -> LA (HARQ) on the left side -->
+  <line x1="528" y1="416" x2="528" y2="406" stroke="#185FA5" stroke-width="1.5" marker-end="url(#arrow-gnb)"/>
+  <text x="522" y="414" text-anchor="end" font-size="10" font-weight="500" fill="#185FA5">HARQ / BLER</text>
 
   <!-- ============== Trace recorder (bottom) ============== -->
   <g>
-    <rect x="40" y="446" width="640" height="86" rx="12" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
-    <text x="360" y="468" text-anchor="middle" font-size="13" font-weight="600" fill="#444441">Trace recorder · Wheatley-CSI v1.3 per-slot HDF5 shard</text>
-    <text x="360" y="486" text-anchor="middle" font-size="11" font-weight="400" fill="#5F5E5A">x_t (sinr_eff_db_true) · x̂_t honest+attacked (CQI/RI/PMI) · x_gNB_t (HARQ, BLER) · MCS · OLLA/SALAD state</text>
-    <text x="360" y="502" text-anchor="middle" font-size="11" font-weight="400" fill="#5F5E5A">attack_label_id · channel_id · baseline_id · ue_id · allocator_id · deadline_outcome · is_attacked</text>
-    <text x="360" y="520" text-anchor="middle" font-size="10" font-style="italic" fill="#5F5E5A">RUE family (sched / good / waste / Δgood) computed at metric time from scheduler-action columns</text>
+    <rect x="40" y="532" width="660" height="92" rx="12" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+    <text x="370" y="554" text-anchor="middle" font-size="13" font-weight="600" fill="#444441">Trace recorder · Wheatley-CSI v1.4 per-slot HDF5 shard</text>
+    <text x="370" y="572" text-anchor="middle" font-size="11" font-weight="400" fill="#5F5E5A">x_t (sinr_eff_db_true) · x&#770;_t honest+attacked (CQI/RI/PMI) · x_gNB_t (HARQ, BLER) · MCS · OLLA/SALAD state</text>
+    <text x="370" y="588" text-anchor="middle" font-size="11" font-weight="400" fill="#5F5E5A">v1.4 four-stage columns: scheduled_rank · precoder_mismatch_db · per_layer_sinr_db_str · n_useful_layers · rank_selection_policy_id</text>
+    <text x="370" y="604" text-anchor="middle" font-size="11" font-weight="400" fill="#5F5E5A">attack_label_id · channel_id · baseline_id · ue_id · allocator_id · deadline_outcome · is_attacked</text>
+    <text x="370" y="619" text-anchor="middle" font-size="10" font-style="italic" fill="#5F5E5A">RUE family (sched / good / waste / &#916;good) computed at metric time from scheduler-action columns</text>
   </g>
 
-  <!-- Trace recorder taps (dashed lines from each tier) -->
-  <line x1="205" y1="152" x2="205" y2="446" stroke="#73726C" stroke-width="0.5" stroke-dasharray="4 3"/>
-  <line x1="335" y1="312" x2="335" y2="446" stroke="#73726C" stroke-width="0.5" stroke-dasharray="4 3"/>
-  <line x1="579" y1="422" x2="579" y2="446" stroke="#73726C" stroke-width="0.5" stroke-dasharray="4 3"/>
+  <!-- Trace recorder taps -->
+  <line x1="210" y1="152" x2="210" y2="532" stroke="#73726C" stroke-width="0.5" stroke-dasharray="4 3"/>
+  <line x1="335" y1="312" x2="335" y2="532" stroke="#73726C" stroke-width="0.5" stroke-dasharray="4 3"/>
+  <line x1="589" y1="494" x2="589" y2="532" stroke="#73726C" stroke-width="0.5" stroke-dasharray="4 3"/>
 
 </svg>

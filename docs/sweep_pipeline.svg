@@ -1,6 +1,6 @@
-<svg width="100%" viewBox="0 0 760 520" role="img" xmlns="http://www.w3.org/2000/svg" style="font-family: 'Anthropic Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
+<svg width="100%" viewBox="0 0 760 588" role="img" xmlns="http://www.w3.org/2000/svg" style="font-family: 'Anthropic Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
   <title>Wheatley-CSI sweep pipeline — sweep YAML to frozen v1 release archive</title>
-  <desc>End-to-end data-generation pipeline implemented in Phase 3. A Hydra sweep YAML (smoke, dryrun_tier_a, dryrun_multiue, or v1) is read by the materializer at src/harness/sweep.py, which expands it into a deterministic, byte-stable list of ScenarioSpec rows. scripts/01_generate_wheatley_csi.py dispatches the list across joblib loky workers; each worker runs run_offline (single-UE) or run_offline_multiue (multi-UE) and emits one HDF5 shard plus one provenance.json per scenario. The aggregator writes a manifest.json. scripts/infra/check_dataset.py runs seven acceptance gates against the manifest. On green, scripts/infra/freeze_v1_release.py stamps the manifest as frozen and writes a release archive that downstream phases bind to.</desc>
+  <desc>End-to-end data-generation pipeline as shipped at the Phase 4 close. A Hydra sweep YAML (smoke, dryrun_tier_a, dryrun_multiue, or v1) is read by the materializer at src/harness/sweep.py, which expands its six tier_* blocks into a deterministic, byte-stable list of ScenarioSpec rows — 13,443 for v1. scripts/01_generate_wheatley_csi.py dispatches the list across joblib loky workers; each worker runs run_offline or run_offline_multiue and emits one HDF5 shard plus one provenance.json per scenario. The aggregator writes a manifest.json. scripts/infra/check_dataset.py runs the thirteen acceptance gates a through m. On green, scripts/infra/freeze_v1_release.py stamps the manifest and writes a release archive. Closing Phase 4 chains those dataset gates with the validate_asr.sh paper-artifact gates G8 through G11.</desc>
 
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -12,9 +12,9 @@
 
   <!-- Title -->
   <text x="40" y="32" font-size="14" font-weight="600" fill="#141413">Wheatley-CSI sweep pipeline — Hydra YAML to frozen v1 release archive</text>
-  <text x="40" y="50" font-size="12" font-weight="400" fill="#5F5E5A">scripts/infra/validate_v1.sh orchestrates lint → tests → smoke → dryruns → preflight → full v1 → 7 gates → freeze</text>
+  <text x="40" y="50" font-size="12" font-weight="400" fill="#5F5E5A">scripts/infra/validate_v1.sh orchestrates lint &#8594; tests &#8594; smoke &#8594; dryruns &#8594; preflight &#8594; full v1 &#8594; 13 gates &#8594; freeze</text>
 
-  <!-- ============== Stage 1: Sweep YAML ============== -->
+  <!-- Stage 1: Sweep YAML -->
   <g>
     <rect x="30" y="80" width="160" height="100" rx="10" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
     <text x="110" y="100" text-anchor="middle" font-size="12" font-weight="600" fill="#444441">1 · Sweep YAML</text>
@@ -22,40 +22,38 @@
     <text x="40" y="134" font-size="10" fill="#5F5E5A">smoke.yaml — 12</text>
     <text x="40" y="148" font-size="10" fill="#5F5E5A">dryrun_tier_a.yaml — 12</text>
     <text x="40" y="162" font-size="10" fill="#5F5E5A">dryrun_multiue.yaml — 2</text>
-    <text x="40" y="176" font-size="10" font-weight="600" fill="#444441">v1.yaml — 3,313</text>
+    <text x="40" y="176" font-size="10" font-weight="600" fill="#444441">v1.yaml — 13,443</text>
   </g>
 
-  <!-- arrow -->
   <line x1="190" y1="130" x2="220" y2="130" stroke="#73726C" stroke-width="1.5" marker-end="url(#arrow)"/>
 
-  <!-- ============== Stage 2: Materializer ============== -->
+  <!-- Stage 2: Materializer -->
   <g>
     <rect x="220" y="80" width="170" height="100" rx="10" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
     <text x="305" y="100" text-anchor="middle" font-size="12" font-weight="600" fill="#3C3489">2 · Materializer</text>
     <text x="305" y="116" text-anchor="middle" font-size="10" font-weight="400" fill="#534AB7">src/harness/sweep.py</text>
-    <text x="305" y="138" text-anchor="middle" font-size="10" fill="#534AB7">expand tier_a / tier_b /</text>
-    <text x="305" y="152" text-anchor="middle" font-size="10" fill="#534AB7">tier_a_multiue blocks</text>
-    <text x="305" y="170" text-anchor="middle" font-size="10" font-style="italic" fill="#534AB7">deterministic order; byte-stable</text>
+    <text x="305" y="136" text-anchor="middle" font-size="10" fill="#534AB7">expand the six tier_* blocks</text>
+    <text x="305" y="150" text-anchor="middle" font-size="10" fill="#534AB7">(tier_a/b, _multiue, _mimo,</text>
+    <text x="305" y="164" text-anchor="middle" font-size="10" fill="#534AB7">_selective_csi / _spatial)</text>
+    <text x="305" y="177" text-anchor="middle" font-size="9.5" font-style="italic" fill="#534AB7">deterministic order; byte-stable</text>
   </g>
 
-  <!-- arrow -->
   <line x1="390" y1="130" x2="420" y2="130" stroke="#73726C" stroke-width="1.5" marker-end="url(#arrow)"/>
 
-  <!-- ============== Stage 3: ScenarioSpec list ============== -->
+  <!-- Stage 3: ScenarioSpec list -->
   <g>
     <rect x="420" y="80" width="160" height="100" rx="10" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
     <text x="500" y="100" text-anchor="middle" font-size="12" font-weight="600" fill="#3C3489">3 · ScenarioSpec list</text>
     <text x="500" y="116" text-anchor="middle" font-size="10" font-weight="400" fill="#534AB7">one row per (channel,</text>
     <text x="500" y="130" text-anchor="middle" font-size="10" font-weight="400" fill="#534AB7">attack, strength, baseline,</text>
     <text x="500" y="144" text-anchor="middle" font-size="10" font-weight="400" fill="#534AB7">traffic, mobility, seed,</text>
-    <text x="500" y="158" text-anchor="middle" font-size="10" font-weight="400" fill="#534AB7">num_ues, allocator)</text>
-    <text x="500" y="175" text-anchor="middle" font-size="10" font-style="italic" fill="#534AB7">v1: 3,313 rows</text>
+    <text x="500" y="158" text-anchor="middle" font-size="10" font-weight="400" fill="#534AB7">num_ues, allocator, target_ue)</text>
+    <text x="500" y="175" text-anchor="middle" font-size="10" font-style="italic" fill="#534AB7">v1: 13,443 rows</text>
   </g>
 
-  <!-- arrow -->
   <line x1="580" y1="130" x2="610" y2="130" stroke="#73726C" stroke-width="1.5" marker-end="url(#arrow)"/>
 
-  <!-- ============== Stage 4: joblib dispatch ============== -->
+  <!-- Stage 4: joblib dispatch -->
   <g>
     <rect x="610" y="80" width="120" height="100" rx="10" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
     <text x="670" y="100" text-anchor="middle" font-size="12" font-weight="600" fill="#3C3489">4 · joblib</text>
@@ -65,57 +63,61 @@
     <text x="670" y="166" text-anchor="middle" font-size="10" fill="#534AB7">run_offline_multiue</text>
   </g>
 
-  <!-- arrow down -->
   <line x1="670" y1="180" x2="670" y2="218" stroke="#73726C" stroke-width="1.5" marker-end="url(#arrow)"/>
 
-  <!-- ============== Stage 5: Per-scenario shards ============== -->
+  <!-- Stage 5: Per-scenario shards -->
   <g>
     <rect x="220" y="220" width="510" height="84" rx="10" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
     <text x="475" y="240" text-anchor="middle" font-size="12" font-weight="600" fill="#085041">5 · Per-scenario outputs</text>
 
-    <!-- shard -->
     <rect x="240" y="252" width="220" height="42" rx="6" fill="white" stroke="#0F6E56" stroke-width="0.5"/>
     <text x="350" y="268" text-anchor="middle" font-size="11" font-weight="500" fill="#085041">&lt;scenario_id&gt;.h5</text>
-    <text x="350" y="284" text-anchor="middle" font-size="10" font-style="italic" fill="#0F6E56">per-slot WheatleyCSIRecord (schema v1.3)</text>
+    <text x="350" y="284" text-anchor="middle" font-size="10" font-style="italic" fill="#0F6E56">per-slot WheatleyCSIRecord (schema v1.4)</text>
 
-    <!-- provenance -->
     <rect x="490" y="252" width="220" height="42" rx="6" fill="white" stroke="#0F6E56" stroke-width="0.5"/>
     <text x="600" y="268" text-anchor="middle" font-size="11" font-weight="500" fill="#085041">&lt;scenario_id&gt;.provenance.json</text>
     <text x="600" y="284" text-anchor="middle" font-size="10" font-style="italic" fill="#0F6E56">resolved Hydra config + git SHA + seeds</text>
   </g>
 
-  <!-- arrow down -->
   <line x1="475" y1="304" x2="475" y2="338" stroke="#73726C" stroke-width="1.5" marker-end="url(#arrow)"/>
 
-  <!-- ============== Stage 6: Manifest ============== -->
+  <!-- Stage 6: Manifest -->
   <g>
     <rect x="220" y="340" width="510" height="60" rx="10" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
     <text x="475" y="360" text-anchor="middle" font-size="12" font-weight="600" fill="#085041">6 · manifest.json</text>
     <text x="475" y="376" text-anchor="middle" font-size="11" fill="#0F6E56">scenario index + SHA-256 per shard + scenario_tuple + tier + online_eligible</text>
-    <text x="475" y="392" text-anchor="middle" font-size="10" font-style="italic" fill="#0F6E56">manifest_format_version="v1" · schema_version="1.3"</text>
+    <text x="475" y="392" text-anchor="middle" font-size="10" font-style="italic" fill="#0F6E56">manifest_format_version="v1" · schema_version="1.4"</text>
   </g>
 
-  <!-- arrow down split: gates and freeze -->
   <line x1="475" y1="400" x2="475" y2="430" stroke="#73726C" stroke-width="1.5" marker-end="url(#arrow)"/>
 
-  <!-- ============== Stage 7: Gates (left) and Freeze (right) ============== -->
+  <!-- Stage 7a: gates -->
   <g>
-    <rect x="40" y="432" width="380" height="68" rx="10" fill="#FBF3DB" stroke="#B07900" stroke-width="0.5"/>
-    <text x="60" y="452" font-size="12" font-weight="600" fill="#6E4C00">7a · scripts/infra/check_dataset.py</text>
-    <text x="60" y="468" font-size="11" fill="#B07900">(a) Boccuzzi RUE  (b) directional-CSI signature  (c) RI coverage</text>
-    <text x="60" y="482" font-size="11" fill="#B07900">(d) HARQ-tamper divergence  (e) Jain fairness  (f) checksums</text>
-    <text x="60" y="496" font-size="11" fill="#B07900">(g) byte-equality vs Sprint-5 anchor  ·  exit 0 ⟺ all pass</text>
+    <rect x="40" y="432" width="420" height="96" rx="10" fill="#FBF3DB" stroke="#B07900" stroke-width="0.5"/>
+    <text x="60" y="452" font-size="12" font-weight="600" fill="#6E4C00">7a · check_dataset.py — 13 acceptance gates (a-m)</text>
+    <text x="60" y="469" font-size="10.5" fill="#B07900">(a) Boccuzzi RUE  (b) directional-CSI sig  (c) RI tampering  (d) HARQ-tamper</text>
+    <text x="60" y="484" font-size="10.5" fill="#B07900">(e) Jain fairness  (f) checksums  (g) byte-equality  (h) scenario-id unique</text>
+    <text x="60" y="499" font-size="10.5" fill="#B07900">(i) MIMO rank coverage  (j) OLLA NACK transition  (k) urban-canyon null thr</text>
+    <text x="60" y="514" font-size="10.5" fill="#B07900">(l) per-UE differentiated sep  (m) three-way sep on multi-rank  ·  exit 0 &#10231; all pass</text>
   </g>
 
+  <!-- Stage 7b: freeze -->
   <g>
-    <rect x="440" y="432" width="290" height="68" rx="10" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
-    <text x="460" y="452" font-size="12" font-weight="600" fill="#0C447C">7b · freeze_v1_release.py</text>
-    <text x="460" y="468" font-size="11" fill="#185FA5">stamp frozen=true + frozen_at + manifest_sha256</text>
-    <text x="460" y="484" font-size="11" fill="#185FA5">write release/wheatley_csi_v1__&lt;short-sha&gt;.json</text>
-    <text x="460" y="498" font-size="10" font-style="italic" fill="#185FA5">canonical Phase 5 / 7 / 9 binding point</text>
+    <rect x="480" y="432" width="250" height="96" rx="10" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+    <text x="500" y="452" font-size="12" font-weight="600" fill="#0C447C">7b · freeze_v1_release.py</text>
+    <text x="500" y="470" font-size="10.5" fill="#185FA5">stamp frozen=true + frozen_at</text>
+    <text x="500" y="485" font-size="10.5" fill="#185FA5">+ manifest_sha256</text>
+    <text x="500" y="503" font-size="10.5" fill="#185FA5">write release/wheatley_csi_v1__</text>
+    <text x="500" y="516" font-size="10.5" fill="#185FA5">&lt;short-sha&gt;.json (re-froze per pass)</text>
   </g>
 
-  <!-- horizontal connector between gates and freeze -->
-  <line x1="420" y1="466" x2="440" y2="466" stroke="#73726C" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="460" y1="480" x2="480" y2="480" stroke="#73726C" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- Footer: Phase 4 close -->
+  <g>
+    <rect x="40" y="540" width="690" height="38" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+    <text x="60" y="557" font-size="11" fill="#5F5E5A"><tspan font-weight="600" fill="#444441">Phase 4 close — </tspan>validate_v1.sh --mode close-phase-4 chains the 13 dataset gates (a-m) with the</text>
+    <text x="60" y="571" font-size="11" fill="#5F5E5A">validate_asr.sh paper-artifact gates G8-G11; Phase 4 closes only when G1-G3 + G4-G7 + G8-G11 are all green.</text>
+  </g>
 
 </svg>

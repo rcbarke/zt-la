@@ -182,20 +182,23 @@ The defense operates at the front-haul / scheduler-time layer; session, subscrib
 
 ## 8. Module Map
 
-The architecture maps directly onto the repository layout:
+The architecture maps directly onto the repository layout. Phases 1–4 are closed; the verifier and PPO controller are designed and stubbed but not yet trained (Phase 5 and Phase 7 respectively).
 
-| Architectural element | Source module | Phase 3 close status |
+| Architectural element | Source module | Status (Phase 4 closed) |
 |---|---|---|
 | Channel-grounded state `x_t` | `src/channel/` | ✅ Sionna PHY (AWGN, TDL-A/C/D, CDL-A/B/C/D) + Sionna RT (urban canyon, indoor, free-space) |
 | Reported state `x̂_t` | `src/feedback/` | ✅ Honest CQI/RI/PMI/LI; UCI bit packing reserved for Phase 9 |
 | Adversarial perturbation operators | `src/attacks/` | ✅ 9 operators across 4 threat families (CQI bias, oscillatory, targeted-tail, spatial/HARQ) + composite |
-| Inner-loop, OLLA, vanilla SALAD, SALAD-CQI | `src/link_adaptation/` | ✅ Three baselines wired; `hard_guard.py` reserved for Phase 7 |
+| Attack-impact analysis (RQ1) | `src/attacks/impact/` | ✅ Phase 4 — six replay-only emitters (per-attack metrics, RUE, three-way separation, Jain fairness, flat-cell diagnostic, selective Jain) |
+| Inner-loop, OLLA, vanilla SALAD, SALAD-CQI | `src/link_adaptation/` | ✅ ILLA inner loop + 3 LA baselines wired; `hard_guard.py` reserved for Phase 7 |
 | **Four-stage scheduler layer (Sprint 9.2)** | `src/link_adaptation/{rank_selector,codebook,precoder}.py`, `src/channel/preferred_precoder.py`, `compute_per_layer_sinr_db` in `bler_curves.py` | ✅ Phase 4 Sprint 9.2 |
-| Verifier `V` | `src/verifier/` | ⏳ Phase 5 (designed in §IV; module surface stubbed) |
+| Paired-bootstrap statistics | `src/metrics/paired_bootstrap.py` | ✅ Phase 4 — percentile CIs for the RQ1 contrasts |
+| Claim-coverage attestation (G11) | `src/validation/claim_coverage.py` | ✅ Phase 4 — attests the 24 paper claims against `discussion_metrics.json` |
+| Verifier `V` | `src/verifier/` | ⏳ Phase 5 — **next**; designed in §IV, central novelty is a Mixture-of-Experts anomaly-detection ensemble; module surface stubbed |
 | PPO controller `π` | `src/ppo_zt_la/` | ⏳ Phase 7 (designed in §IV.5.2; module surface stubbed) |
 | Trust threshold + guard policy | `src/ppo_zt_la/policy_runtime.py` | ⏳ Phase 7 |
-| Telemetry pipeline | `src/metrics/` | ✅ BLER / outage / deadline / RUE / stability / fairness; detection + timing reserved for Phase 5/7 |
-| Offline / online orchestration | `src/harness/` | ✅ Offline runner (single-UE + multi-UE); SRK runner reserved for Phase 9 |
+| Telemetry pipeline | `src/metrics/` | ✅ BLER / outage / deadline / RUE / stability / fairness / paired-bootstrap; detection + timing reserved for Phase 6/8 |
+| Offline / online orchestration | `src/harness/` | ✅ Offline runner (single-UE + multi-UE, four-stage `step()`); SRK runner reserved for Phase 9 |
 | SRK MAC injection + CUDA channel | `src/srk_integration/` | ⏳ Phase 9 |
 
 ---

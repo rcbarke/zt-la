@@ -24,6 +24,14 @@ in LFS). LFS pointers carry the `oid sha256:...` line and a `size`
 in bytes; the loader detects them before parse-time and raises a
 clear "pull the archive via LFS" error rather than mis-parsing.
 
+**Phase status.** Phases 1-4 are closed. `validate_v1.sh` re-freezes
+the manifest on every acceptance pass, so this directory accumulates
+a lineage of archives rather than a single file. The two archives
+the Phase-4 paper artifacts pin to are `1b3778971f57` (the v1.1
+anchor -- G1-G3 and the Sprint 1-6 figures) and `5be11ad4dd29` (the
+post-Sprint-9.8 anchor -- the Phase-4 tables, figures, and gates
+G4-G11). See the lineage below.
+
 ## Lineage
 
 The release archives form a strictly ordered sequence:
@@ -53,36 +61,45 @@ The release archives form a strictly ordered sequence:
   green. Superseded by the Sprint 9.4 anchor below; kept for
   lineage.
 
-* `wheatley_csi_v1__0bb7926472c5.json` -- **post-Sprint-9.4,
-  current Phase-4 anchor**. Materialized at the close of the
+* `wheatley_csi_v1__0bb7926472c5.json` -- **post-Sprint-9.4
+  anchor (historical)**. Materialized at the close of the
   Sprint 9.4 axis-extension regen run on 2026-05-12T23:55:24Z.
   Adds 3,642 new scenarios for the four Sprint 9.4 axis
   extensions: over_report / under_report extended to 30 dB,
   oscillatory `period_grid` [2, 4, 8], targeted_tail
   `predicate_k_grid` [1, 2, 3], and harq_tamper p_flip extended
   to 0.95. 7,323 scenarios. Schema 1.4. Adds gate (j)
-  `olla_nack_transition` (cliff peak + NACK-adaptation pair on
-  TDL-C+OLLA+over_report). Gates (a)-(j), (m) all green. This is
-  the manifest the Sprint 9.5 Phase A diagnostic targets to
-  produce the urban_canyon_multiue null-leg root-cause analysis.
-  The ``_REAL_V1_RELEASE`` test constants in
-  ``tests/integration/test_attack_impact_replay.py``,
-  ``tests/integration/test_rue_emitter.py``, and
-  ``tests/integration/test_three_way_separation.py`` point at
-  this archive.
+  `olla_nack_transition`. Superseded by the Sprint 9.5 anchors
+  below once the selective-attacker blocks landed; kept for
+  lineage.
 
-* `wheatley_csi_v1__<TBD>.json` -- **post-Sprint-9.5 (pending)**.
-  Will be materialized at the close of the Sprint 9.5 Phase A +
-  Phase B regen run. Includes the urban_canyon_multiue
-  mean_snr_db fix (rebuilds 136 existing lockstep multi-UE shards
-  with rolled-forward shard_sha256 values) and the Phase B
-  selective-attacker block (1,440 new scenarios; 4 vehicle UEs *
-  3 CSI attacks * strengths * 3 baselines * 2 allocators * 5
-  seeds). Phase C activates conditionally on G7 + Phase A +
-  Phase B preconditions (~600 additional scenarios). Adds gates
-  (k) `urban_canyon_multiue_null_threshold` and (l)
-  `per_ue_differentiated_separation`. See the Sprint 9.5
-  carve-out section below.
+* `wheatley_csi_v1__5be11ad4dd29.json` -- **post-Sprint-9.8
+  anchor (current Phase-4 binding point)**. Materialized after
+  the Sprint 9.5 Phase A urban-canyon fix, the Phase B
+  selective-CSI block, and the Phase C selective-spatial block
+  (`tier_a_multiue_selective_spatial`, the rank-2
+  `urban_canyon_multiue_mimo` 2x4 RT scenarios) had all
+  materialized. **13,443 scenarios.** Schema 1.4. Gates (a)-(m)
+  all green. The Phase-4 result tables, the paper figures
+  (Fig. 1, Fig. 2, Fig. 2 supplementary), and the acceptance
+  gates **G4-G11** pin to this archive. The `_REAL_V1_RELEASE`
+  test constants in the Phase-4 integration tests
+  (`test_attack_impact_replay.py`, `test_rue_emitter.py`,
+  `test_three_way_separation.py`, `test_jain_fairness.py`)
+  point here.
+
+* `wheatley_csi_v1__a66f583e319e.json` -- **latest re-freeze**.
+  `validate_v1.sh` re-freezes the manifest on every acceptance
+  pass, so the most recent `--mode close-phase-4` run emitted
+  this archive. Its body is byte-equivalent in scenario content
+  to `5be11ad4dd29` (13,443 scenarios, gates a-m + G1-G11
+  green); the distinct content-SHA reflects the freeze-stamp
+  metadata of the closing commit. Current-tip consumers that do
+  not need the pinned Phase-4 anchor read this archive.
+
+The two anchors that the G1-G3 vs G4-G11 gate split pins to
+(`1b3778971f57` and `5be11ad4dd29`) must **both** validate green
+for `validate_v1.sh --mode close-phase-4` to close Phase 4.
 
 ## Sprint 9.3 carve-out
 

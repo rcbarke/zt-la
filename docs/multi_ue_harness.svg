@@ -1,6 +1,6 @@
-<svg width="100%" viewBox="0 0 760 540" role="img" xmlns="http://www.w3.org/2000/svg" style="font-family: 'Anthropic Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
-  <title>Multi-UE harness branch — Sprint 8 multi-UE dispatch with PF/RR allocators</title>
-  <desc>Sprint 8 multi-UE branch in src/harness/offline_runner.py. ScenarioSpec carries num_ues and allocator fields. num_ues=1 dispatches to run_offline (Sprint 5 single-UE path), preserving byte-equivalence with Sprint 7 outputs. num_ues greater than 1 dispatches to run_offline_multiue, which constructs a per-UE context (one channel slice, reporter, controller, and HARQ RNG per UE), iterates slots-then-UEs, and resolves PRB allocation through a PRBAllocator Protocol — proportional-fair or round-robin. Every UE in a multi-UE shard carries the same attack operator (lockstep tampering convention). Each per-UE record is stamped with ue_id and allocator_id so a single shard contains the full multi-UE trace under schema v1.3.</desc>
+<svg width="100%" viewBox="0 0 760 612" role="img" xmlns="http://www.w3.org/2000/svg" style="font-family: 'Anthropic Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
+  <title>Multi-UE harness branch — run_offline vs run_offline_multiue dispatch with lockstep and selective tampering</title>
+  <desc>The multi-UE branch in src/harness/offline_runner.py as shipped at the Phase 4 close. ScenarioSpec carries num_ues, allocator, and selective_target_ue_id fields. num_ues=1 dispatches to run_offline, the single-UE path, preserving byte-equivalence with the Sprint 7 outputs. num_ues greater than 1 dispatches to run_offline_multiue, which constructs a per-UE context, iterates slots then UEs, and resolves PRB allocation through a PRBAllocator Protocol — proportional-fair or round-robin. Two tampering modes: lockstep, where every UE in the shard carries the same attack operator (the tier_a_multiue block); and selective, added in Sprint 9.5, where only the UE named by selective_target_ue_id is tampered while the others report honestly (the tier_a_multiue_selective_csi and tier_a_multiue_selective_spatial blocks). Each per-UE record is stamped with ue_id and allocator_id under schema v1.4.</desc>
 
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -11,92 +11,99 @@
   <rect width="100%" height="100%" fill="white"/>
 
   <!-- Title -->
-  <text x="40" y="32" font-size="14" font-weight="600" fill="#141413">Multi-UE harness branch — Sprint 8 (run_offline vs run_offline_multiue dispatch)</text>
-  <text x="40" y="50" font-size="12" font-weight="400" fill="#5F5E5A">src/harness/offline_runner.py · src/harness/sweep.py · 4-vehicle urban-canyon Tier-A scenarios</text>
+  <text x="40" y="32" font-size="14" font-weight="600" fill="#141413">Multi-UE harness branch — run_offline vs run_offline_multiue dispatch</text>
+  <text x="40" y="50" font-size="12" font-weight="400" fill="#5F5E5A">src/harness/offline_runner.py · 4-vehicle urban-canyon Tier-A scenarios · lockstep + selective tampering</text>
 
-  <!-- ============== ScenarioSpec dispatch ============== -->
+  <!-- ScenarioSpec dispatch -->
   <g>
-    <rect x="280" y="74" width="200" height="78" rx="10" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
-    <text x="380" y="94" text-anchor="middle" font-size="13" font-weight="600" fill="#3C3489">ScenarioSpec</text>
-    <text x="380" y="112" text-anchor="middle" font-size="11" fill="#534AB7">num_ues: int = 1</text>
-    <text x="380" y="128" text-anchor="middle" font-size="11" fill="#534AB7">allocator: str | None = None</text>
-    <text x="380" y="144" text-anchor="middle" font-size="10" font-style="italic" fill="#534AB7">+ inner controller, channel, attack, seed</text>
+    <rect x="270" y="70" width="220" height="86" rx="10" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
+    <text x="380" y="90" text-anchor="middle" font-size="13" font-weight="600" fill="#3C3489">ScenarioSpec</text>
+    <text x="380" y="108" text-anchor="middle" font-size="11" fill="#534AB7">num_ues: int = 1</text>
+    <text x="380" y="123" text-anchor="middle" font-size="11" fill="#534AB7">allocator: str | None = None</text>
+    <text x="380" y="138" text-anchor="middle" font-size="11" fill="#534AB7">selective_target_ue_id: int | None</text>
+    <text x="380" y="151" text-anchor="middle" font-size="9.5" font-style="italic" fill="#534AB7">+ inner controller, channel, attack, seed</text>
   </g>
 
-  <!-- decision diamond label -->
-  <text x="380" y="172" text-anchor="middle" font-size="11" font-weight="600" fill="#444441">dispatch on num_ues</text>
+  <text x="380" y="176" text-anchor="middle" font-size="11" font-weight="600" fill="#444441">dispatch on num_ues</text>
 
-  <!-- branch arrows -->
-  <line x1="380" y1="178" x2="220" y2="208" stroke="#73726C" stroke-width="1.5" marker-end="url(#arrow)"/>
-  <text x="240" y="194" font-size="11" font-weight="500" fill="#444441">num_ues == 1</text>
+  <line x1="380" y1="182" x2="220" y2="212" stroke="#73726C" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="240" y="198" font-size="11" font-weight="500" fill="#444441">num_ues == 1</text>
 
-  <line x1="380" y1="178" x2="540" y2="208" stroke="#73726C" stroke-width="1.5" marker-end="url(#arrow)"/>
-  <text x="500" y="194" font-size="11" font-weight="500" fill="#444441">num_ues &gt; 1</text>
+  <line x1="380" y1="182" x2="540" y2="212" stroke="#73726C" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="500" y="198" font-size="11" font-weight="500" fill="#444441">num_ues &gt; 1</text>
 
   <!-- ============== Single-UE branch ============== -->
   <g>
-    <rect x="40" y="216" width="320" height="240" rx="12" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
-    <text x="200" y="236" text-anchor="middle" font-size="13" font-weight="600" fill="#444441">Sprint 5 single-UE path</text>
-    <text x="200" y="252" text-anchor="middle" font-size="11" font-style="italic" fill="#5F5E5A">run_offline(...)</text>
+    <rect x="40" y="220" width="320" height="240" rx="12" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+    <text x="200" y="240" text-anchor="middle" font-size="13" font-weight="600" fill="#444441">Single-UE path</text>
+    <text x="200" y="256" text-anchor="middle" font-size="11" font-style="italic" fill="#5F5E5A">run_offline(...)</text>
 
-    <!-- box: 1 UE context -->
-    <rect x="60" y="268" width="280" height="52" rx="8" fill="white" stroke="#5F5E5A" stroke-width="0.5"/>
-    <text x="200" y="286" text-anchor="middle" font-size="11" font-weight="500" fill="#444441">1 channel · 1 reporter · 1 controller</text>
-    <text x="200" y="302" text-anchor="middle" font-size="10" fill="#5F5E5A">_FullCellPRBAllocator (allocator_id = 0)</text>
+    <rect x="60" y="272" width="280" height="52" rx="8" fill="white" stroke="#5F5E5A" stroke-width="0.5"/>
+    <text x="200" y="290" text-anchor="middle" font-size="11" font-weight="500" fill="#444441">1 channel · 1 reporter · 1 controller</text>
+    <text x="200" y="306" text-anchor="middle" font-size="10" fill="#5F5E5A">_FullCellPRBAllocator (allocator_id = 0)</text>
 
-    <!-- step loop -->
-    <rect x="60" y="332" width="280" height="46" rx="8" fill="white" stroke="#5F5E5A" stroke-width="0.5"/>
-    <text x="200" y="350" text-anchor="middle" font-size="11" font-weight="500" fill="#444441">for slot t in [0, n_slots):</text>
-    <text x="200" y="366" text-anchor="middle" font-size="10" fill="#5F5E5A">step(...) → 1 record</text>
+    <rect x="60" y="336" width="280" height="46" rx="8" fill="white" stroke="#5F5E5A" stroke-width="0.5"/>
+    <text x="200" y="354" text-anchor="middle" font-size="11" font-weight="500" fill="#444441">for slot t in [0, n_slots):</text>
+    <text x="200" y="370" text-anchor="middle" font-size="10" fill="#5F5E5A">step(...) &#8594; 1 record</text>
 
-    <!-- output -->
-    <rect x="60" y="390" width="280" height="48" rx="8" fill="white" stroke="#5F5E5A" stroke-width="0.5"/>
-    <text x="200" y="408" text-anchor="middle" font-size="11" font-weight="500" fill="#444441">200 records per scenario</text>
-    <text x="200" y="424" text-anchor="middle" font-size="10" font-style="italic" fill="#5F5E5A">ue_id = 0  ·  allocator_id = 0</text>
+    <rect x="60" y="394" width="280" height="48" rx="8" fill="white" stroke="#5F5E5A" stroke-width="0.5"/>
+    <text x="200" y="412" text-anchor="middle" font-size="11" font-weight="500" fill="#444441">200 records per scenario</text>
+    <text x="200" y="428" text-anchor="middle" font-size="10" font-style="italic" fill="#5F5E5A">ue_id = 0  ·  allocator_id = 0</text>
 
-    <text x="200" y="450" text-anchor="middle" font-size="10" font-style="italic" fill="#5F5E5A">byte-equivalent to Sprint 7 outputs</text>
+    <text x="200" y="454" text-anchor="middle" font-size="10" font-style="italic" fill="#5F5E5A">byte-equivalent to Sprint 7 outputs</text>
   </g>
 
   <!-- ============== Multi-UE branch ============== -->
   <g>
-    <rect x="400" y="216" width="320" height="312" rx="12" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
-    <text x="560" y="236" text-anchor="middle" font-size="13" font-weight="600" fill="#085041">Sprint 8 multi-UE path</text>
-    <text x="560" y="252" text-anchor="middle" font-size="11" font-style="italic" fill="#0F6E56">run_offline_multiue(...)</text>
+    <rect x="400" y="220" width="320" height="340" rx="12" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
+    <text x="560" y="240" text-anchor="middle" font-size="13" font-weight="600" fill="#085041">Multi-UE path</text>
+    <text x="560" y="256" text-anchor="middle" font-size="11" font-style="italic" fill="#0F6E56">run_offline_multiue(...)</text>
 
-    <!-- N UE contexts -->
-    <rect x="420" y="268" width="280" height="52" rx="8" fill="white" stroke="#0F6E56" stroke-width="0.5"/>
+    <rect x="420" y="268" width="280" height="48" rx="8" fill="white" stroke="#0F6E56" stroke-width="0.5"/>
     <text x="560" y="286" text-anchor="middle" font-size="11" font-weight="500" fill="#085041">N UE contexts (N=4 for urban_canyon)</text>
-    <text x="560" y="302" text-anchor="middle" font-size="10" fill="#0F6E56">per-UE: channel slice · reporter · controller · HARQ RNG</text>
+    <text x="560" y="302" text-anchor="middle" font-size="9.5" fill="#0F6E56">per-UE: channel slice · reporter · controller · HARQ RNG</text>
 
-    <!-- PRB allocator -->
-    <rect x="420" y="332" width="135" height="60" rx="8" fill="white" stroke="#0F6E56" stroke-width="0.5"/>
-    <text x="487" y="350" text-anchor="middle" font-size="11" font-weight="500" fill="#085041">ProportionalFair</text>
-    <text x="487" y="366" text-anchor="middle" font-size="10" fill="#0F6E56">PRBAllocator</text>
-    <text x="487" y="382" text-anchor="middle" font-size="10" font-style="italic" fill="#0F6E56">allocator_id = 1</text>
+    <!-- tampering mode -->
+    <rect x="420" y="324" width="135" height="60" rx="8" fill="#FBF3DB" stroke="#B07900" stroke-width="0.5"/>
+    <text x="487" y="342" text-anchor="middle" font-size="10.5" font-weight="600" fill="#6E4C00">lockstep</text>
+    <text x="487" y="357" text-anchor="middle" font-size="9.5" fill="#B07900">every UE same attack</text>
+    <text x="487" y="370" text-anchor="middle" font-size="9" font-style="italic" fill="#B07900">tier_a_multiue</text>
+    <text x="487" y="380" text-anchor="middle" font-size="9" font-style="italic" fill="#B07900">312 scenarios</text>
 
-    <rect x="565" y="332" width="135" height="60" rx="8" fill="white" stroke="#0F6E56" stroke-width="0.5"/>
-    <text x="632" y="350" text-anchor="middle" font-size="11" font-weight="500" fill="#085041">RoundRobin</text>
-    <text x="632" y="366" text-anchor="middle" font-size="10" fill="#0F6E56">PRBAllocator</text>
-    <text x="632" y="382" text-anchor="middle" font-size="10" font-style="italic" fill="#0F6E56">allocator_id = 2</text>
+    <rect x="565" y="324" width="135" height="60" rx="8" fill="#FAECE7" stroke="#993C1D" stroke-width="0.5"/>
+    <text x="632" y="342" text-anchor="middle" font-size="10.5" font-weight="600" fill="#712B13">selective</text>
+    <text x="632" y="357" text-anchor="middle" font-size="9.5" fill="#993C1D">one target UE tampered</text>
+    <text x="632" y="370" text-anchor="middle" font-size="9" font-style="italic" fill="#993C1D">selective_csi / _spatial</text>
+    <text x="632" y="380" text-anchor="middle" font-size="9" font-style="italic" fill="#993C1D">6,120 scenarios · Sprint 9.5</text>
 
-    <!-- Loop -->
-    <rect x="420" y="404" width="280" height="46" rx="8" fill="white" stroke="#0F6E56" stroke-width="0.5"/>
-    <text x="560" y="422" text-anchor="middle" font-size="11" font-weight="500" fill="#085041">for slot t in [0, n_slots): for ue in N UEs:</text>
-    <text x="560" y="438" text-anchor="middle" font-size="10" fill="#0F6E56">step(... ue_id=ue) → 1 record per (slot, UE)</text>
+    <!-- PRB allocators -->
+    <rect x="420" y="392" width="135" height="56" rx="8" fill="white" stroke="#0F6E56" stroke-width="0.5"/>
+    <text x="487" y="410" text-anchor="middle" font-size="11" font-weight="500" fill="#085041">ProportionalFair</text>
+    <text x="487" y="424" text-anchor="middle" font-size="10" fill="#0F6E56">PRBAllocator</text>
+    <text x="487" y="438" text-anchor="middle" font-size="10" font-style="italic" fill="#0F6E56">allocator_id = 1</text>
 
-    <!-- output -->
-    <rect x="420" y="462" width="280" height="58" rx="8" fill="white" stroke="#0F6E56" stroke-width="0.5"/>
-    <text x="560" y="480" text-anchor="middle" font-size="11" font-weight="500" fill="#085041">N × 200 records per scenario</text>
-    <text x="560" y="496" text-anchor="middle" font-size="10" fill="#0F6E56">ue_id ∈ [0, N)  ·  allocator_id ∈ {1, 2}</text>
-    <text x="560" y="510" text-anchor="middle" font-size="10" font-style="italic" fill="#0F6E56">lockstep tampering: every UE same attack</text>
+    <rect x="565" y="392" width="135" height="56" rx="8" fill="white" stroke="#0F6E56" stroke-width="0.5"/>
+    <text x="632" y="410" text-anchor="middle" font-size="11" font-weight="500" fill="#085041">RoundRobin</text>
+    <text x="632" y="424" text-anchor="middle" font-size="10" fill="#0F6E56">PRBAllocator</text>
+    <text x="632" y="438" text-anchor="middle" font-size="10" font-style="italic" fill="#0F6E56">allocator_id = 2</text>
+
+    <rect x="420" y="456" width="280" height="44" rx="8" fill="white" stroke="#0F6E56" stroke-width="0.5"/>
+    <text x="560" y="473" text-anchor="middle" font-size="11" font-weight="500" fill="#085041">for slot t: for ue in N UEs:</text>
+    <text x="560" y="489" text-anchor="middle" font-size="10" fill="#0F6E56">step(... ue_id=ue) &#8594; 1 record per (slot, UE)</text>
+
+    <rect x="420" y="508" width="280" height="44" rx="8" fill="white" stroke="#0F6E56" stroke-width="0.5"/>
+    <text x="560" y="525" text-anchor="middle" font-size="11" font-weight="500" fill="#085041">N &#215; 200 records per scenario</text>
+    <text x="560" y="541" text-anchor="middle" font-size="10" font-style="italic" fill="#0F6E56">ue_id &#8712; [0, N)  ·  allocator_id &#8712; {1, 2}  ·  schema v1.4</text>
   </g>
 
-  <!-- Footer note -->
+  <!-- Footer note: v1 cardinality -->
   <g>
-    <rect x="40" y="476" width="320" height="48" rx="10" fill="#FBF3DB" stroke="#B07900" stroke-width="0.5"/>
-    <text x="60" y="495" font-size="11" font-weight="600" fill="#6E4C00">v1 cardinality</text>
-    <text x="60" y="510" font-size="11" fill="#B07900">single-UE: 1,872 (Tier A) + 1,305 (Tier B)</text>
-    <text x="60" y="522" font-size="11" fill="#B07900">multi-UE: 136 Tier-A urban-canyon</text>
+    <rect x="40" y="472" width="320" height="88" rx="10" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+    <text x="60" y="491" font-size="11" font-weight="600" fill="#444441">v1 cardinality (13,443 total)</text>
+    <text x="60" y="508" font-size="10.5" fill="#5F5E5A">single-UE   tier_a 3,696 · tier_b 3,015</text>
+    <text x="60" y="522" font-size="10.5" fill="#5F5E5A">              tier_b_mimo 300</text>
+    <text x="60" y="538" font-size="10.5" fill="#5F5E5A">multi-UE   tier_a_multiue 312 (lockstep)</text>
+    <text x="60" y="552" font-size="10.5" fill="#5F5E5A">              selective_csi 5,400 · selective_spatial 720</text>
   </g>
 
 </svg>

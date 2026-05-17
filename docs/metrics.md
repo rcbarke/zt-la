@@ -81,7 +81,7 @@ The verifier is evaluated against ground-truth tampering labels in the Wheatley-
 
 Following the cautionary lessons of data-driven IDS work (Chou & Jiang 2021; Özçelik & Brooks 2015), results are reported separately by:
 
-- Channel model (AWGN, TDL-C, TDL-D, CDL-A)
+- Channel model (AWGN, TDL-C, TDL-D, CDL-A, urban-canyon multi-UE, urban-canyon rank-2)
 - Mobility pattern (static, low, high)
 - Traffic regime (low-rate UDP URLLC, eMBB TCP, mixed)
 - Unseen attack intensity
@@ -209,7 +209,7 @@ Each cell of the cube carries:
 
 #### The `bler_observed` convention
 
-The Wheatley-CSI v1.3 schema does not ship a `bler_observed` column. It ships `decoded` (per-slot bool) and `num_allocated_re` (zero on unscheduled slots). `attacks.impact.per_attack_metrics.bler_observed_column(columns)` returns the per-slot block-error indicator on scheduled slots:
+The Wheatley-CSI schema does not ship a `bler_observed` column. It ships `decoded` (per-slot bool) and `num_allocated_re` (zero on unscheduled slots). `attacks.impact.per_attack_metrics.bler_observed_column(columns)` returns the per-slot block-error indicator on scheduled slots:
 
 ```
 bler_observed[t] = (num_allocated_re[t] > 0) & (not decoded[t])
@@ -324,7 +324,7 @@ These are enforced by `tests/integration/test_flat_cell_attestation.py`:
 
 A Phase 4 pre-regen step in `scripts/infra/validate_v1.sh` will run the CLI in `--summary` mode and tee the histogram into the validation log; this is a downstream step and is tracked under Sprint 9.5.
 
-### 6.1 Post-Sprint-9.2 verdict-class drift
+### 6.6 Post-Sprint-9.2 verdict-class drift
 
 Sprint 9.2 closes the four gaps Sprint 9.1 pinned (Stage 4a-d, four-stage scheduler block). Two consequences for the verdict taxonomy:
 
@@ -332,7 +332,7 @@ Sprint 9.2 closes the four gaps Sprint 9.1 pinned (Stage 4a-d, four-stage schedu
 
 - **`controller_rank_invariant` remains valid for the v1.1 byte-equality archive shard** generated under `rank_selection_policy: "ignore_report"` (the G7 sub-assertion 5 anchor). When the legacy policy is in effect, the verdict-class behavior is unchanged from Sprint 9.1.
 
-The attestation CLI (`tools/attest_flat_cells.py`) is policy-aware: pre-Sprint-9.3 shards stamped with `rank_selection_policy_id=0` retain Sprint 9.1's verdict semantics; new shards stamped with `rank_selection_policy_id=1` (the `"trust"` default) are expected to show `controller_rank_invariant` cells drop to zero on Tier-A/B multi-rank channels.
+The attestation CLI (`scripts/infra/attest_flat_cells.py`) is policy-aware: pre-Sprint-9.3 shards stamped with `rank_selection_policy_id=0` retain Sprint 9.1's verdict semantics; new shards stamped with `rank_selection_policy_id=1` (the `"trust"` default) are expected to show `controller_rank_invariant` cells drop to zero on Tier-A/B multi-rank channels.
 
 ---
 
@@ -350,9 +350,14 @@ The attestation CLI (`tools/attest_flat_cells.py`) is policy-aware: pre-Sprint-9
 
 ## 8. Implementation Notes
 
+Phases 1–4 are closed; the RQ1 attack-impact telemetry (BLER / outage / deadline / RUE / stability / fairness / paired-bootstrap) is fully wired. Detection and timing telemetry remain Phase 5+ stubs.
+
 - All metric implementations live in `src/metrics/` and operate on the Wheatley-CSI trace schema (currently v1.4 after Sprint 9.2; previous v1.3 from Sprint 8). They are reusable across the Sionna offline harness (`src/harness/offline_runner.py`) and the future SRK online harness (`src/harness/srk_runner.py`).
 - The RUE family lives in `src/metrics/rue.py` and exposes `rue_sched(window)`, `rue_good(window)`, `rue_waste(window)`, and `delta_rue_good(honest_window, test_window)`. `RUEParams.boccuzzi_example()` recovers the published ~ 47% 5G downlink RUE baseline; this is the regression input to gate (a) of `scripts/infra/check_dataset.py`.
-- Per-UE Jain fairness (`src/metrics/fairness.py`, Sprint 8) is computed over delivered bits in PF/null multi-UE Tier-A shards and is the empirical input to gate (e). Current 4-UE urban-canyon Tier-A scenarios use a **lockstep tampering convention** (every UE in a multi-UE shard carries the same attack operator) -- this models a coordinated cell-wide compromise; the per-UE differentiated tampering axis is reserved for Phase 4+ heterogeneous sweeps.
-- Detection metrics (`src/metrics/detection.py`) are a Phase 5 stub. They will integrate with `src/verifier/calibrate.py` for threshold sweeps and report ROC/PR/calibration error per channel x mobility x traffic x unseen-attack-intensity stratum.
-- Timing metrics (`src/metrics/timing.py`) are a Phase 7 stub. They will be collected via lightweight per-stage timers; for SRK runs, FlexRIC telemetry is used where available.
+- Paired-bootstrap percentile confidence intervals live in `src/metrics/paired_bootstrap.py` (Phase 4). They back the per-attack-metric CIs and the three-way separation contrasts. The three-way separation distinguishability criterion is standard marginal-CI non-overlap; the stricter paired-bootstrap-on-difference statistic is retained only as a diagnostic field, after real-data runs showed it too strict for small seed counts.
+- Per-UE Jain fairness (`src/metrics/fairness.py`, Sprint 8) is computed over delivered bits in PF/null multi-UE Tier-A shards and is the empirical input to gate (e). The original 4-UE urban-canyon scenarios use a **lockstep tampering convention** (every UE in a multi-UE shard carries the same attack operator) modelling a coordinated cell-wide compromise; Phase 4 Sprint 9.5 added the **per-UE selective-attacker** axis (`tier_a_multiue_selective_csi` and `tier_a_multiue_selective_spatial`), where a single target UE is tampered while the rest report honestly. The `jain_fairness_selective` emitter consumes those shards and gates (l) and (m) cover the per-UE differentiated separation.
+- When a PF allocator produces zero decoded slots the throughput-Jain index is meaningless; the emitter falls back to PRB-Jain for the headline and this degraded-mode fallback is exercised as an explicit gate condition.
+- Detection metrics (`src/metrics/detection.py`) are a Phase 5/6 stub. They will integrate with `src/verifier/calibrate.py` for threshold sweeps and report ROC/PR/calibration error per channel × mobility × traffic × unseen-attack-intensity stratum.
+- Timing metrics (`src/metrics/timing.py`) are a Phase 8 stub. They will be collected via lightweight per-stage timers; for SRK runs, FlexRIC telemetry is used where available.
 - The flat-cell diagnostic (`src/attacks/impact/flat_cell_diagnostic.py`, Sprint 9.1) reuses `bler_observed_column` from `per_attack_metrics` and synthesises `rue_sched_per_slot` from the four scheduler-visible components on demand. The diagnostic does not re-implement the aggregated metric extraction; its byte-level evidence is independent of the aggregation layer by construction, which is what makes the `harq_path_invariant` SHA-256 a load-bearing escalation over the Sprint 7-RCA residual diagnostic.
+- The Phase-4 paper artifacts (Fig. 1, Fig. 2, Tables 1–3, dataset description, `discussion_metrics.json`) are emitted by `scripts/10_make_paper_figures.py` and `scripts/11_make_paper_artifacts.py` from the `results/rq1/` tables; the G11 claim-coverage gate (`src/validation/claim_coverage.py`) attests 24 paper claims against `discussion_metrics.json`.

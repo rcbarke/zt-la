@@ -111,7 +111,7 @@ The repository ships a translator shim at `src/channel/cir_translator.py` (imple
 3. Validate amplitude normalization to remain within RFSim scaling limits.
 4. Annotate metadata (channel model, mobility, scenario seed) so the online harness can pair an online run with its offline counterpart.
 
-The batch CLI at `scripts/infra/translate_cir_batch.py` reads a Wheatley-CSI manifest, filters to the SRK-eligible Tier-B subset (1,305 scenarios in v1), and writes one SRK CIR pack per `(channel, seed, mobility, n_slots)` partition. On the reference 8-core workstation the full Tier-B subset translates in under 4 minutes wall-clock.
+The batch CLI at `scripts/infra/translate_cir_batch.py` reads a Wheatley-CSI manifest, filters to the SRK-eligible Tier-B subset by the manifest's `online_eligible` flag (3,315 scenarios in v1 — the SISO `tier_b` block plus the rank-2 `tier_b_mimo` block), and writes one SRK CIR pack per `(channel, seed, mobility, n_slots)` partition. Online SRK runs themselves use only the SISO `tier_b` block (3,015 scenarios), since the CUDA channel emulator is SISO-only (§4.2); the rank-2 `tier_b_mimo` block is Tier-B-classified for dataset organization and offline spatial-attack analysis. On the reference 8-core workstation the Tier-B subset translates in a few minutes wall-clock.
 
 **Why it matters.** The paired honest-vs-attacked methodology requires that the same channel realization is used for both runs. Without the translator, online SRK runs cannot share channel seeds with the offline Sionna RT pipeline, breaking the controlled-evaluation guarantee.
 

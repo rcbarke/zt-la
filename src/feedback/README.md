@@ -31,7 +31,7 @@ Both call sites use `DEFAULT_CQI_TABLE` (TS 38.214 Table 5.2.2.1-2, 256-QAM PDSC
 
 ## Schema fields produced
 
-The reporter populates these `WheatleyCSIRecord` columns (schema v1.3) on the honest leg:
+The reporter populates these `WheatleyCSIRecord` columns (schema v1.4) on the honest leg:
 
 ```
 sinr_eff_db_reported   ← reconstruction step 4

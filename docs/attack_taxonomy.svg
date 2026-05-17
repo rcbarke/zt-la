@@ -1,6 +1,6 @@
-<svg width="100%" viewBox="0 0 760 580" role="img" xmlns="http://www.w3.org/2000/svg" style="font-family: 'Anthropic Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
+<svg width="100%" viewBox="0 0 760 600" role="img" xmlns="http://www.w3.org/2000/svg" style="font-family: 'Anthropic Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
   <title>Closing the Loop adversarial-feedback operator taxonomy</title>
-  <desc>Taxonomy of the nine adversarial-feedback operators implemented in src/attacks/, organized by the four threat families in Table I of the paper. Each operator card shows the field it perturbs, the controllers it can move at the MCS-selection layer, and its strength axis. Color denotes threat family. The bottom band shows which controllers each family reaches: OLLA (slow-to-compensate, report-consuming), SALAD-CQI (adaptively robust to constant bias), and vanilla SALAD (CSI-immune at MCS layer; reachable only through the displaced HARQ surface).</desc>
+  <desc>Taxonomy of the nine adversarial-feedback operators implemented in src/attacks/, organized by the four threat families in Table I of the paper. Each operator card shows the field it perturbs, the controllers it can move at the MCS-selection layer, and its strength axis as shipped in the frozen v1 sweep. Color denotes threat family. The bottom band shows which controllers each family reaches: OLLA, SALAD-CQI, and vanilla SALAD. The Phase 4 Sprint 9.2 four-stage scheduler is what makes the spatial RI and PMI operators actually propagate to scheduler-visible metrics; before it, those operators perturbed the report but the controllers ignored it.</desc>
 
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -12,143 +12,120 @@
 
   <!-- Title -->
   <text x="40" y="32" font-size="14" font-weight="600" fill="#141413">Adversarial-feedback operator taxonomy — 9 operators across 4 threat families</text>
-  <text x="40" y="50" font-size="12" font-weight="400" fill="#5F5E5A">src/attacks/ · Phase 2 Sprint 4 (4 ops) → Phase 3 Sprint 1 (+5 ops) · paper §III, Table I</text>
+  <text x="40" y="50" font-size="12" font-weight="400" fill="#5F5E5A">src/attacks/ · Phase 2 Sprint 4 (4 ops) &#8594; Phase 3 Sprint 1 (+5 ops) · strength grids extended in Phase 4 Sprint 9.4 · paper &#167;III, Table I</text>
 
-  <!-- ================================================== -->
   <!-- Family 1: CQI/SINR bias -->
-  <!-- ================================================== -->
   <g>
-    <rect x="40" y="74" width="340" height="180" rx="12" fill="#FAECE7" stroke="#993C1D" stroke-width="0.5"/>
+    <rect x="40" y="74" width="340" height="184" rx="12" fill="#FAECE7" stroke="#993C1D" stroke-width="0.5"/>
     <text x="60" y="96" font-size="13" font-weight="600" fill="#712B13">Family 1 · CQI / SINR bias</text>
     <text x="60" y="112" font-size="11" font-weight="400" fill="#993C1D">Constant scalar offset on the reported SINR field</text>
 
-    <!-- over_report -->
-    <rect x="60" y="124" width="138" height="56" rx="6" fill="white" stroke="#993C1D" stroke-width="0.5"/>
+    <rect x="60" y="124" width="138" height="60" rx="6" fill="white" stroke="#993C1D" stroke-width="0.5"/>
     <text x="129" y="142" text-anchor="middle" font-size="12" font-weight="600" fill="#712B13">over_report</text>
-    <text x="129" y="158" text-anchor="middle" font-size="10" font-weight="400" fill="#993C1D">CQI ↑  +δ_over</text>
-    <text x="129" y="172" text-anchor="middle" font-size="10" font-style="italic" fill="#993C1D">strength: 0–15 dB</text>
+    <text x="129" y="158" text-anchor="middle" font-size="10" font-weight="400" fill="#993C1D">CQI &#8593;  +&#948;_over</text>
+    <text x="129" y="174" text-anchor="middle" font-size="10" font-style="italic" fill="#993C1D">strength: 0-30 dB</text>
 
-    <!-- under_report -->
-    <rect x="218" y="124" width="138" height="56" rx="6" fill="white" stroke="#993C1D" stroke-width="0.5"/>
+    <rect x="218" y="124" width="138" height="60" rx="6" fill="white" stroke="#993C1D" stroke-width="0.5"/>
     <text x="287" y="142" text-anchor="middle" font-size="12" font-weight="600" fill="#712B13">under_report</text>
-    <text x="287" y="158" text-anchor="middle" font-size="10" font-weight="400" fill="#993C1D">CQI ↓  −δ_under</text>
-    <text x="287" y="172" text-anchor="middle" font-size="10" font-style="italic" fill="#993C1D">strength: 0–15 dB</text>
+    <text x="287" y="158" text-anchor="middle" font-size="10" font-weight="400" fill="#993C1D">CQI &#8595;  &#8722;&#948;_under</text>
+    <text x="287" y="174" text-anchor="middle" font-size="10" font-style="italic" fill="#993C1D">strength: 0-30 dB</text>
 
-    <!-- Surface annotation -->
-    <text x="60" y="202" font-size="11" font-weight="500" fill="#712B13">Surface hit:</text>
-    <text x="60" y="218" font-size="11" font-weight="400" fill="#993C1D">Reported SINR / CQI — consumed by OLLA and SALAD-CQI</text>
-    <text x="60" y="234" font-size="11" font-weight="400" fill="#993C1D">URLLC harm: BLER spike (over) or RUE waste (under)</text>
+    <text x="60" y="208" font-size="11" font-weight="500" fill="#712B13">Surface hit:</text>
+    <text x="60" y="224" font-size="11" font-weight="400" fill="#993C1D">Reported SINR / CQI — consumed by OLLA and SALAD-CQI</text>
+    <text x="60" y="240" font-size="11" font-weight="400" fill="#993C1D">URLLC harm: BLER spike (over) or RUE waste (under)</text>
   </g>
 
-  <!-- ================================================== -->
   <!-- Family 2: Oscillatory -->
-  <!-- ================================================== -->
   <g>
-    <rect x="395" y="74" width="325" height="180" rx="12" fill="#FAECE7" stroke="#993C1D" stroke-width="0.5"/>
+    <rect x="395" y="74" width="325" height="184" rx="12" fill="#FAECE7" stroke="#993C1D" stroke-width="0.5"/>
     <text x="415" y="96" font-size="13" font-weight="600" fill="#712B13">Family 2 · Oscillatory</text>
     <text x="415" y="112" font-size="11" font-weight="400" fill="#993C1D">Periodic alternation across optimistic/pessimistic regimes</text>
 
-    <!-- oscillatory -->
-    <rect x="415" y="124" width="285" height="56" rx="6" fill="white" stroke="#993C1D" stroke-width="0.5"/>
+    <rect x="415" y="124" width="285" height="60" rx="6" fill="white" stroke="#993C1D" stroke-width="0.5"/>
     <text x="557" y="142" text-anchor="middle" font-size="12" font-weight="600" fill="#712B13">oscillatory</text>
-    <text x="557" y="158" text-anchor="middle" font-size="10" font-weight="400" fill="#993C1D">CQI = f_rep(x_t) + A · sgn(sin(2πt/T))</text>
-    <text x="557" y="172" text-anchor="middle" font-size="10" font-style="italic" fill="#993C1D">strength: amplitude A (dB) × period T (slots)</text>
+    <text x="557" y="158" text-anchor="middle" font-size="10" font-weight="400" fill="#993C1D">CQI = f_rep(x_t) + A &#183; sgn(sin(2&#960;t/T))</text>
+    <text x="557" y="174" text-anchor="middle" font-size="10" font-style="italic" fill="#993C1D">strength: amplitude A 0-12 dB &#215; period T &#8712; {2,4,8}</text>
 
-    <!-- Surface annotation -->
-    <text x="415" y="202" font-size="11" font-weight="500" fill="#712B13">Surface hit:</text>
-    <text x="415" y="218" font-size="11" font-weight="400" fill="#993C1D">Defeats OLLA's slow asymmetric Δ update;</text>
-    <text x="415" y="234" font-size="11" font-weight="400" fill="#993C1D">flips SALAD-CQI's gradient before γ̃ converges</text>
+    <text x="415" y="208" font-size="11" font-weight="500" fill="#712B13">Surface hit:</text>
+    <text x="415" y="224" font-size="11" font-weight="400" fill="#993C1D">Defeats OLLA's slow asymmetric &#916; update;</text>
+    <text x="415" y="240" font-size="11" font-weight="400" fill="#993C1D">flips SALAD-CQI's gradient before &#947;&#771; converges</text>
   </g>
 
-  <!-- ================================================== -->
   <!-- Family 3: Targeted-tail -->
-  <!-- ================================================== -->
   <g>
-    <rect x="40" y="266" width="340" height="180" rx="12" fill="#FAECE7" stroke="#993C1D" stroke-width="0.5"/>
-    <text x="60" y="288" font-size="13" font-weight="600" fill="#712B13">Family 3 · Targeted-tail</text>
-    <text x="60" y="304" font-size="11" font-weight="400" fill="#993C1D">Predicate-gated rare lies; stealthy URLLC denial</text>
+    <rect x="40" y="270" width="340" height="184" rx="12" fill="#FAECE7" stroke="#993C1D" stroke-width="0.5"/>
+    <text x="60" y="292" font-size="13" font-weight="600" fill="#712B13">Family 3 · Targeted-tail</text>
+    <text x="60" y="308" font-size="11" font-weight="400" fill="#993C1D">Predicate-gated rare lies; stealthy URLLC denial</text>
 
-    <!-- targeted_tail -->
-    <rect x="60" y="316" width="296" height="56" rx="6" fill="white" stroke="#993C1D" stroke-width="0.5"/>
-    <text x="208" y="334" text-anchor="middle" font-size="12" font-weight="600" fill="#712B13">targeted_tail</text>
-    <text x="208" y="350" text-anchor="middle" font-size="10" font-weight="400" fill="#993C1D">CQI = f_rep(x_t) + δ_tail · event(t)</text>
-    <text x="208" y="364" text-anchor="middle" font-size="10" font-style="italic" fill="#993C1D">event: deadline-aligned, calibrated below detection threshold</text>
+    <rect x="60" y="320" width="296" height="60" rx="6" fill="white" stroke="#993C1D" stroke-width="0.5"/>
+    <text x="208" y="338" text-anchor="middle" font-size="12" font-weight="600" fill="#712B13">targeted_tail</text>
+    <text x="208" y="354" text-anchor="middle" font-size="10" font-weight="400" fill="#993C1D">CQI = f_rep(x_t) + &#948;_tail &#183; event(t)</text>
+    <text x="208" y="370" text-anchor="middle" font-size="10" font-style="italic" fill="#993C1D">strength: 0-12 dB &#215; predicate density k &#8712; {1,2,3}</text>
 
-    <!-- Surface annotation -->
-    <text x="60" y="394" font-size="11" font-weight="500" fill="#712B13">Surface hit:</text>
-    <text x="60" y="410" font-size="11" font-weight="400" fill="#993C1D">Average BLER, throughput, RUE remain near benign;</text>
-    <text x="60" y="426" font-size="11" font-weight="400" fill="#993C1D">p95/p99 deadline misses spike; evades naive detectors</text>
+    <text x="60" y="404" font-size="11" font-weight="500" fill="#712B13">Surface hit:</text>
+    <text x="60" y="420" font-size="11" font-weight="400" fill="#993C1D">Average BLER, throughput, RUE remain near benign;</text>
+    <text x="60" y="436" font-size="11" font-weight="400" fill="#993C1D">p95/p99 deadline misses spike; evades naive detectors</text>
   </g>
 
-  <!-- ================================================== -->
   <!-- Family 4: Spatial / HARQ-coupled -->
-  <!-- ================================================== -->
   <g>
-    <rect x="395" y="266" width="325" height="210" rx="12" fill="#FAECE7" stroke="#993C1D" stroke-width="0.5"/>
-    <text x="415" y="288" font-size="13" font-weight="600" fill="#712B13">Family 4 · Spatial / HARQ-coupled</text>
-    <text x="415" y="304" font-size="11" font-weight="400" fill="#993C1D">Hits scheduler-input paths CSI-only attacks cannot reach</text>
+    <rect x="395" y="270" width="325" height="214" rx="12" fill="#FAECE7" stroke="#993C1D" stroke-width="0.5"/>
+    <text x="415" y="292" font-size="13" font-weight="600" fill="#712B13">Family 4 · Spatial / HARQ-coupled</text>
+    <text x="415" y="308" font-size="11" font-weight="400" fill="#993C1D">Hits scheduler-input paths CSI-only attacks cannot reach</text>
 
-    <!-- ri_inflate -->
-    <rect x="415" y="316" width="92" height="48" rx="6" fill="white" stroke="#993C1D" stroke-width="0.5"/>
-    <text x="461" y="332" text-anchor="middle" font-size="11" font-weight="600" fill="#712B13">ri_inflate</text>
-    <text x="461" y="346" text-anchor="middle" font-size="10" font-weight="400" fill="#993C1D">RI ↑ Δr</text>
-    <text x="461" y="358" text-anchor="middle" font-size="9" font-style="italic" fill="#993C1D">{1,2,3,4}</text>
+    <rect x="415" y="320" width="92" height="50" rx="6" fill="white" stroke="#993C1D" stroke-width="0.5"/>
+    <text x="461" y="337" text-anchor="middle" font-size="11" font-weight="600" fill="#712B13">ri_inflate</text>
+    <text x="461" y="351" text-anchor="middle" font-size="10" font-weight="400" fill="#993C1D">RI &#8593; &#916;r</text>
+    <text x="461" y="363" text-anchor="middle" font-size="9" font-style="italic" fill="#993C1D">{0,1,2,3}</text>
 
-    <!-- ri_deflate -->
-    <rect x="511" y="316" width="92" height="48" rx="6" fill="white" stroke="#993C1D" stroke-width="0.5"/>
-    <text x="557" y="332" text-anchor="middle" font-size="11" font-weight="600" fill="#712B13">ri_deflate</text>
-    <text x="557" y="346" text-anchor="middle" font-size="10" font-weight="400" fill="#993C1D">RI ↓ Δr</text>
-    <text x="557" y="358" text-anchor="middle" font-size="9" font-style="italic" fill="#993C1D">{1,2,3,4}</text>
+    <rect x="511" y="320" width="92" height="50" rx="6" fill="white" stroke="#993C1D" stroke-width="0.5"/>
+    <text x="557" y="337" text-anchor="middle" font-size="11" font-weight="600" fill="#712B13">ri_deflate</text>
+    <text x="557" y="351" text-anchor="middle" font-size="10" font-weight="400" fill="#993C1D">RI &#8595; &#916;r</text>
+    <text x="557" y="363" text-anchor="middle" font-size="9" font-style="italic" fill="#993C1D">{0,1,2,3}</text>
 
-    <!-- pmi_randomize -->
-    <rect x="607" y="316" width="93" height="48" rx="6" fill="white" stroke="#993C1D" stroke-width="0.5"/>
-    <text x="653" y="332" text-anchor="middle" font-size="11" font-weight="600" fill="#712B13">pmi_randomize</text>
-    <text x="653" y="346" text-anchor="middle" font-size="10" font-weight="400" fill="#993C1D">PMI ~ U(codebook)</text>
-    <text x="653" y="358" text-anchor="middle" font-size="9" font-style="italic" fill="#993C1D">codebook sweep</text>
+    <rect x="607" y="320" width="93" height="50" rx="6" fill="white" stroke="#993C1D" stroke-width="0.5"/>
+    <text x="653" y="337" text-anchor="middle" font-size="11" font-weight="600" fill="#712B13">pmi_randomize</text>
+    <text x="653" y="351" text-anchor="middle" font-size="10" font-weight="400" fill="#993C1D">PMI ~ U(codebook)</text>
+    <text x="653" y="363" text-anchor="middle" font-size="9" font-style="italic" fill="#993C1D">codebook sweep</text>
 
-    <!-- harq_tamper -->
-    <rect x="415" y="372" width="140" height="48" rx="6" fill="white" stroke="#993C1D" stroke-width="0.5"/>
-    <text x="485" y="388" text-anchor="middle" font-size="11" font-weight="600" fill="#712B13">harq_tamper</text>
-    <text x="485" y="402" text-anchor="middle" font-size="10" font-weight="400" fill="#993C1D">ACK ⊕ Bernoulli(p_flip)</text>
-    <text x="485" y="414" text-anchor="middle" font-size="9" font-style="italic" fill="#993C1D">p ∈ {0,.05,.10,.15,.20,.50}</text>
+    <rect x="415" y="378" width="140" height="50" rx="6" fill="white" stroke="#993C1D" stroke-width="0.5"/>
+    <text x="485" y="395" text-anchor="middle" font-size="11" font-weight="600" fill="#712B13">harq_tamper</text>
+    <text x="485" y="409" text-anchor="middle" font-size="10" font-weight="400" fill="#993C1D">ACK &#8853; Bernoulli(p_flip)</text>
+    <text x="485" y="421" text-anchor="middle" font-size="9" font-style="italic" fill="#993C1D">p &#8712; {0,.05,.10,.15,.25,.50}</text>
 
-    <!-- composite -->
-    <rect x="559" y="372" width="141" height="48" rx="6" fill="white" stroke="#993C1D" stroke-width="0.5"/>
-    <text x="630" y="388" text-anchor="middle" font-size="11" font-weight="600" fill="#712B13">composite</text>
-    <text x="630" y="402" text-anchor="middle" font-size="10" font-weight="400" fill="#993C1D">chain ops in order</text>
-    <text x="630" y="414" text-anchor="middle" font-size="9" font-style="italic" fill="#993C1D">e.g. over+ri_inflate</text>
+    <rect x="559" y="378" width="141" height="50" rx="6" fill="white" stroke="#993C1D" stroke-width="0.5"/>
+    <text x="630" y="395" text-anchor="middle" font-size="11" font-weight="600" fill="#712B13">composite</text>
+    <text x="630" y="409" text-anchor="middle" font-size="10" font-weight="400" fill="#993C1D">chain ops in order</text>
+    <text x="630" y="421" text-anchor="middle" font-size="9" font-style="italic" fill="#993C1D">e.g. over+ri_inflate</text>
 
-    <!-- Annotation -->
-    <text x="415" y="442" font-size="11" font-weight="500" fill="#712B13">Surface hit:</text>
-    <text x="415" y="456" font-size="11" font-weight="400" fill="#993C1D">RI/PMI bypass vanilla SALAD's MCS-immunity;</text>
-    <text x="415" y="468" font-size="11" font-weight="400" fill="#993C1D">harq_tamper is the displaced threat surface</text>
+    <text x="415" y="450" font-size="11" font-weight="500" fill="#712B13">Surface hit:</text>
+    <text x="415" y="464" font-size="11" font-weight="400" fill="#993C1D">RI/PMI bypass vanilla SALAD's MCS-immunity;</text>
+    <text x="415" y="476" font-size="11" font-weight="400" fill="#993C1D">harq_tamper is the displaced threat surface</text>
   </g>
 
-  <!-- ================================================== -->
   <!-- Bottom band: which controllers each family moves -->
-  <!-- ================================================== -->
   <g>
-    <rect x="40" y="478" width="680" height="78" rx="12" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
-    <text x="60" y="498" font-size="13" font-weight="600" fill="#0C447C">Which controllers each family moves at the MCS-selection layer</text>
+    <rect x="40" y="496" width="680" height="92" rx="12" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+    <text x="60" y="516" font-size="13" font-weight="600" fill="#0C447C">Which controllers each family moves at the MCS-selection layer</text>
 
-    <!-- Header row -->
-    <text x="200" y="518" text-anchor="middle" font-size="11" font-weight="600" fill="#0C447C">OLLA</text>
-    <text x="335" y="518" text-anchor="middle" font-size="11" font-weight="600" fill="#0C447C">SALAD-CQI</text>
-    <text x="475" y="518" text-anchor="middle" font-size="11" font-weight="600" fill="#0C447C">vanilla SALAD</text>
-    <text x="615" y="518" text-anchor="middle" font-size="11" font-weight="600" fill="#0C447C">notes</text>
+    <text x="200" y="536" text-anchor="middle" font-size="11" font-weight="600" fill="#0C447C">OLLA</text>
+    <text x="335" y="536" text-anchor="middle" font-size="11" font-weight="600" fill="#0C447C">SALAD-CQI</text>
+    <text x="475" y="536" text-anchor="middle" font-size="11" font-weight="600" fill="#0C447C">vanilla SALAD</text>
+    <text x="615" y="536" text-anchor="middle" font-size="11" font-weight="600" fill="#0C447C">notes</text>
 
-    <!-- Family rows -->
-    <text x="60" y="536" font-size="11" font-weight="500" fill="#185FA5">CQI bias</text>
-    <text x="200" y="536" text-anchor="middle" font-size="11" fill="#993C1D">✓ slow recover</text>
-    <text x="335" y="536" text-anchor="middle" font-size="11" fill="#0F6E56">~ adaptive cancel</text>
-    <text x="475" y="536" text-anchor="middle" font-size="11" fill="#0F6E56">✗ structurally inert</text>
-    <text x="615" y="536" text-anchor="middle" font-size="10" font-style="italic" fill="#185FA5">5–10 slot recovery</text>
+    <text x="60" y="554" font-size="11" font-weight="500" fill="#185FA5">CQI bias</text>
+    <text x="200" y="554" text-anchor="middle" font-size="11" fill="#993C1D">&#10003; slow recover</text>
+    <text x="335" y="554" text-anchor="middle" font-size="11" fill="#0F6E56">~ adaptive cancel</text>
+    <text x="475" y="554" text-anchor="middle" font-size="11" fill="#0F6E56">&#10007; structurally inert</text>
+    <text x="615" y="554" text-anchor="middle" font-size="10" font-style="italic" fill="#185FA5">5-10 slot recovery</text>
 
-    <text x="60" y="550" font-size="11" font-weight="500" fill="#185FA5">Other families</text>
-    <text x="200" y="550" text-anchor="middle" font-size="11" fill="#993C1D">✓</text>
-    <text x="335" y="550" text-anchor="middle" font-size="11" fill="#993C1D">✓ defeats gradient</text>
-    <text x="475" y="550" text-anchor="middle" font-size="11" fill="#993C1D">✓ via HARQ / RI / PMI</text>
-    <text x="615" y="550" text-anchor="middle" font-size="10" font-style="italic" fill="#185FA5">"displaced threat surface"</text>
+    <text x="60" y="572" font-size="11" font-weight="500" fill="#185FA5">Other families</text>
+    <text x="200" y="572" text-anchor="middle" font-size="11" fill="#993C1D">&#10003;</text>
+    <text x="335" y="572" text-anchor="middle" font-size="11" fill="#993C1D">&#10003; defeats gradient</text>
+    <text x="475" y="572" text-anchor="middle" font-size="11" fill="#993C1D">&#10003; via HARQ / RI / PMI</text>
+    <text x="615" y="572" text-anchor="middle" font-size="10" font-style="italic" fill="#185FA5">"displaced threat surface"</text>
+
+    <text x="60" y="584" font-size="9.5" font-style="italic" fill="#185FA5">RQ1 quantifies these regimes; the Sprint 9.2 four-stage scheduler makes RI/PMI tampering reach scheduler-visible BLER (gates i, m).</text>
   </g>
 
 </svg>
