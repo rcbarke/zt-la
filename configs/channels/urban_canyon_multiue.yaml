@@ -237,16 +237,13 @@ bs_power_dbm: 46.0
 # header for the full Sprint 9.5 Phase A root-cause analysis.
 mean_snr_db_grid: [12.0]
 
-# Phase 4 Sprint 9.5 Phase C (conditional). Activated only when
-# the Phase C precondition chain holds: Sprint 9.2's G7 gate
-# passing (the rank/precoder propagation harness is in place),
-# Phase A passing (this fix's gate (k) green on null leg), and
-# Phase B's per-UE differentiated CSI tampering producing
-# non-flat null-leg BLER. When Phase C is not yet activated, the
-# ue_rank / codebook_name fields below are absent and the
-# multi-UE block continues to materialize as 1x1 SISO per UE.
-# Uncomment the two fields below as part of the Phase C
-# materialization pass.
-#
-# ue_rank: 2
-# codebook_name: type1_4port
+# Phase 4 Sprint 9.5 Phase C. This channel stays rank-1 SISO per
+# UE; do NOT add ue_rank / codebook_name here. Per-UE RI/PMI
+# (spatial) tampering ships on a separate registry entry,
+# urban_canyon_multiue_mimo (slot 6) -- a rank-2 (2x4) sibling
+# with the same scene, geometry, and trajectory bank. Forking a
+# new channel rather than bumping this one's rank keeps every
+# existing urban_canyon_multiue shard (the lockstep tier_a_multiue
+# and Phase B tier_a_multiue_selective_csi blocks) byte-equal, and
+# preserves this channel as the SISO variant the SRK CUDA emulator
+# can round-trip. See configs/channels/urban_canyon_multiue_mimo.yaml.

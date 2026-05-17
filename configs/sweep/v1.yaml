@@ -42,11 +42,10 @@
 # changes.
 #
 # Per ``docs/reproducing_results.md`` Sec. 3.1, this grid materializes
-# ~3,200 scenarios total (Tier-A ~1,872 + Tier-B ~1,305), each running
-# ``n_slots`` slots, completing inside the same overnight RTX 6000 Ada
-# budget; Tier-B grew from ~500 -> ~1,300 scenarios (+5 seeds, +1
-# harq_tamper strength) and lands in ~7 min parallel wall-clock per
-# Sprint 5 smoke timing, so the overall budget is still Tier-A-bound.
+# 13,443 scenarios total (Tier-A 10,128 + Tier-B 3,315) across the six
+# materializer blocks, each scenario running ``n_slots`` slots. The
+# headline build budget is ~7-11 h wall-clock on an RTX 4090,
+# dominated by the urban-canyon and rank-2 ray-tracing path solvers.
 # Strengths are NOT enumerated here: each attack YAML carries its own
 # ``strength_grid`` (or ``codebook_sweep`` for PMI), and the sweep
 # materializer expands them in-place per the ``strength_field``
@@ -100,11 +99,11 @@ output_root: dataset/wheatley_csi/manifests/v1/
 # with gzip vs ~50 KB without; multi-UE (4-UE) shards at ~170 KB
 # with gzip vs ~145 KB without. v1 keeps gzip on for downstream-
 # loader uniformity (Phase 5 PyTorch loader assumes a filter is
-# present) rather than disk savings -- with ~3,381 shards, the v1
-# manifest occupies ~405 MB on disk with gzip vs ~190 MB without.
-# Either way the dataset/ working set (HDF5 + provenance JSONs +
-# manifest.json) is well under 1 GB, so disk is not a constraint
-# at v1; revisit the gzip choice in v2 if the schema gains
+# present) rather than disk savings -- with 13,443 shards, the v1
+# dataset/ working set (HDF5 shards + provenance JSONs +
+# manifest.json) is ~2.1 GB on disk with gzip on; see
+# ``docs/reproducing_results.md`` Sec. 3.1 for the storage table.
+# Revisit the gzip choice in v2 if the schema gains
 # per-slot vector fields. The earlier ``~4 MB to ~1 MB`` figures
 # in this comment described an older schema draft that carried
 # per-slot CSI vectors and is no longer accurate.
@@ -125,9 +124,10 @@ hdf5_compression: gzip
 # staying inside the smoke's parallel-wall-clock envelope (~7 min on
 # 8-core loky vs. ~3 min at 2 seeds; Tier-A is unaffected).
 #
-# Tier-A stays at 1 seed because the Tier-A axis count (channels x
-# attacks x strengths x baselines x traffic x mobility = 1872) gives
-# the Phase 4 attack-impact figures their statistical mass already,
+# Tier-A stays at 1 seed because the tier_a single-UE axis count
+# (channels x attacks x strengths x baselines x traffic x mobility
+# = 3,696) gives the Phase 4 attack-impact figures their
+# statistical mass already,
 # and adding a second seed would double the overnight budget without
 # a measured basis. Sprint 5.5 revisits this once the empirical
 # Tier-A per-scenario wall-clock is in hand.
@@ -187,71 +187,63 @@ seed_allocation:
 # -----------------------------------------------------------------
 # Sprint 9.4 cardinality bookkeeping
 # -----------------------------------------------------------------
-# v1.1 single-UE: 3,177 (Tier-A 1,872 + Tier-B 1,305).
-# Sprint 9.4 single-UE additions, per attack family:
-#   * over_report  -- strength_grid 6 -> 11. Net new
-#     5 * (Tier-A 4 ch * 3 bl * 2 tr * 2 mob * 1 sd
-#        + Tier-B 3 ch * 3 bl * 1 tr * 1 mob * 5 sd) = 5*93 = 465.
-#   * under_report -- symmetric to over_report = 465.
-#   * oscillatory  -- period_grid [2, 4, 8] adds 2 new periods.
-#     Net new 2 * 5 strengths * 93 = 930.
-#   * targeted_tail-- predicate_k_grid [1, 2, 3] adds 2 new k.
-#     Net new 2 * 5 strengths * 93 = 930.
-#   * harq_tamper  -- p_flip grid 6 -> 9. Net new 3 * 93 = 279.
-# Single-UE Sprint 9.4 delta: 465 + 465 + 930 + 930 + 279 = 3,069.
-# Single-UE post-9.4: 3,177 + 3,069 = 6,246.
+# Sprint 9.4 extended three attack strength grids: over/under_report
+# to 30 dB (a 15-point grid), the oscillatory period_grid [2, 4, 8],
+# and the targeted_tail predicate_k_grid [1, 2, 3]. A proposed
+# harq_tamper p_flip extension was withdrawn -- p_flip is a flip
+# probability bounded to [0.0, 0.5] (see configs/attacks/harq_tamper.yaml).
 #
-# tier_a_multiue inherits the new strength_grid (over_report,
-# harq_tamper) and the oscillatory period axis. The tier_a_multiue
-# block uses 1 channel * 3 baselines * 2 allocators * 2 seeds, so
-# the per-attack multi-UE delta is 12 per new strength point.
-# Sprint 9.4 multi-UE delta:
-#   * over_report  -- 5 * 12 = 60
-#   * oscillatory  -- 2 * 5 * 12 = 120 (period axis x v1.1 amp grid)
-#   * harq_tamper  -- 3 * 12 = 36
-# tier_a_multiue Sprint 9.4 delta: 60 + 120 + 36 = 216.
+# tier_a, tier_b, and the multi-UE blocks all inherit the extended
+# grids. Post-9.4 v1.yaml cardinality, by block:
+#   tier_a          3,696
+#   tier_b          3,015
+#   tier_a_multiue    312
+#   tier_b_mimo       300   (Sprint 9.3 Phase A)
+#   ---------------------
+#   post-9.4 total  7,323
 #
-# tier_b_mimo (Sprint 9.3 Phase A) inherits the same axis
-# extensions on the 2x2 MIMO channels.
+# (Sprint 9.5 later adds tier_a_multiue_selective_csi 5,400 and
+# tier_a_multiue_selective_spatial 720 on top, for a v1 total of
+# 13,443 -- see the Sprint 9.5 cardinality bookkeeping below.)
 #
-# Total post-9.4 v1.yaml cardinality: ~6,846 (single-UE
-# 6,246 + tier_a_multiue + tier_b_mimo contributions). The unit
-# test ``test_sweep_materializer.py::TestV1Sweep::
-# test_v1_cardinality_in_budget`` pins this to the [5000, 10000]
-# envelope.
+# Per-block sizes are emitted by the sweep materializer, which is
+# the source of truth; the unit test
+# ``test_sweep_materializer.py::TestV1Sweep::test_v1_cardinality_in_budget``
+# pins the v1 total to the [5000, 16000] envelope.
 #
 # -----------------------------------------------------------------
 # Sprint 9.5 cardinality bookkeeping
 # -----------------------------------------------------------------
 # Phase A (urban_canyon_multiue null-leg fix). Re-materializes the
-# 136 existing lockstep multi-UE shards under the post-fix channel
+# 312 existing lockstep multi-UE shards under the post-fix channel
 # YAML; net new scenarios = 0 (only the per-shard shard_sha256
 # rolls forward, the scenario_ids are byte-equal to v1.1).
 #
 # Phase B (selective-attacker CSI tampering). Tier-A
 # tier_a_multiue_selective_csi block: 1 channel * 4 target UEs *
-# 3 CSI-only attacks * (default strengths-per-attack) * 3
-# baselines * 2 allocators * 5 seeds. Conservatively bounded at:
-#   * over_report  -- 4 strengths {3,6,9,12} * 4 UEs * 3 bl * 2 alloc * 5 sd = 480
-#   * under_report -- 4 strengths {3,6,9,12} * 4 UEs * 3 bl * 2 alloc * 5 sd = 480
-#   * oscillatory  -- 4 amps * 4 UEs * 3 bl * 2 alloc * 5 sd = 480
+# 3 CSI-only attacks * (per-attack strength grid) * 3 baselines
+# * 2 allocators * 5 seeds:
+#   * over_report  -- 15 strengths * 4 UEs * 3 bl * 2 alloc * 5 sd = 1,800
+#   * under_report -- 15 strengths * 4 UEs * 3 bl * 2 alloc * 5 sd = 1,800
+#   * oscillatory  -- 15 (5 amp x 3 period) * 4 UEs * 3 bl * 2 alloc * 5 sd = 1,800
 # Plus 1 null leg per (UE, baseline, allocator, seed) which the
 # materializer elides via the null-leg dedup rule (the lockstep
 # null shards from tier_a_multiue serve as the paired reference).
-# Phase B subtotal: 480 + 480 + 480 = 1,440.
+# Phase B subtotal: 1,800 + 1,800 + 1,800 = 5,400.
 #
 # Phase C (selective-attacker spatial tampering). Tier-A
-# tier_a_multiue_selective_spatial block: same shape with 2
-# spatial attacks (ri_inflate, pmi_randomize):
-#   * ri_inflate    -- 3 strengths * 4 UEs * 3 bl * 2 alloc * 5 sd = 360
+# tier_a_multiue_selective_spatial block on the rank-2
+# urban_canyon_multiue_mimo channel, with 2 spatial attacks
+# (ri_inflate, pmi_randomize):
+#   * ri_inflate    -- 4 strengths {0,1,2,3} * 4 UEs * 3 bl * 2 alloc * 5 sd = 480
 #   * pmi_randomize -- 2 codebook entries * 4 UEs * 3 bl * 2 alloc * 5 sd = 240
-# Phase C subtotal: 600. Conditional on G7 + Phase A + Phase B
-# preconditions; ships at 0 if any precondition fails.
+# Phase C subtotal: 720. Activated post-Sprint-9.7 (the G7,
+# Phase A, and Phase B preconditions are all green).
 #
-# Total post-9.5 v1.yaml cardinality (with both phases active):
-# ~8,886 (post-9.4 6,846 + Phase B 1,440 + Phase C 600). Stays
-# inside the [5000, 10000] envelope; the cardinality unit test
-# does not require any test edits.
+# Total post-9.5 v1.yaml cardinality (both selective blocks
+# active): 13,443 (post-9.4 7,323 + Phase B 5,400 + Phase C 720).
+# Stays inside the [5000, 16000] envelope asserted by
+# tests/unit/test_sweep_materializer.py::TestV1Sweep::test_v1_cardinality_in_budget.
 
 # Mobility profiles. Inline because there are only two and they
 # materialize as overrides on the channel YAMLs' ``min_speed`` /
@@ -328,12 +320,13 @@ tier_a:
 # replay script will filter the manifest to scenarios whose tier flag
 # is "B" and re-run them through SRK without regenerating the dataset.
 #
-# Cardinality: 3 ch x 29 (attack,strength) x 3 bl x 1 tr x 1 mob x 5 sd = 1305.
-# The 29 (attack,strength) entries are: null=1, over_report=6,
-# under_report=6, oscillatory=5, targeted_tail=5, harq_tamper=6
-# (the 6th harq_tamper strength is p_flip=0.15, added post-smoke
-# to fill the geometric gap between 0.10 and 0.25 -- see
-# configs/attacks/harq_tamper.yaml for the rationale).
+# Cardinality: 3 ch x 67 (attack,strength) x 3 bl x 1 tr x 1 mob x 5 sd = 3,015.
+# The 67 (attack,strength) entries are: null=1, over_report=15,
+# under_report=15, oscillatory=15 (5 amplitudes x 3 periods),
+# targeted_tail=15 (5 strengths x 3 predicate-k), harq_tamper=6
+# -- the over/under-report, oscillatory, and targeted-tail grids
+# are the Sprint 9.4 extensions (see configs/attacks/ and the
+# Sprint 9.4 cardinality bookkeeping above).
 tier_b:
   # AWGN, TDL-C, TDL-D are the three SISO-faithful channels per
   # docs/srk_notes.md Sec. 4.4. CDL-A is excluded.
@@ -396,21 +389,22 @@ tier_b:
 #
 # Cardinality (with seeds_tier_a_multiue: [0, 1] below)
 # ----------------------------------------------------
-# 1 ch x 17 (attack, strength) x 2 bl x 2 alloc x 1 tr x 1 mob x 2 sd
-# = 136 scenarios.
+# 1 ch x 26 (attack, strength) x 3 bl x 2 alloc x 1 tr x 1 mob x 2 sd
+# = 312 scenarios.
 #
-# The 17 (attack, strength) entries are: null=1, over_report=6,
-# ri_inflate=4, harq_tamper=6 -- 17 total. RI is included
-# specifically because the multi-UE setting is where RI tampering
-# becomes meaningful (4-UE scene -> rank > 1 candidates).
+# The 26 (attack, strength) entries are: null=1, over_report=15
+# (the Sprint 9.4 30 dB grid), ri_inflate=4, harq_tamper=6 -- 26
+# total. RI is included specifically because the multi-UE setting
+# is where RI tampering becomes meaningful (4-UE scene -> rank > 1
+# candidates).
 #
 # Wall-clock estimate (i9-14900K + RTX 4090 reference workstation)
 # ----------------------------------------------------------------
 # Each 4-vehicle urban-canyon scenario costs ~10-12 s of RT path
 # solving (the Sprint 5 process-local cache amortizes across
-# (channel, mobility, seed) so the 136 scenarios share roughly 2
-# RT partitions, one per seed). 136 scenarios * ~12 s / 8 GPU-bound
-# parallel = ~3.4 minutes worst-case. With i9-14900K's 24 logical
+# (channel, mobility, seed) so the 312 scenarios share roughly 2
+# RT partitions, one per seed). 312 scenarios * ~12 s / 8 GPU-bound
+# parallel = ~7.8 minutes worst-case. With i9-14900K's 24 logical
 # cores feeding the harness step() loop above what the RTX 4090
 # can saturate the urban-canyon path solver with, this block is
 # strictly GPU-bound rather than CPU-bound.
@@ -601,13 +595,11 @@ seeds_tier_b_mimo:
 # shards under disjoint scenario_ids (the ``sel_ue_<N>`` segment).
 
 # Sprint 9.5 Phase B: per-UE differentiated CSI tampering.
-# Cardinality: 1 ch x 4 target UEs x 3 CSI attacks x (4 strengths
-# per attack) x 3 baselines x 2 allocators x 5 seeds = 1,440
-# scenarios. Phase B precondition: Sprint 9.5 Phase A passing
-# (the urban_canyon_multiue null-leg fix). If Phase A is not yet
-# green, leave the channels list empty (the materializer returns
-# zero rows) and the lockstep tier_a_multiue block carries the
-# multi-UE block alone.
+# Cardinality: 1 ch x 4 target UEs x 3 CSI attacks x (per-attack
+# strength grid: 15 each) x 3 baselines x 2 allocators x 5 seeds
+# = 5,400 scenarios. Phase B precondition: Sprint 9.5 Phase A
+# passing (the urban_canyon_multiue null-leg fix); it is green on
+# the post-Sprint-9.7 manifest, so this block is active.
 tier_a_multiue_selective_csi:
   num_ues: 4
 
