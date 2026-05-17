@@ -49,8 +49,9 @@
 # validate_v1.sh --mode close-phase-4 chains:
 #   1. validate_v1.sh --mode accept        (G1-G3 + G4-G7 + dataset gates)
 #   2. validate_asr.sh --mode accept       (G8 / G9 / G10)
-# Both must return rc=0 for Phase 4 to close. The composite test in
-# tests/integration/test_phase_4_close.py asserts this orchestration.
+# Both must return rc=0 for Phase 4 to close. Run
+# `validate_v1.sh --mode close-phase-4` directly to verify the
+# orchestration; the close criterion is that invocation's exit code.
 #
 # Usage
 # -----
