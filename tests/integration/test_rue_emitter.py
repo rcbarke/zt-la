@@ -102,6 +102,29 @@ _sprint1_spec.loader.exec_module(_sprint1_test)
 _stamp_manifest_as_frozen = _sprint1_test._stamp_manifest_as_frozen
 _write_synthetic_release_archive = _sprint1_test._write_synthetic_release_archive
 
+# ---------------------------------------------------------------------------
+# Frozen v1 release anchor.
+#
+# The current Phase-4 release archive's short SHA is read from the
+# shared anchor file ``tests/integration/v1_release_anchor.json`` -- the
+# single source of truth. A post-re-freeze SHA rotation is then a
+# one-line edit to that JSON file rather than a hardcoded-string change
+# replicated across every Phase-4 integration test.
+# ---------------------------------------------------------------------------
+_V1_RELEASE_ANCHOR_FILE = Path(__file__).resolve().parent / "v1_release_anchor.json"
+
+
+def _current_v1_release_short_sha() -> str:
+    """Return the current frozen v1 release short SHA.
+
+    Read from :data:`_V1_RELEASE_ANCHOR_FILE`. That anchor file is a
+    plain (non-git-LFS) tracked JSON, so it is present and parseable in
+    every clone regardless of ``git lfs pull`` state.
+    """
+    anchor = json.loads(_V1_RELEASE_ANCHOR_FILE.read_text(encoding="utf-8"))
+    return str(anchor["current_release_short_sha"])
+
+
 # Path to the real frozen v1 release archive. When git-lfs has been
 # pulled, this is a real JSON; otherwise it is a 3-line pointer stub.
 _REAL_V1_RELEASE = (
@@ -111,7 +134,7 @@ _REAL_V1_RELEASE = (
     / "manifests"
     / "v1"
     / "release"
-    / "wheatley_csi_v1__5be11ad4dd29.json"
+    / f"wheatley_csi_v1__{_current_v1_release_short_sha()}.json"
 )
 
 

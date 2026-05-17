@@ -52,7 +52,37 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SCRIPTS_INFRA = _REPO_ROOT / "scripts" / "infra"
 _SCRIPT = _SCRIPTS_INFRA / "validate_asr.sh"
 _V1_RELEASE_DIR = _REPO_ROOT / "dataset" / "wheatley_csi" / "manifests" / "v1" / "release"
-_ARCHIVE_S9 = _V1_RELEASE_DIR / "wheatley_csi_v1__5be11ad4dd29.json"
+
+
+# ---------------------------------------------------------------------------
+# Frozen v1 release anchor.
+#
+# The current Phase-4 release archive's short SHA is read from the
+# shared anchor file ``tests/integration/v1_release_anchor.json`` -- the
+# single source of truth. A post-re-freeze SHA rotation is then a
+# one-line edit to that JSON file rather than a hardcoded-string change
+# replicated across every Phase-4 integration test.
+# ---------------------------------------------------------------------------
+_V1_RELEASE_ANCHOR_FILE = Path(__file__).resolve().parent / "v1_release_anchor.json"
+
+
+def _current_v1_release_short_sha() -> str:
+    """Return the current frozen v1 release short SHA.
+
+    Read from :data:`_V1_RELEASE_ANCHOR_FILE`. That anchor file is a
+    plain (non-git-LFS) tracked JSON, so it is present and parseable in
+    every clone regardless of ``git lfs pull`` state.
+    """
+    anchor = json.loads(_V1_RELEASE_ANCHOR_FILE.read_text(encoding="utf-8"))
+    return str(anchor["current_release_short_sha"])
+
+
+# _V1_ANCHOR_SHORT_SHA is the current frozen Phase-4 release anchor; it
+# rotates on every re-freeze and is sourced from v1_release_anchor.json.
+# _ARCHIVE_S7 is the permanent G1-G3 v1.1 anchor -- it never drifts, so
+# it stays a hardcoded literal.
+_V1_ANCHOR_SHORT_SHA = _current_v1_release_short_sha()
+_ARCHIVE_S9 = _V1_RELEASE_DIR / f"wheatley_csi_v1__{_V1_ANCHOR_SHORT_SHA}.json"
 _ARCHIVE_S7 = _V1_RELEASE_DIR / "wheatley_csi_v1__1b3778971f57.json"
 
 _FIGURES_DIR = _REPO_ROOT / "results" / "figures"
@@ -300,7 +330,7 @@ class TestG8Integrity:
             json.dumps(
                 {
                     "schema_version": "p4s10.v1",
-                    "release": {"short_sha": "5be11ad4dd29"},
+                    "release": {"short_sha": _V1_ANCHOR_SHORT_SHA},
                     "files": {"fig_1.svg": {"sha256": fig_sha}},
                 },
                 sort_keys=True,
@@ -317,7 +347,7 @@ class TestG8Integrity:
             json.dumps(
                 {
                     "schema_version": "p4s10.v1",
-                    "release": {"short_sha": "5be11ad4dd29"},
+                    "release": {"short_sha": _V1_ANCHOR_SHORT_SHA},
                     "sprint_10_phase_c_provenance_seed": 19,
                     "files": {"table_1_attack_success_contrasts.csv": {"sha256": tbl_sha}},
                 },
@@ -449,9 +479,11 @@ class TestG9ReEmitByteEquality:
 
 
 class TestG10DualAnchor:
-    """G10 asserts that the post-Sprint-10 artifact set pins to
-    5be11ad4dd29 and the v95-archived set pins to 1b3778971f57. Both
-    pinning relationships must hold simultaneously for Phase 4 to close.
+    """G10 asserts that the post-Sprint-10 artifact set pins to the
+    current frozen release archive (see ``v1_release_anchor.json``)
+    and the v95-archived set pins to the Sprint-7-RCA archive
+    1b3778971f57. Both pinning relationships must hold simultaneously
+    for Phase 4 to close.
 
     Note on metadata shapes: ``tables_metadata.json`` carries a
     top-level ``release.short_sha`` (built by
@@ -518,7 +550,7 @@ class TestG10DualAnchor:
             _FIGURES_DIR / "fig_metadata.json",
             _RQ1_DIR,
             _FIGURES_DIR,
-            "5be11ad4dd29",
+            _V1_ANCHOR_SHORT_SHA,
         )
         assert err is None, err
 
@@ -529,9 +561,9 @@ class TestG10DualAnchor:
     def test_post_sprint_10_tables_pin_to_post_sprint_9_archive(self) -> None:
         md = json.loads((_RQ1_DIR / "tables_metadata.json").read_text(encoding="utf-8"))
         short = (md.get("release") or {}).get("short_sha", "")
-        assert short == "5be11ad4dd29", (
+        assert short == _V1_ANCHOR_SHORT_SHA, (
             f"tables_metadata.json release.short_sha={short!r}; "
-            f"expected '5be11ad4dd29' (post-Sprint-9 archive)"
+            f"expected {_V1_ANCHOR_SHORT_SHA!r} (current frozen archive)"
         )
 
     @pytest.mark.skipif(
@@ -600,13 +632,13 @@ class TestG10DualAnchor:
         fig_md, _ = self._make_fig_md_with_rue_source(
             tmp_path / "results" / "figures",
             tmp_path / "results" / "rq1",
-            "5be11ad4dd29",
+            _V1_ANCHOR_SHORT_SHA,
         )
         err = self._check_fig_metadata_archive_pin(
             fig_md,
             tmp_path / "results" / "rq1",
             tmp_path / "results" / "figures",
-            "5be11ad4dd29",
+            _V1_ANCHOR_SHORT_SHA,
         )
         assert err is None
 
@@ -620,21 +652,22 @@ class TestG10DualAnchor:
             fig_md,
             tmp_path / "results" / "rq1",
             tmp_path / "results" / "figures",
-            "5be11ad4dd29",
+            _V1_ANCHOR_SHORT_SHA,
         )
         assert err is not None
         assert "deadbeef1234" in err
-        assert "5be11ad4dd29" in err
+        assert _V1_ANCHOR_SHORT_SHA in err
 
     def test_helper_does_not_misread_empty_release_field(self, tmp_path: Path) -> None:
         """The Sprint-10-Phase-D-bundle-v3 defect was an assertion of
         ``md.get('release')`` on a fig_metadata.json that carries no
         release block -- the read returned None, the orchestrator
-        printed ``release.short_sha='' != '5be11ad4dd29'``. The fixed
-        helper recognizes that fig_metadata.json's pin is transitive
-        and walks sources instead. This regression test asserts the
-        helper does NOT fall back to a bare top-level release read
-        on a fig_metadata.json whose top-level release is missing."""
+        printed ``release.short_sha='' != '<expected-archive>'``. The
+        fixed helper recognizes that fig_metadata.json's pin is
+        transitive and walks sources instead. This regression test
+        asserts the helper does NOT fall back to a bare top-level
+        release read on a fig_metadata.json whose top-level release is
+        missing."""
         figs = tmp_path / "results" / "figures"
         rq1 = tmp_path / "results" / "rq1"
         # Build fig_metadata.json with NO top-level release (the real
@@ -661,7 +694,7 @@ class TestG10DualAnchor:
             encoding="utf-8",
         )
         err = self._check_fig_metadata_archive_pin(
-            figs / "fig_metadata.json", rq1, figs, "5be11ad4dd29"
+            figs / "fig_metadata.json", rq1, figs, _V1_ANCHOR_SHORT_SHA
         )
         # rue_table.json is absent on disk; the helper should report
         # an inability to resolve, NOT a false-success or a buggy
@@ -811,7 +844,7 @@ class TestRollbackOnGateFailure:
         # check).
         release_dir = tmp_path / "dataset" / "wheatley_csi" / "manifests" / "v1" / "release"
         release_dir.mkdir(parents=True)
-        (release_dir / "wheatley_csi_v1__5be11ad4dd29.json").write_text("{}")
+        (release_dir / f"wheatley_csi_v1__{_V1_ANCHOR_SHORT_SHA}.json").write_text("{}")
 
         # Pre-existing artifacts -- one figure, one table, one metadata
         # file. These are what we expect to be rolled back if Step 3
@@ -865,7 +898,7 @@ class TestRollbackOnGateFailure:
             "    json.dumps(\n"
             "        {\n"
             '            "schema_version": "p4s10.v1",\n'
-            '            "release": {"short_sha": "5be11ad4dd29"},\n'
+            f'            "release": {{"short_sha": "{_V1_ANCHOR_SHORT_SHA}"}},\n'
             '            "files": {\n'
             '                "fig_1.svg": {"sha256": sha},\n'
             '                "nonexistent_file.svg": {\n'
@@ -892,7 +925,7 @@ class TestRollbackOnGateFailure:
             "    json.dumps(\n"
             "        {\n"
             '            "schema_version": "p4s10.v1",\n'
-            '            "release": {"short_sha": "5be11ad4dd29"},\n'
+            f'            "release": {{"short_sha": "{_V1_ANCHOR_SHORT_SHA}"}},\n'
             '            "files": {},\n'
             "        },\n"
             "        sort_keys=True,\n"
