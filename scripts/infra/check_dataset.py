@@ -1,11 +1,11 @@
 """Phase 3 Sprint 7 -- dataset acceptance gates.
 
-Runs the eleven gates documented in ``DEVELOPMENT.md`` Sprints 7
-through 9.4 against a Wheatley-CSI manifest. The gates are
-independent: each returns a :class:`GateResult` so the report can
-show partial pass/fail rather than short-circuiting on the first
-failure. The process exit code is ``0`` iff every non-skipped gate
-passes.
+Runs the thirteen gates (a) through (m) documented in
+``DEVELOPMENT.md`` Sprints 7 through 9.5 against a Wheatley-CSI
+manifest. The gates are independent: each returns a
+:class:`GateResult` so the report can show partial pass/fail
+rather than short-circuiting on the first failure. The process
+exit code is ``0`` iff every non-skipped gate passes.
 
 Gate registry
 -------------
@@ -49,14 +49,6 @@ Gate registry
   across all six cells must also exhibit a ``scheduled_rank``
   minimum of 1. Skipped when no tier_b_mimo shards are
   present (the v1.1 pre-Sprint-9.3 manifest state).
-* ``(m)`` Three-way controller separation on multi-rank
-  channels (Sprint 9.3 Phase B) -- for each ``(channel,
-  attack)`` cell in ``{cdl_a, tdl_c, tdl_d} x {ri_inflate,
-  ri_deflate, pmi_randomize}``, the 95% paired-bootstrap CI
-  on the directional ``bler_observed`` divergence between
-  attacked and null legs must exclude zero for at least one
-  strength value on at least 2 of the 3 baselines. Skipped
-  when no multi-rank spatial-attack shards are present.
 * ``(j)`` OLLA NACK-transition characterization (Sprint 9.4,
   revised). The first Sprint 9.4 build of the over_report axis
   surfaced an unexpected physical result: OLLA's BLER on TDL-C
@@ -82,6 +74,27 @@ Gate registry
   student gradient converges faster on the saturated signal) and
   is not gated here -- the finding is documented in
   ``DEVELOPMENT.md`` instead.
+* ``(k)`` urban_canyon_multiue null-leg BLER threshold (Sprint
+  9.5 Phase A) -- every ``urban_canyon_multiue`` baseline+null
+  cell must show a mean ``bler_observed`` below the decoding
+  threshold on PRB-winning records, confirming the Phase A
+  channel-calibration fix. Skipped when no urban_canyon_multiue
+  shards are present.
+* ``(l)`` Per-UE differentiated separation (Sprint 9.5 Phase
+  B/C) -- on the selective-attacker shards, at least one cell's
+  per-UE divergence between the tampered target UE and the
+  spared UEs must carry a 95% paired-bootstrap CI excluding
+  zero. The strict post-Phase-C form requires a separating cell
+  in both the selective-CSI and selective-spatial blocks.
+  Skipped when no selective-attacker shards are present.
+* ``(m)`` Three-way controller separation on multi-rank
+  channels (Sprint 9.3 Phase B) -- for each ``(channel,
+  attack)`` cell in ``{cdl_a, tdl_c, tdl_d} x {ri_inflate,
+  ri_deflate, pmi_randomize}``, the 95% paired-bootstrap CI
+  on the directional ``bler_observed`` divergence between
+  attacked and null legs must exclude zero for at least one
+  strength value on at least 2 of the 3 baselines. Skipped
+  when no multi-rank spatial-attack shards are present.
 
 Exit codes
 ----------
@@ -3253,7 +3266,7 @@ def write_report(
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run Phase 3 Sprint 7 acceptance gates over a Wheatley-CSI manifest."
+        description="Run the thirteen Wheatley-CSI dataset acceptance gates (a) through (m) over a manifest."
     )
     parser.add_argument(
         "manifest",

@@ -192,7 +192,7 @@ class StochasticSinrSource:
 # avoid: the verifier in Phase 5 must learn from data where multiple
 # UEs experience the same fading trajectory but different mean SINRs
 # (path loss, position, equalizer state). Modeling that in the offline
-# pipeline now lets the Sprint 7 acceptance gates check the verifier's
+# pipeline now lets the dataset acceptance gates check the verifier's
 # rank-plausibility head against the same shared-CIR property the SRK
 # online runs will produce in Phase 9.
 #

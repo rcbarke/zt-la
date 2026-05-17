@@ -1911,7 +1911,7 @@ def _build_controller(spec: ScenarioSpec, *, sigmoid_params: Any) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Sprint 7 acceptance gates -- inlined for the smoke
+# Dataset acceptance gates -- inlined for the smoke
 # ---------------------------------------------------------------------------
 
 

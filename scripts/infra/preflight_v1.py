@@ -200,7 +200,7 @@ def step_check_smoke_dataset(
     bit_equality_anchor: Path | None,
 ) -> StepResult:
     """Run check_dataset.py against the smoke manifest. The smoke
-    is a 12-scenario subset, so most Sprint 7 gates would either skip
+    is a 12-scenario subset, so most dataset gates would either skip
     or fire on insufficient data; we restrict to gate (f) (manifest
     checksum) and optionally (g) (bit equality, when an anchor is
     supplied). See ``_SMOKE_GATES_BASE`` for the rationale.
