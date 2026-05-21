@@ -5,7 +5,7 @@ Wheatley-CSI dataset root. Closing the Loop's offline corpus and the input every
 > **Wheatley-CSI** — *Wireless Heterogeneous Evidence for Adversarial Trust in Link-adaptation Evaluation.*
 > The acronym is the headline contribution of the dataset: every shard records both the channel-grounded state `x_t` and the scheduler-reported state `x̂_t`, side-by-side, on the same channel realization, so the `x_t ≠ x̂_t` gap exposed by adversarial feedback can be studied as a counterfactual rather than as natural channel noise.
 
-Owners: Ryan Barker (`@rcbarke`) primary, Caroline Scott (`@caroline-scott`) secondary.
+**Dataset availability.** The frozen Wheatley-CSI v1 dataset, using schema v1.4 and cryptographically signed release archive SHA-5be11ad4dd29, is available at [https://drive.google.com/drive/folders/1Qbo7tfwOG_mfZm-C-sKiYVGZCRnBTIee?usp=drive_link](https://drive.google.com/drive/folders/1Qbo7tfwOG_mfZm-C-sKiYVGZCRnBTIee?usp=drive_link).
 
 ---
 
