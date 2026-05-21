@@ -1,4 +1,4 @@
-"""Phase 4 Sprint 6 / Sprint 10 -- Paper figure generation helpers.
+"""Phase 4 paper-figure generation helpers.
 
 This module is the reusable helper layer behind
 ``scripts/10_make_paper_figures.py``. It owns four concerns:
@@ -6,8 +6,7 @@ This module is the reusable helper layer behind
 1. **Loaders** (:func:`load_per_attack_metrics_dir`,
    :func:`load_rue_table`, :func:`load_three_way_separation`,
    :func:`load_jain_fairness`) that read the byte-stable JSON tables
-   produced by Sprints 1-5 and surface them as plain dicts plus a
-   per-source SHA-256 manifest the metadata writer pins against.
+   produced by Sprints 1-5 and surface them as plain dicts.
 2. **Reproducibility primitives**
    (:func:`configure_matplotlib_for_reproducibility`,
    :func:`save_figure_canonically`,
@@ -20,70 +19,44 @@ This module is the reusable helper layer behind
    own metadata override.
 3. **Figure builders**:
 
-   * Sprint 6 era (preserved for v95 regression only):
-     :func:`make_fig_3a_v95` and :func:`make_fig_3d_v95` regenerate
-     the pre-Sprint-10 Fig. 3(a) BLER/outage 2x4 grid and Fig. 3(d)
-     RUE 2x2 grid byte-for-byte. They are called only by the v95
-     bit-equality regression tests; the paper figure set has moved
-     on. ``make_fig_3d_v95`` is added in Sprint 10 Phase B and
-     shares its renderer body with the pre-existing
-     :func:`make_fig_3d`, which Sprint 10 Phase B preserves as a
-     back-compat alias.
-   * Sprint 10 era (the paper figures):
-     :func:`make_fig_1` is the multi-metric attack-success signature
-     catalog added in Sprint 10 Phase A (BLER / MCS variance /
-     recovery-time / multi-UE Jain across the four attack families,
-     one panel per family, the metric chosen per panel to be the
-     family-appropriate attack-success indicator).
-     :func:`make_fig_2` (Phase B) is the per-Tier-B-channel
-     three-way controller separation under constant CSI bias with a
-     bounded labeled saturation-knee window, classified by
+   * :func:`make_fig_1` -- multi-metric attack-success signature
+     catalog (Sprint 10 Phase A). BLER / MCS variance / recovery
+     time / multi-UE Jain across the four attack families, one
+     panel per family, the metric chosen per panel to be the
+     family-appropriate attack-success indicator.
+   * :func:`make_fig_2` -- per-Tier-B-channel three-way controller
+     separation under constant CSI bias with a bounded labeled
+     saturation-knee window (Sprint 10 Phase B), classified by
      :func:`compute_saturation_knee_window`.
-     :func:`make_fig_2_supplementary` (Phase B) preserves the
-     Sprint 6 RUE 2x2 grid as a supplementary figure at the
-     top-level emit layout (the v95 archive form is
-     :func:`make_fig_3d_v95`, which emits under ``v95/``).
+   * :func:`make_fig_2_supplementary` -- RUE 2x2 grid kept as a
+     supplementary figure for reviewers (Sprint 10 Phase B). Built
+     on top of the shared renderer :func:`_make_rue_panels_figure`
+     using :func:`build_rue_points_for_panels` as its data
+     extractor.
 
 4. **Metadata emission** (:func:`emit_fig_metadata`,
-   :class:`FigureMetadata`) that records the source-table SHA-256s,
-   the upstream RNG seeds, the matplotlib version, the SVG
-   ``hashsalt``, and a deterministic timestamp. Sprint 7's G3 gate
-   (every Sprint 1-6 output regenerable byte-for-byte from the
-   frozen v1 manifest) and Sprint 10 Phase D's G8 gate (every
-   post-Sprint-10 artifact pinned to the post-Sprint-9.8 archive)
-   both consume the ``fig_metadata.json`` checksum directly.
+   :class:`FigureMetadata`) that records the upstream RNG seeds,
+   the matplotlib version, the SVG ``hashsalt``, the figure
+   filenames, and a deterministic timestamp.
 
-Bit-equality contract
----------------------
-The Sprint-6 acceptance gate (extended in Sprint 10 Phase A) is::
-
-    scripts/10_make_paper_figures.py --check-bit-equality
-
-reproducing a previously-emitted figure SVG byte-for-byte from the
-same input release archive. The contract is:
-
-* For a fixed input set (the four Sprint 1-5 tables, with their
-  on-disk SHA-256s), the canonicalized SVG bytes are byte-equal
-  across runs, across machines, across home directories.
-* The PDF bytes are also byte-equal at the same Matplotlib patch
-  version and at the same canonical ghostscript / cairo backend
-  resolution; the gate reproduces the SVG only because cross-machine
-  PDF bit-equality is fragile across Matplotlib patch revisions, but
-  the SVG path is the one Sprint 7's G3 gate pins.
-* The ``fig_metadata.json`` records the canonicalized-SVG SHA-256
-  alongside the source table digests, so a downstream consumer
-  (Sprint 7 G3 entry point, Sprint 10 G8 entry point) can verify
-  the contract without re-rendering the figure.
+Sprint 11 cleanup
+-----------------
+The pre-Sprint-11 module also carried ``make_fig_3a*``,
+``make_fig_3d*``, ``build_fig_3a_points``, ``build_fig_3d_points``,
+``FIG_3A_FILENAME_STEM``, ``FIG_3D_FILENAME_STEM``, and
+``DEFAULT_CHANNELS_V95``; those covered the unused Fig. 3(a) /
+Fig. 3(d) figures plus their v95 byte-equality archive. All of
+it has been deleted. The ``--check-bit-equality`` re-emit gate
+and SHA-256 stamping in ``fig_metadata.json`` have also been
+removed: the v1 dataset manifest under ``dataset/wheatley_csi/
+manifests/v1/`` is now the only crypto-signed surface in the
+repository, and ``fig_metadata.json`` is a build-provenance log
+rather than an integrity manifest.
 
 References
 ----------
-* ``DEVELOPMENT.md`` Phase 4 Sprint 6 -- the deliverable specification
-  for Fig. 3(a) and Fig. 3(d), now preserved as v95 artifacts.
-* ``DEVELOPMENT.md`` Phase 4 Sprint 7 G3 -- the consumer of this
-  module's bit-stable output.
-* ``DEVELOPMENT.md`` Phase 4 Sprint 10 Phase A -- the deliverable
-  specification for Fig. 1 (BLER / MCS variance / recovery time /
-  multi-UE Jain).
+* ``DEVELOPMENT.md`` Phase 4 Sprint 10 Phase A -- Fig. 1 spec.
+* ``DEVELOPMENT.md`` Phase 4 Sprint 10 Phase B -- Fig. 2 spec.
 * :mod:`attacks.impact.per_attack_metrics` -- Sprint 2 source.
 * :mod:`attacks.impact.rue_emitter` -- Sprint 3 source.
 * :mod:`attacks.impact.three_way_separation` -- Sprint 4 source.
@@ -106,14 +79,11 @@ __all__ = [
     "DEFAULT_ATTACK_METRIC",
     "DEFAULT_BASELINES",
     "DEFAULT_CHANNELS",
-    "DEFAULT_CHANNELS_V95",
     "DEFAULT_RUE_PANELS",
     "DEFAULT_TIER_B_CHANNELS",
     "FIG_1_FILENAME_STEM",
     "FIG_2_FILENAME_STEM",
     "FIG_2_SUPPLEMENTARY_FILENAME_STEM",
-    "FIG_3A_FILENAME_STEM",
-    "FIG_3D_FILENAME_STEM",
     "FIG_METADATA_FILENAME",
     "FIG_PANEL_1_AXES",
     "FIG_PANEL_2_CHANNEL_TITLES",
@@ -126,8 +96,7 @@ __all__ = [
     "SignaturePoint",
     "build_fig_1_signature_points",
     "build_fig_2_signature_points",
-    "build_fig_3a_points",
-    "build_fig_3d_points",
+    "build_rue_points_for_panels",
     "canonicalize_svg_bytes",
     "compute_saturation_knee_window",
     "configure_matplotlib_for_reproducibility",
@@ -140,9 +109,6 @@ __all__ = [
     "make_fig_1",
     "make_fig_2",
     "make_fig_2_supplementary",
-    "make_fig_3a_v95",
-    "make_fig_3d",
-    "make_fig_3d_v95",
     "save_figure_canonically",
     "sha256_of_bytes",
     "sha256_of_file",
@@ -186,9 +152,7 @@ DEFAULT_BASELINES: tuple[str, ...] = ("olla", "salad", "salad_cqi")
 #: across channels with a stable sort). Sprint 10 Phase A extends this
 #: with the two ``urban_canyon_multiue*`` channels Sprint 9.8 added to
 #: the manifest, so the figure pipeline can reach the multi-UE Jain
-#: signal. The pre-Sprint-10 four-tuple is preserved as
-#: :data:`DEFAULT_CHANNELS_V95` for byte-equality regression on the
-#: Sprint 6 figure code path.
+#: signal.
 DEFAULT_CHANNELS: tuple[str, ...] = (
     "awgn",
     "tdl_c",
@@ -197,12 +161,6 @@ DEFAULT_CHANNELS: tuple[str, ...] = (
     "urban_canyon_multiue",
     "urban_canyon_multiue_mimo",
 )
-
-#: Sprint 6 frozen channel tuple. Pinned for the v95 bit-equality
-#: regression test :func:`make_fig_3a_v95` so the pre-Sprint-10 Fig.
-#: 3(a) byte stream is reproducible even after Sprint 10 widens
-#: :data:`DEFAULT_CHANNELS`.
-DEFAULT_CHANNELS_V95: tuple[str, ...] = ("awgn", "tdl_c", "tdl_d", "cdl_a")
 
 #: Sprint 6 default RUE-panel ordering (top-left, top-right,
 #: bottom-left, bottom-right of Fig. 3d's 2x2 grid). Eq.-numbered to
@@ -446,14 +404,6 @@ FIG_2_FILENAME_STEM: str = "fig_2"
 #: paper-side from Table 3 (Phase C) while the supplementary
 #: figure stays available for reviewers.
 FIG_2_SUPPLEMENTARY_FILENAME_STEM: str = "fig_2_supplementary"
-
-#: Default file stem for the pre-Sprint-10 BLER / outage vs strength
-#: panel. Preserved for the v95 regression test; the post-Sprint-10
-#: figure-emission path writes :data:`FIG_1_FILENAME_STEM` instead.
-FIG_3A_FILENAME_STEM: str = "fig_3a"
-
-#: Default file stem for the RUE family panel.
-FIG_3D_FILENAME_STEM: str = "fig_3d"
 
 #: Default sidecar metadata filename written next to the figures.
 FIG_METADATA_FILENAME: str = "fig_metadata.json"
@@ -749,15 +699,13 @@ def load_jain_fairness(table_path: Path) -> dict[str, Any]:
 def configure_matplotlib_for_reproducibility() -> None:
     """Set every matplotlib rcParam that affects byte-stable output.
 
-    Called by :func:`make_fig_1`, :func:`make_fig_2`,
-    :func:`make_fig_3a_v95`, :func:`make_fig_3d`,
-    :func:`make_fig_2_supplementary`, and
-    :func:`make_fig_3d_v95` before any plotting (via the shared
-    :func:`_make_rue_panels_figure` for the RUE-grid trio).
-    Idempotent. Setting these on every figure builder call rather
-    than once on import means a downstream consumer that imports
-    this module for its loaders without using its plotting helpers
-    does not pay the rcParam side-effect.
+    Called by :func:`make_fig_1`, :func:`make_fig_2`, and
+    :func:`make_fig_2_supplementary` (via the shared
+    :func:`_make_rue_panels_figure` for the RUE-grid renderer)
+    before any plotting. Idempotent. Setting these on every figure
+    builder call rather than once on import means a downstream
+    consumer that imports this module for its loaders without
+    using its plotting helpers does not pay the rcParam side-effect.
 
     The rcParams locked in here are:
 
@@ -1051,133 +999,54 @@ class RUEPoint:
     n_seeds: int
 
 
-def build_fig_3a_points(
-    per_attack: dict[str, Any],
-    *,
-    family: str,
-    attack: str,
-    baselines: tuple[str, ...] = DEFAULT_BASELINES,
-    channels: tuple[str, ...] = DEFAULT_CHANNELS,
-) -> dict[str, list[PerAttackPoint]]:
-    """Extract Fig. 3(a) curve data for one attack family.
-
-    For each baseline, walk the Sprint 2 per-attack-metrics tables
-    that match ``(channel in channels, family, baseline)`` and
-    collect every cell whose ``attack == attack``. Returns a dict
-    keyed by baseline mapping to a sorted list of
-    :class:`PerAttackPoint`.
-
-    Parameters
-    ----------
-    per_attack
-        Output of :func:`load_per_attack_metrics_dir`.
-    family
-        Attack family. Must be one of
-        :data:`DEFAULT_ATTACK_FAMILIES`.
-    attack
-        Attack operator inside the family. Typically the family
-        representative from :data:`DEFAULT_FAMILY_REPRESENTATIVE`.
-    baselines
-        Baselines to extract curves for. Cells with no matching
-        triple are silently skipped (the curve is empty).
-    channels
-        Channels to aggregate over. Points are sorted by
-        ``(channel, strength_value)`` so the figure has a stable
-        per-channel ordering even when seeds disagree.
-
-    Returns
-    -------
-    dict[str, list[PerAttackPoint]]
-        ``{baseline: [PerAttackPoint, ...]}``, sorted by
-        ``(channel, strength_value)``.
-    """
-    by_triple = per_attack["by_triple"]
-    out: dict[str, list[PerAttackPoint]] = {b: [] for b in baselines}
-    for baseline in baselines:
-        for channel in channels:
-            triple = (channel, family, baseline)
-            payload = by_triple.get(triple)
-            if payload is None:
-                continue
-            for cell in payload.get("cells", []):
-                if cell["attack"] != attack:
-                    continue
-                if cell.get("n_seeds", 0) == 0:
-                    continue
-                out[baseline].append(
-                    PerAttackPoint(
-                        channel=cell["channel"],
-                        attack=cell["attack"],
-                        baseline=cell["baseline"],
-                        strength_field=cell["strength_field"],
-                        strength_value=float(cell["strength_value"]),
-                        bler_mean=_as_float(cell.get("bler_mean")),
-                        bler_ci_lower=_as_float(cell.get("bler_ci_lower")),
-                        bler_ci_upper=_as_float(cell.get("bler_ci_upper")),
-                        outage_prob=_as_float(cell.get("outage_prob")),
-                        n_seeds=int(cell.get("n_seeds", 0)),
-                    )
-                )
-        out[baseline].sort(key=lambda p: (p.channel, p.strength_value))
-    return out
-
-
-def build_fig_3d_points(
+def build_rue_points_for_panels(
     rue_table: dict[str, Any],
     *,
     attack: str,
     baselines: tuple[str, ...] = DEFAULT_BASELINES,
     channels: tuple[str, ...] = DEFAULT_CHANNELS,
 ) -> dict[str, list[RUEPoint]]:
-    """Extract Fig. 3(d) curve data for one attack operator.
+    """Extract RUE-panel curve data for one attack operator.
 
     Walks Sprint 3's ``rue_table.json`` and collects every per-cell
     record matching ``(channel in channels, attack, baseline in
     baselines)``. Returns a dict keyed by baseline mapping to a sorted
-    list of :class:`RUEPoint`.
+    list of :class:`RUEPoint`. Used by :func:`_make_rue_panels_figure`
+    (the shared renderer behind :func:`make_fig_2_supplementary`).
 
     Parameters
     ----------
     rue_table
-        Output of :func:`load_rue_table`.
+        Loaded ``rue_table.json`` payload.
     attack
-        Attack operator (e.g. ``"over_report"``). Typically the
-        family representative from
-        :data:`DEFAULT_FAMILY_REPRESENTATIVE`.
-    baselines
-        Baselines to extract curves for.
-    channels
-        Channels to aggregate over.
+        Single attack operator (e.g. ``"ri_inflate_persistent"``).
+    baselines, channels
+        Filters; see :func:`make_fig_1`.
 
     Returns
     -------
     dict[str, list[RUEPoint]]
-        ``{baseline: [RUEPoint, ...]}``, sorted by
-        ``(channel, strength_value)``.
+        ``{baseline: [RUEPoint, ...]}`` sorted by (channel, strength).
     """
-    per_cell_records = rue_table["payload"].get("per_cell", [])
-    out: dict[str, list[RUEPoint]] = {b: [] for b in baselines}
-    baseline_set = set(baselines)
-    channel_set = set(channels)
-    for cell in per_cell_records:
-        if cell["attack"] != attack:
+    per_cell = rue_table.get("per_cell", []) or []
+    out: dict[str, list[RUEPoint]] = {bl: [] for bl in baselines}
+    for cell in per_cell:
+        c_channel = cell.get("channel")
+        c_attack = cell.get("attack")
+        c_baseline = cell.get("baseline")
+        if c_channel not in channels:
             continue
-        if cell["baseline"] not in baseline_set:
+        if c_attack != attack:
             continue
-        if cell["channel"] not in channel_set:
+        if c_baseline not in baselines:
             continue
-        if cell.get("n_seeds", 0) == 0:
-            continue
-        out[cell["baseline"]].append(
+        out[c_baseline].append(
             RUEPoint(
-                channel=cell["channel"],
-                attack=cell["attack"],
-                baseline=cell["baseline"],
-                strength_field=cell.get("strength_field", ""),
-                strength_value=float(cell.get("strength_value", 0.0)),
-                rue_sched_mean=_as_float(cell.get("rue_sched_mean")),
-                rue_sched_ci_lower=_as_float(cell.get("rue_sched_ci_lower")),
-                rue_sched_ci_upper=_as_float(cell.get("rue_sched_ci_upper")),
+                channel=str(c_channel),
+                attack=str(c_attack),
+                baseline=str(c_baseline),
+                strength_field=str(cell.get("strength_field", "")),
+                strength_value=_as_float(cell.get("strength_value")),
                 rue_good_mean=_as_float(cell.get("rue_good_mean")),
                 rue_good_ci_lower=_as_float(cell.get("rue_good_ci_lower")),
                 rue_good_ci_upper=_as_float(cell.get("rue_good_ci_upper")),
@@ -1187,7 +1056,7 @@ def build_fig_3d_points(
                 delta_rue_good_mean=_as_float(cell.get("delta_rue_good_mean")),
                 delta_rue_good_ci_lower=_as_float(cell.get("delta_rue_good_ci_lower")),
                 delta_rue_good_ci_upper=_as_float(cell.get("delta_rue_good_ci_upper")),
-                n_seeds=int(cell.get("n_seeds", 0)),
+                n_seeds=int(cell.get("n_seeds", 0) or 0),
             )
         )
     for baseline in baselines:
@@ -2521,8 +2390,8 @@ def make_fig_2(
         sharey=True,
     )
     # 1xN: matplotlib returns an ndarray when ncols > 1, and a bare
-    # Axes when ncols == 1. The 1x1 ndarray indirection matches the
-    # ``make_fig_3d`` pattern.
+    # Axes when ncols == 1. The 1x1 ndarray indirection mirrors the
+    # convention used elsewhere in this module's plotting helpers.
     if n_channels == 1:  # noqa: SIM108
         axes_flat = [axes]
     else:
@@ -2608,21 +2477,16 @@ def make_fig_2_supplementary(
     evidence, and the supplementary figure stays available for
     reviewers who want the four RUE flavors plotted directly.
 
-    The content, plotting code, and source-table dependency are
-    identical to :func:`make_fig_3d_v95`; the only difference is
-    the output filename stem (:data:`FIG_2_SUPPLEMENTARY_FILENAME_STEM`)
-    and the output directory layout (top-level, not under ``v95/``).
-
-    Parameters
-    ----------
-    input_dir, output_dir, formats, families, baselines, channels,
-    panels
-        See :func:`make_fig_3d_v95`.
+    Built on top of the shared :func:`_make_rue_panels_figure`
+    renderer; the only caller after Sprint 11 cleanup.
 
     Returns
     -------
     dict[str, Any]
-        Same shape as :func:`make_fig_3d_v95`'s return value.
+        ``{"paths": {<format>: <Path>}, "sha256": {<format>: <hex>},
+        "n_curves": <int>, "source_rue_table_sha256": <hex>}``.
+        The SHAs are in-memory only; Sprint 11 stripped them from
+        ``fig_metadata.json``.
     """
     return _make_rue_panels_figure(
         input_dir=input_dir,
@@ -2635,70 +2499,6 @@ def make_fig_2_supplementary(
         out_stem_dir=Path(output_dir).resolve(),
         out_stem_name=FIG_2_SUPPLEMENTARY_FILENAME_STEM,
         suptitle="Fig. 2 supplementary -- RUE family across attack and defense",
-    )
-
-
-def make_fig_3d_v95(
-    *,
-    input_dir: Path,
-    output_dir: Path,
-    formats: tuple[str, ...] = ("svg", "pdf", "png"),
-    families: tuple[str, ...] = DEFAULT_ATTACK_FAMILIES,
-    baselines: tuple[str, ...] = DEFAULT_BASELINES,
-    channels: tuple[str, ...] = DEFAULT_CHANNELS,
-    panels: tuple[str, ...] = DEFAULT_RUE_PANELS,
-) -> dict[str, Any]:
-    """Render the pre-Sprint-10 Fig. 3(d) -- archived under ``v95/``.
-
-    .. note::
-       This is the **v95 archive function**, added in Sprint 10
-       Phase B. It writes into ``<output_dir>/v95/fig_3d.{svg,pdf,png}``
-       so the v95 bit-equality regression test continues to pass
-       after Sprint 10 Phase B renames the top-level RUE 2x2 grid
-       to :func:`make_fig_2_supplementary`. The byte stream is
-       identical to the pre-Sprint-10 :func:`make_fig_3d` output
-       (both functions share :func:`_make_rue_panels_figure` as
-       their core renderer), differing only in the output stem
-       and the ``v95`` subdirectory.
-
-    Parameters
-    ----------
-    input_dir, output_dir, formats, families, baselines, channels,
-    panels
-        See :func:`make_fig_3d`. The v95 archive uses
-        :data:`DEFAULT_CHANNELS` (not :data:`DEFAULT_CHANNELS_V95`)
-        because the pre-Sprint-10 :func:`make_fig_3d` defaulted to
-        the same widened channel tuple Sprint 10 Phase A added;
-        the channel widening is invisible to the figure because
-        Sprint 3's ``rue_table.json`` carries cells only for the
-        channels that actually have data, and the v1 archive does
-        not carry RUE cells for ``urban_canyon_multiue*`` (the
-        ``rue_emitter`` aggregator does not yet handle the Sprint
-        9.5 Phase C per-UE convention). Holding the v95 archive
-        on the wider tuple means a future ``rue_emitter`` extension
-        that fills those cells does not silently change the v95
-        SVG byte stream.
-
-    Returns
-    -------
-    dict[str, Any]
-        Same shape as :func:`make_fig_3d`. The output ``paths``
-        point under ``<output_dir>/v95/`` so the v95 archive does
-        not collide with the post-Sprint-10 figure set.
-    """
-    output_dir = Path(output_dir).resolve()
-    v95_dir = output_dir / "v95"
-    return _make_rue_panels_figure(
-        input_dir=input_dir,
-        output_dir=v95_dir,
-        formats=formats,
-        families=families,
-        baselines=baselines,
-        channels=channels,
-        panels=panels,
-        out_stem_dir=v95_dir,
-        out_stem_name=FIG_3D_FILENAME_STEM,
-        suptitle="Fig. 3(d) -- RUE family across attack and defense",
     )
 
 
@@ -2717,18 +2517,11 @@ def _make_rue_panels_figure(
 ) -> dict[str, Any]:
     """Render the RUE 2x2 panels grid (shared core).
 
-    Sprint 10 Phase B refactor extracting the per-RUE-flavor plot
-    body so :func:`make_fig_3d`, :func:`make_fig_2_supplementary`,
-    and :func:`make_fig_3d_v95` can share one canonical renderer.
-    The three callers differ only in the output stem and the
-    output subdirectory; the source-table walk, the per-panel
-    plotting, the legend layout, and the ``save_figure_canonically``
-    contract are identical.
-
-    Returns the same dict shape :func:`make_fig_3d` historically
-    returned (``paths``, ``sha256``, ``n_curves``,
-    ``source_rue_table_sha256``) so the three callers cannot drift
-    apart on their return-value shape.
+    The lone caller after Sprint 11 cleanup is
+    :func:`make_fig_2_supplementary`. Returns ``paths``, ``sha256``,
+    ``n_curves``, and ``source_rue_table_sha256``; the SHAs are
+    in-memory only -- they are no longer written to
+    ``fig_metadata.json``.
     """
     import matplotlib.pyplot as plt
 
@@ -2777,7 +2570,7 @@ def _make_rue_panels_figure(
         panel_max_strength = 0.0
         for family in families:
             attack = DEFAULT_FAMILY_REPRESENTATIVE.get(family, family)
-            curves = build_fig_3d_points(
+            curves = build_rue_points_for_panels(
                 rue_table,
                 attack=attack,
                 baselines=baselines,
@@ -2857,317 +2650,6 @@ def _make_rue_panels_figure(
         "n_curves": n_curves_total,
         "source_rue_table_sha256": rue_table["source_sha256"],
     }
-
-
-# ---------------------------------------------------------------------------
-# Pre-Sprint-10 figure builders (preserved for v95 regression)
-# ---------------------------------------------------------------------------
-
-
-def make_fig_3a_v95(
-    *,
-    input_dir: Path,
-    output_dir: Path,
-    formats: tuple[str, ...] = ("svg", "pdf", "png"),
-    families: tuple[str, ...] = DEFAULT_ATTACK_FAMILIES,
-    baselines: tuple[str, ...] = DEFAULT_BASELINES,
-    channels: tuple[str, ...] = DEFAULT_CHANNELS_V95,
-) -> dict[str, Any]:
-    """Render the pre-Sprint-10 Fig. 3(a) -- BLER / outage vs strength.
-
-    .. note::
-       This is the **v95 archive function**, preserved so the v95
-       bit-equality regression test continues to pass after Sprint 10
-       Phase A widens :data:`DEFAULT_CHANNELS` to include the two
-       ``urban_canyon_multiue*`` channels. The default ``channels``
-       argument here is pinned to :data:`DEFAULT_CHANNELS_V95` (the
-       Sprint 6 frozen four-tuple ``("awgn", "tdl_c", "tdl_d",
-       "cdl_a")``) so the SVG byte stream is invariant to module-level
-       constant changes. The post-Sprint-10 paper figure is
-       :func:`make_fig_1`; this function is for regression only and
-       writes into a ``v95`` subdirectory of ``output_dir`` so it does
-       not collide with the new figure set on disk.
-
-    High-level entry point: loads the Sprint 2 per-attack-metrics
-    tables under ``<input_dir>/per_attack_metrics/`` and emits the
-    figure under ``<output_dir>/v95/fig_3a.{svg,pdf,png}``.
-
-    Two-row, four-column grid:
-
-    * Row 1: BLER vs strength, one curve per baseline, error bars
-      from BLER CI bounds.
-    * Row 2: Outage probability vs strength, one curve per baseline.
-    * Columns: one per attack family (cqi_sinr_bias, oscillatory,
-      targeted_tail, spatial_harq), in :data:`DEFAULT_ATTACK_FAMILIES`
-      order.
-
-    The family representative (the canonical attack operator inside
-    each family used as the x-axis driver) is read from
-    :data:`DEFAULT_FAMILY_REPRESENTATIVE`.
-
-    Parameters
-    ----------
-    input_dir
-        Directory containing ``per_attack_metrics/`` (the Sprint 2
-        output). Typically ``results/rq1/``.
-    output_dir
-        Directory to emit ``fig_3a.<format>`` into. Created if missing.
-    formats
-        Iterable of formats to emit. Default ``("svg", "pdf", "png")``.
-        SVG is the bit-equality anchor; PDF and PNG are emitted for
-        paper inclusion but are not part of the bit-equality
-        contract.
-    families, baselines, channels
-        Cube-axis tuples controlling which curves the figure
-        overlays. Defaults match the paper-Sec.-VI canonical set.
-
-    Returns
-    -------
-    dict[str, Any]
-        ``{"paths": {<format>: <Path>}, "sha256": {<format>: <hex>},
-        "n_curves": <int>, "source_per_attack_metrics_index_sha256":
-        <hex>}``. ``n_curves`` is the total number of non-empty
-        (family, baseline) curves drawn across all panels.
-    """
-    import matplotlib.pyplot as plt
-
-    configure_matplotlib_for_reproducibility()
-
-    input_dir = Path(input_dir).resolve()
-    # v95 archive subdir: the post-Sprint-10 figure set lives at the
-    # top of ``output_dir`` (next to fig_metadata.json); the v95
-    # archive is one level deeper so it does not collide. Callers
-    # that pass an already-v95-leaved directory (e.g. an integration
-    # test that emits straight into a tmpdir) get the v95 leaf as a
-    # nested subdir; that is the intended behavior because the test
-    # asserts on the canonical-path form.
-    output_dir = (Path(output_dir) / "v95").resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    per_attack = load_per_attack_metrics_dir(input_dir / "per_attack_metrics")
-
-    n_cols = len(families)
-    fig, axes = plt.subplots(
-        nrows=2,
-        ncols=n_cols,
-        figsize=(3.4 * n_cols, 5.6),
-        sharex="col",
-        sharey="row",
-    )
-
-    n_curves_total = 0
-    for col, family in enumerate(families):
-        attack = DEFAULT_FAMILY_REPRESENTATIVE.get(family, family)
-        curves = build_fig_3a_points(
-            per_attack,
-            family=family,
-            attack=attack,
-            baselines=baselines,
-            channels=channels,
-        )
-
-        # Aggregate per-strength across channels: take the mean of
-        # the per-channel BLER means at each strength so the figure
-        # is a single curve per baseline rather than one curve per
-        # (channel, baseline). The aggregation uses sorted strength
-        # keys for byte-stability.
-        ax_bler = axes[0, col]
-        ax_out = axes[1, col]
-        ax_bler.set_title(DEFAULT_FAMILY_TITLES.get(family, family), fontsize=9)
-        ax_bler.grid(True, alpha=0.3, linewidth=0.5)
-        ax_out.grid(True, alpha=0.3, linewidth=0.5)
-
-        # Track per-column max strength so we can anchor x-axis at 0
-        # AFTER plotting (calling set_xlim before plot calls disables
-        # autoscale for the right bound, locking the visible range to
-        # matplotlib's default [0, 1]).
-        col_max_strength = 0.0
-
-        for baseline in baselines:
-            # Count every (baseline, family) attempt -- including
-            # cells with no data -- so ``n_curves`` is a function of
-            # the cube shape alone (not the synthetic fixture's
-            # outage). The test suite pins this against
-            # ``len(DEFAULT_BASELINES) * len(DEFAULT_ATTACK_FAMILIES)``.
-            n_curves_total += 1
-            points = curves.get(baseline, [])
-            agg = _aggregate_per_strength(
-                points,
-                bler_keys=("bler_mean", "bler_ci_lower", "bler_ci_upper"),
-                outage_key="outage_prob",
-            )
-            if not agg:
-                continue
-            xs = [a["strength"] for a in agg]
-            bler = [a["bler_mean"] for a in agg]
-            bler_lo = [a["bler_ci_lower"] for a in agg]
-            bler_hi = [a["bler_ci_upper"] for a in agg]
-            outage = [a["outage_prob"] for a in agg]
-
-            if xs:
-                col_max_strength = max(col_max_strength, max(xs))
-
-            color = DEFAULT_BASELINE_COLORS.get(baseline, "#000000")
-            marker = DEFAULT_BASELINE_MARKERS.get(baseline, "o")
-            label = DEFAULT_BASELINE_LABELS.get(baseline, baseline)
-
-            ax_bler.plot(
-                xs,
-                bler,
-                color=color,
-                marker=marker,
-                markersize=4.0,
-                linewidth=1.2,
-                label=label,
-            )
-            ax_bler.fill_between(
-                xs,
-                bler_lo,
-                bler_hi,
-                color=color,
-                alpha=0.18,
-                linewidth=0.0,
-            )
-            ax_out.plot(
-                xs,
-                outage,
-                color=color,
-                marker=marker,
-                markersize=4.0,
-                linewidth=1.2,
-                label=label,
-            )
-
-        # Anchor x-axis at 0 on the left while keeping the autoscale-
-        # derived right bound. Apply to both rows; sharex="col" propagates
-        # the change to the partner subplot but we set both for clarity.
-        if col_max_strength > 0:
-            right_pad = col_max_strength * 0.05
-            ax_bler.set_xlim(0.0, col_max_strength + right_pad)
-            ax_out.set_xlim(0.0, col_max_strength + right_pad)
-
-        # Strength-axis label is the operator's strength field. Since
-        # the family representative determines the field, we read the
-        # first non-empty point's field so the units reflect the
-        # actual operator (dB for SINR-bias attacks, p_flip for
-        # harq_tamper, etc.). Unit fallback to "strength" when the
-        # column is empty.
-        first_field = ""
-        for baseline in baselines:
-            if curves.get(baseline):
-                first_field = curves[baseline][0].strength_field
-                break
-        x_label = first_field if first_field else "strength"
-        ax_out.set_xlabel(x_label, fontsize=8)
-        if col == 0:
-            ax_bler.set_ylabel("BLER", fontsize=9)
-            ax_out.set_ylabel("outage prob.", fontsize=9)
-
-    # Legend at top-right of the figure. Stable across runs because
-    # baselines iterate in DEFAULT_BASELINES order.
-    handles, labels = axes[0, 0].get_legend_handles_labels()
-    if handles:
-        fig.legend(
-            handles,
-            labels,
-            loc="upper center",
-            ncol=len(baselines),
-            fontsize=8,
-            bbox_to_anchor=(0.5, 1.02),
-            frameon=False,
-        )
-
-    fig.suptitle(
-        "Fig. 3(a) -- BLER and outage vs tampering strength",
-        fontsize=10,
-        y=1.06,
-    )
-    fig.tight_layout()
-
-    out_stem = output_dir / FIG_3A_FILENAME_STEM
-    paths = save_figure_canonically(fig, out_stem, formats=formats)
-    plt.close(fig)
-    sha = {fmt: sha256_of_file(p) for fmt, p in paths.items()}
-    return {
-        "paths": paths,
-        "sha256": sha,
-        "n_curves": n_curves_total,
-        "source_per_attack_metrics_index_sha256": per_attack["source_sha256"],
-    }
-
-
-def make_fig_3d(
-    *,
-    input_dir: Path,
-    output_dir: Path,
-    formats: tuple[str, ...] = ("svg", "pdf", "png"),
-    families: tuple[str, ...] = DEFAULT_ATTACK_FAMILIES,
-    baselines: tuple[str, ...] = DEFAULT_BASELINES,
-    channels: tuple[str, ...] = DEFAULT_CHANNELS,
-    panels: tuple[str, ...] = DEFAULT_RUE_PANELS,
-) -> dict[str, Any]:
-    """Render Fig. 3(d) -- the RUE family across attack and defense.
-
-    .. note::
-       Sprint 10 Phase B retains this function as a thin alias over
-       :func:`_make_rue_panels_figure` so the pre-Sprint-10 Sprint 6
-       integration tests continue to pass without churn. The
-       paper-side replacements are
-       :func:`make_fig_2_supplementary` (top-level emit with the
-       new filename stem) and :func:`make_fig_3d_v95` (archived
-       emit under ``v95/`` for the bit-equality regression test);
-       new callers should prefer those.
-
-    High-level entry point: loads ``<input_dir>/rue_table.json`` and
-    emits the figure under ``<output_dir>/fig_3d.{svg,pdf,png}``.
-
-    Two-row, two-column grid (one panel per RUE flavor in
-    :data:`DEFAULT_RUE_PANELS`):
-
-    * top-left: scheduled RUE vs strength
-    * top-right: goodput-weighted RUE vs strength
-    * bottom-left: RUE waste vs strength
-    * bottom-right: delta RUE_good vs strength
-
-    Each panel overlays the family representatives on the x-axis;
-    one curve per (family, baseline) pair. Strength units differ
-    between operators (dB for SINR-bias, p_flip for harq_tamper,
-    etc.) so the x-axis label is the generic ``strength``.
-
-    Parameters
-    ----------
-    input_dir
-        Directory containing ``rue_table.json`` (the Sprint 3
-        output). Typically ``results/rq1/``.
-    output_dir
-        Directory to emit ``fig_3d.<format>`` into. Created if missing.
-    families, baselines, channels, formats, panels
-        Cube-axis tuples, figure formats, and RUE flavors to emit.
-
-    Returns
-    -------
-    dict[str, Any]
-        ``{"paths": {<format>: <Path>}, "sha256": {<format>: <hex>},
-        "n_curves": <int>, "source_rue_table_sha256": <hex>}``.
-        ``n_curves`` counts every (panel, baseline, family) triple
-        that the figure attempts to draw -- including triples whose
-        synthetic-fixture data happens to be empty -- so a downstream
-        consumer can pin the curve count against the cube-shape
-        product (4 panels x 3 baselines x 4 families = 48 by default).
-    """
-    output_dir = Path(output_dir).resolve()
-    return _make_rue_panels_figure(
-        input_dir=input_dir,
-        output_dir=output_dir,
-        formats=formats,
-        families=families,
-        baselines=baselines,
-        channels=channels,
-        panels=panels,
-        out_stem_dir=output_dir,
-        out_stem_name=FIG_3D_FILENAME_STEM,
-        suptitle="Fig. 3(d) -- RUE family across attack and defense",
-    )
 
 
 def _is_finite(x: float) -> bool:
@@ -3340,11 +2822,9 @@ def emit_fig_metadata(
         Optional explicit map of upstream RNG seeds. Defaults to the
         canonical Sprint-2-through-5 seeds.
     n_curves_total
-        Sum of ``n_curves`` returned by
-        :func:`make_fig_1`, :func:`make_fig_2`, :func:`make_fig_3d`
-        (or its Phase B aliases :func:`make_fig_2_supplementary` and
-        :func:`make_fig_3d_v95`). Surfaced for the
-        downstream coverage sanity check.
+        Sum of ``n_curves`` returned by :func:`make_fig_1`,
+        :func:`make_fig_2`, and :func:`make_fig_2_supplementary`.
+        Surfaced for the downstream coverage sanity check.
     notes
         Optional free-text annotations the caller wants stamped into
         the metadata (e.g. ``"3b/3c stubs deferred to Phase 8"``).
@@ -3402,12 +2882,22 @@ def _normalize_source_record(rec: dict[str, Any]) -> dict[str, Any]:
 
     Strips absolute paths and replaces them with the basename, so the
     metadata is byte-equal regardless of the user's home directory.
+    Also strips any ``sha256`` / ``source_sha256`` keys: emitted
+    artifacts under ``results/`` are no longer crypto-signed (the
+    dataset is the only crypto-signed surface in the repo), so
+    ``fig_metadata.json`` is provenance-only and does not carry
+    digests that downstream gates would pin.
     """
     out = dict(rec)
     if "path" in out:
         out["filename"] = os.path.basename(str(out.pop("path")))
     if "filename" in out:
         out["filename"] = os.path.basename(str(out["filename"]))
+    # Drop crypto-stamp fields from the output. The in-memory record
+    # may still carry these (loaders compute them as a side effect);
+    # we strip them here so they never reach the on-disk metadata.
+    out.pop("sha256", None)
+    out.pop("source_sha256", None)
     return out
 
 
@@ -3415,14 +2905,10 @@ def _normalize_figure_record(rec: dict[str, Any]) -> dict[str, Any]:
     """Return a portable copy of a figure-record dict.
 
     Replaces any embedded absolute paths with their basenames so the
-    metadata file is byte-equal across hosts. The optional ``subdir``
-    field on each per-format entry is preserved verbatim: it carries
-    the relative subdirectory under ``output_dir`` where the file
-    lives (empty string or absent for top-level files; ``"v95"`` for
-    the Sprint 10 Phase A v95 archive). Downstream consumers resolve
-    paths as ``output_dir / subdir / filename`` -- this keeps the
-    basename-only convention on ``filename`` while still letting the
-    metadata point at files in archive subdirectories.
+    metadata file is byte-equal across hosts. SHA-256 fields are
+    stripped: emitted figures are no longer crypto-stamped, and
+    ``fig_metadata.json`` is a provenance log rather than an
+    integrity manifest.
     """
     out: dict[str, Any] = {}
     for fmt, sub in rec.items():
@@ -3432,9 +2918,8 @@ def _normalize_figure_record(rec: dict[str, Any]) -> dict[str, Any]:
                 sub_copy["filename"] = os.path.basename(str(sub_copy.pop("path")))
             if "filename" in sub_copy:
                 sub_copy["filename"] = os.path.basename(str(sub_copy["filename"]))
-            # ``subdir`` is preserved verbatim. It is a relative path
-            # under output_dir and may contain ``/`` (the basename-
-            # only invariant applies to ``filename`` and ``path``).
+            sub_copy.pop("sha256", None)
+            sub_copy.pop("source_sha256", None)
             out[fmt] = sub_copy
         else:
             out[fmt] = sub

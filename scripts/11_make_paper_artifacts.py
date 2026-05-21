@@ -9,34 +9,18 @@ CLI entry point that loads the Sprint 1-9 result tables under
 * ``dataset_description.{tex,md}``
 * ``dataset_axes_table.{tex,csv,md}``
 * ``discussion_metrics.json``
-* ``tables_metadata.json`` -- provenance index for all of the above
+* ``tables_metadata.json`` -- non-crypto provenance index for the above
 
-This mirrors :mod:`scripts.10_make_paper_figures` byte-for-byte in
-its CLI shape, its bit-equality contract, its provenance index
-layout, and its sub-command flag set.
-
-Bit-equality contract
----------------------
-Two runs against the same input archive at the same git commit
-must produce byte-identical output for every artifact. The Phase C
-contract extends the Phase A/B figure contract to the table set;
-the byte-equality assertion lives in
-:mod:`tests.integration.test_paper_artifacts` and is the input that
-the Phase D close-gate runner verifies.
-
-Re-emit determinism for tables is structurally simpler than for
-matplotlib figures because no rendering backend sits in the path:
-the per-format emitters in :mod:`attacks.impact.tables` write
-ASCII-only files with ``\\n`` line endings and deterministic float
-formatting, so byte-stability requires only that the input result
-tables themselves be byte-stable (which the Sprint 1-9 emitters
-already guarantee).
+Sprint 11 cleanup: SHA-256 stamping has been removed from the paper-
+artifact tree. The dataset itself (under ``dataset/wheatley_csi/
+manifests/v1/``) is the only crypto-signed surface in the repository;
+``tables_metadata.json`` is now a build-provenance log listing emitted
+filenames, not an integrity manifest.
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import logging
 import sys
@@ -92,20 +76,22 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Path to the configs/ directory used by the dataset-description emitter.",
     )
     parser.add_argument(
-        "--check-bit-equality",
-        action="store_true",
+        "--manifest-path",
+        type=Path,
+        default=None,
         help=(
-            "Re-emit every artifact in-memory and compare SHA-256s against "
-            "the on-disk copy. Exits non-zero on the first mismatch."
+            "Path to the live v1 dataset manifest. The dataset description "
+            "renders the dataset SHA from this file. Defaults to "
+            "dataset/wheatley_csi/manifests/v1/manifest.json relative to "
+            "the working directory."
         ),
     )
     parser.add_argument(
         "--no-emit",
         action="store_true",
         help=(
-            "Build artifacts in-memory only and print the would-be SHA-256s. "
-            "Useful for dry-running a release-candidate without overwriting "
-            "the archive."
+            "Parse args and walk inputs, but skip writes. Useful for "
+            "validating the input tree without producing files."
         ),
     )
     parser.add_argument(
@@ -160,14 +146,6 @@ def _maybe_load_json(path: Path) -> dict[str, Any] | None:
     if not p.is_file():
         return None
     return json.loads(p.read_text(encoding="utf-8"))
-
-
-def _sha256_of_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with Path(path).open("rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -252,13 +230,7 @@ def main(argv: list[str] | None = None) -> int:
             latex_label="tab:attack-success-contrasts",
         )
         emit_results["table_1"] = result
-        _LOG.info(
-            "Table 1: %d rows; csv=%s tex=%s md=%s",
-            result.n_rows,
-            result.sha256["csv"][:12],
-            result.sha256["tex"][:12],
-            result.sha256["md"][:12],
-        )
+        _LOG.info("Table 1: %d rows emitted to %s", result.n_rows, output_dir)
 
     # -- Table 2 ------------------------------------------------------
     if not args.skip_table_2:
@@ -281,13 +253,7 @@ def main(argv: list[str] | None = None) -> int:
             latex_label="tab:multiue-jain-fairness",
         )
         emit_results["table_2"] = result
-        _LOG.info(
-            "Table 2: %d rows; csv=%s tex=%s md=%s",
-            result.n_rows,
-            result.sha256["csv"][:12],
-            result.sha256["tex"][:12],
-            result.sha256["md"][:12],
-        )
+        _LOG.info("Table 2: %d rows emitted to %s", result.n_rows, output_dir)
 
     # -- Table 3 ------------------------------------------------------
     if not args.skip_table_3:
@@ -311,21 +277,15 @@ def main(argv: list[str] | None = None) -> int:
             latex_label="tab:rue-waste-across-threats",
         )
         emit_results["table_3"] = result
-        _LOG.info(
-            "Table 3: %d rows; csv=%s tex=%s md=%s",
-            result.n_rows,
-            result.sha256["csv"][:12],
-            result.sha256["tex"][:12],
-            result.sha256["md"][:12],
-        )
+        _LOG.info("Table 3: %d rows emitted to %s", result.n_rows, output_dir)
 
     # -- Dataset description ----------------------------------------
     if not args.skip_dataset_description:
-        release_block = dict(rue_payload.get("release", {}) or {})
+        manifest_path = args.manifest_path
         desc_paths = emit_dataset_description(
             configs_root=configs_root,
             output_dir=output_dir,
-            release_block=release_block,
+            manifest_path=manifest_path,
             report_payload=check_dataset_report,
         )
         axes_rows = build_dataset_axes_table_rows(
@@ -335,14 +295,12 @@ def main(argv: list[str] | None = None) -> int:
         axes_paths = emit_dataset_axes_table(rows=axes_rows, output_dir=output_dir)
         emit_results["dataset_description"] = {
             "paths": {**desc_paths, **axes_paths},
-            "sha256": {fmt: _sha256_of_file(p) for fmt, p in {**desc_paths, **axes_paths}.items()},
             "n_axes": len(axes_rows),
         }
         _LOG.info(
-            "Dataset description: %d axes; tex=%s md=%s",
+            "Dataset description: %d axes emitted to %s",
             len(axes_rows),
-            _sha256_of_file(desc_paths["tex"])[:12],
-            _sha256_of_file(desc_paths["md"])[:12],
+            output_dir,
         )
 
     # -- Discussion metrics -----------------------------------------
@@ -401,17 +359,12 @@ def main(argv: list[str] | None = None) -> int:
         dm_path = write_discussion_metrics(dm, output_dir=output_dir)
         emit_results["discussion_metrics"] = {
             "path": dm_path,
-            "sha256": _sha256_of_file(dm_path),
         }
-        _LOG.info(
-            "Discussion metrics: sha256=%s",
-            _sha256_of_file(dm_path)[:12],
-        )
+        _LOG.info("Discussion metrics emitted to %s", dm_path)
 
     # -- tables_metadata.json ---------------------------------------
     metadata = _build_metadata(
         emit_results=emit_results,
-        release_block=dict(rue_payload.get("release", {}) or {}),
         seed=SPRINT_10_PHASE_C_SEED,
         schema_version=TABLE_SCHEMA_VERSION,
     )
@@ -422,23 +375,12 @@ def main(argv: list[str] | None = None) -> int:
         encoding="ascii",
         newline="\n",
     )
-    _LOG.info("Wrote tables_metadata.json: %s", _sha256_of_file(metadata_path)[:12])
-
-    # -- Bit-equality check (re-emit; compare on-disk sha256s) ------
-    if args.check_bit_equality:
-        _LOG.info("checking bit-equality by re-emit + sha256 comparison")
-        rc = _check_bit_equality(args, emit_results)
-        if rc != 0:
-            return rc
+    _LOG.info("Wrote tables_metadata.json: %s", metadata_path)
 
     if args.no_emit:
-        # Print would-be SHA-256s (already on disk; just summarize).
-        for name, result in emit_results.items():
-            if isinstance(result, dict) and "sha256" in result:
-                _LOG.info("%s sha256=%s", name, result["sha256"])
-            elif hasattr(result, "sha256"):
-                for fmt, sha in result.sha256.items():
-                    _LOG.info("%s.%s sha256=%s", name, fmt, sha)
+        # Summarize what would have been emitted.
+        for name in emit_results:
+            _LOG.info("  emitted: %s", name)
 
     return 0
 
@@ -446,115 +388,35 @@ def main(argv: list[str] | None = None) -> int:
 def _build_metadata(
     *,
     emit_results: dict[str, Any],
-    release_block: dict[str, Any],
     seed: int,
     schema_version: str,
 ) -> dict[str, Any]:
-    """Build the tables_metadata.json payload from per-emit results.
+    """Build the ``tables_metadata.json`` payload from per-emit results.
 
-    The ``files`` block records the on-disk filename (e.g.
-    ``discussion_metrics.json``), not the in-memory dict key (e.g.
-    ``discussion_metrics``). The G8 acceptance gate
-    (``scripts/infra/validate_asr.sh``) resolves the names in this
-    block against the actual on-disk artifacts, so any mismatch
-    surfaces there as ``G8 FAIL: metadata names <X> but file is
-    absent``. For single-file dict results that carry a string
-    ``sha256``, we look up the filename from the result's ``path``
-    field; for multi-file dict results that carry a per-format
-    ``sha256`` map, we look up each filename from ``paths[fmt]``;
-    for object results (``TableEmitResult``) we use ``stem``.
-
-    Regression test
-    ---------------
-    ``tests/unit/test_paper_artifacts_metadata.py::test_single_file_
-    string_sha_records_real_filename`` pins this filename-resolution
-    contract; without the fix, the test fails with
-    ``KeyError: 'discussion_metrics.json' not in files`` because the
-    pre-fix code recorded the bare dict key instead.
+    Sprint 11 cleanup: ``tables_metadata.json`` no longer carries
+    SHA-256 stamps or a ``release`` block. It is a non-crypto
+    provenance log listing the emitted filenames. The ``files`` block
+    records the on-disk filename (e.g. ``discussion_metrics.json``),
+    not the in-memory dict key (e.g. ``discussion_metrics``).
     """
     files: dict[str, dict[str, str]] = {}
     for name, result in emit_results.items():
-        if hasattr(result, "sha256"):
-            for fmt, sha in result.sha256.items():
-                files[f"{result.stem}.{fmt}"] = {"sha256": sha}
+        if hasattr(result, "stem") and hasattr(result, "paths"):
+            for fmt, p in result.paths.items():
+                fname = Path(p).name if p else f"{result.stem}.{fmt}"
+                files[fname] = {}
         elif isinstance(result, dict):
-            sha = result.get("sha256")
-            if isinstance(sha, str):
-                # Single-file dict result (e.g. discussion_metrics).
-                # The dict KEY is the emit-pipeline label (no
-                # extension); the on-disk FILENAME comes from the
-                # result's ``path`` field. Using the key as the
-                # filename was the Sprint-10-Phase-D-bundle-v1 defect.
-                p = result.get("path")
-                fname = Path(p).name if p else name
-                files[fname] = {"sha256": sha}
-            elif isinstance(sha, dict):
-                for fmt, fsha in sha.items():
-                    p = result.get("paths", {}).get(fmt)
-                    fname = Path(p).name if p else f"{name}.{fmt}"
-                    files[fname] = {"sha256": fsha}
+            p = result.get("path")
+            if p:
+                files[Path(p).name] = {}
+            for fmt, fp in (result.get("paths") or {}).items():
+                fname = Path(fp).name if fp else f"{name}.{fmt}"
+                files[fname] = {}
     return {
         "schema_version": schema_version,
         "sprint_10_phase_c_provenance_seed": int(seed),
-        "release": release_block,
         "files": dict(sorted(files.items())),
     }
-
-
-def _check_bit_equality(args: argparse.Namespace, emit_results: dict[str, Any]) -> int:
-    """Re-emit every artifact to a temp dir and compare SHA-256s.
-
-    On any mismatch, log the offending file pair and return non-zero.
-    On success, return 0. We do not delete the temp dir on success
-    (tempfile.TemporaryDirectory handles that via context-manager
-    cleanup) but we do log the comparison summary.
-    """
-    import tempfile
-
-    with tempfile.TemporaryDirectory(prefix="phase_c_check_") as td:
-        td_path = Path(td)
-        # Mutate args to redirect output_dir without disturbing other
-        # flags, then re-enter main(). The re-entry recomputes
-        # everything from the input archive, which is the desired
-        # bit-equality contract.
-        new_argv: list[str] = [
-            "--input-dir",
-            str(args.input_dir),
-            "--output-dir",
-            str(td_path),
-            "--configs-root",
-            str(args.configs_root),
-            "--quiet",
-        ]
-        if args.skip_table_1:
-            new_argv.append("--skip-table-1")
-        if args.skip_table_2:
-            new_argv.append("--skip-table-2")
-        if args.skip_table_3:
-            new_argv.append("--skip-table-3")
-        if args.skip_discussion:
-            new_argv.append("--skip-discussion")
-        if args.skip_dataset_description:
-            new_argv.append("--skip-dataset-description")
-        rc = main(new_argv)
-        if rc != 0:
-            _LOG.error("bit-equality re-emit failed with rc=%d", rc)
-            return rc
-        # Compare every file in the canonical output_dir against the
-        # one in td_path.
-        canonical_dir = Path(args.output_dir).resolve()
-        mismatched: list[str] = []
-        for re_emit in td_path.iterdir():
-            canonical = canonical_dir / re_emit.name
-            if not canonical.is_file():
-                continue
-            if _sha256_of_file(re_emit) != _sha256_of_file(canonical):
-                mismatched.append(re_emit.name)
-        if mismatched:
-            _LOG.error("bit-equality mismatch: %s", mismatched)
-            return 1
-        _LOG.info("bit-equality OK")
-        return 0
 
 
 if __name__ == "__main__":

@@ -111,18 +111,37 @@ _write_synthetic_release_archive = _sprint1_test._write_synthetic_release_archiv
 # one-line edit to that JSON file rather than a hardcoded-string change
 # replicated across every Phase-4 integration test.
 # ---------------------------------------------------------------------------
-_V1_RELEASE_ANCHOR_FILE = Path(__file__).resolve().parent / "v1_release_anchor.json"
+_V1_RELEASE_DIR = (
+    Path(__file__).resolve().parent.parent.parent
+    / "dataset"
+    / "wheatley_csi"
+    / "manifests"
+    / "v1"
+    / "release"
+)
 
 
 def _current_v1_release_short_sha() -> str:
     """Return the current frozen v1 release short SHA.
 
-    Read from :data:`_V1_RELEASE_ANCHOR_FILE`. That anchor file is a
-    plain (non-git-LFS) tracked JSON, so it is present and parseable in
-    every clone regardless of ``git lfs pull`` state.
+    Sprint 11 cleanup removed the ``tests/integration/v1_release_anchor.json``
+    indirection: the live ``dataset/wheatley_csi/manifests/v1/`` directory
+    is the single source of truth, and any future re-freeze rotates the
+    archive filename, which is what this helper now globs for.
+
+    We require exactly one ``wheatley_csi_v1__<short>.json`` file in
+    the release directory. Two archives would indicate orphan-archive
+    drift and the test should fail loudly.
     """
-    anchor = json.loads(_V1_RELEASE_ANCHOR_FILE.read_text(encoding="utf-8"))
-    return str(anchor["current_release_short_sha"])
+    candidates = sorted(_V1_RELEASE_DIR.glob("wheatley_csi_v1__*.json"))
+    if len(candidates) != 1:
+        raise AssertionError(
+            f"expected exactly 1 v1 release archive under {_V1_RELEASE_DIR}, "
+            f"found {len(candidates)}: {[p.name for p in candidates]}"
+        )
+    name = candidates[0].stem
+    # Filename grammar: ``wheatley_csi_v1__<short_sha>``
+    return name.rsplit("__", 1)[-1]
 
 
 # Path to the real frozen v1 release archive. When git-lfs has been
@@ -568,34 +587,31 @@ class TestEmitRueTableStructural:
         out = tmp_path / "results"
         emitted = emit_rue_table(release, output_dir=out)
         assert "rue_table" in emitted
-        assert "index" in emitted
+        # Sprint 11 cleanup: emit_rue_table no longer emits an index.json
+        # sidecar (the SHA-256 stamp it used to record is gone with the
+        # rest of the crypto manifest fields).
+        assert "index" not in emitted
         rue_table_path = emitted["rue_table"]
-        index_path = emitted["index"]
         assert rue_table_path.is_file()
-        assert index_path.is_file()
-        # Path layout: <output_dir>/rq1/{rue_table,index}.json
+        # Path layout: <output_dir>/rq1/rue_table.json
         assert rue_table_path.parent.name == "rq1"
-        assert index_path.parent == rue_table_path.parent
 
-    def test_rue_table_carries_release_identity(self, tmp_path: Path) -> None:
+    def test_rue_table_carries_bootstrap_and_scheduling_window(self, tmp_path: Path) -> None:
+        """Sprint 11 cleanup: the rue_table.json no longer carries a
+        ``release`` block (the dataset is the only crypto-signed
+        surface; emitted artifacts are unsigned). The bootstrap and
+        scheduling-window blocks remain.
+        """
         release_path, _ = _build_synthetic_rue_release(tmp_path)
         release = load_frozen_release(release_path)
         out = tmp_path / "results"
         emitted = emit_rue_table(release, output_dir=out)
         payload = json.loads(emitted["rue_table"].read_text(encoding="utf-8"))
 
-        # Sprint 3 established the ``p4s3.v1`` shape; Sprint 10 Phase C
-        # bumped to ``p4s10.v1`` when ``PerCellRUE`` gained ``allocator``
-        # and ``selective_aggregation`` for the MIMO selective fix. The
-        # release identity below (sweep_name, 1.3 manifest schema, etc)
-        # is independent of the rue-emitter schema and is preserved.
+        # Schema version stays current (Sprint 11 did not bump it).
         assert payload["schema_version"] == "p4s10.v1"
-        rel = payload["release"]
-        assert rel["sweep_name"] == "phase4_sprint3_rue_synth"
-        assert rel["schema_version"] == "1.3"
-        assert rel["n_scenarios"] == 4 * 5  # 4 cells x 5 seeds.
-        assert len(rel["manifest_sha256"]) == 64
-        assert rel["short_sha"] == rel["manifest_sha256"][:12]
+        # Post-Sprint-11: no top-level release block.
+        assert "release" not in payload
 
         boot = payload["bootstrap"]
         assert boot["n_resamples"] == DEFAULT_BOOTSTRAP_N

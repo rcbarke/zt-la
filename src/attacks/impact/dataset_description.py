@@ -32,6 +32,7 @@ configs/ root produce byte-identical files.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -755,14 +756,57 @@ def _render_dataset_description_latex(markdown: str) -> str:
     return "\n".join(out_lines) + "\n"
 
 
+_DEFAULT_V1_MANIFEST_PATH = Path("dataset/wheatley_csi/manifests/v1/manifest.json")
+
+
+def _load_release_block_from_manifest(manifest_path: Path) -> dict[str, Any]:
+    """Read the live v1 manifest and return the subset of fields the
+    paper-prose dataset description cites.
+
+    The dataset SHA is the only crypto-signed surface left in the
+    repository after the Sprint 11 cleanup. Reading it here -- rather
+    than threading it through ``rue_payload.get("release")`` -- means
+    the dataset description always cites the current frozen manifest
+    with no propagation through emitted artifacts.
+    """
+    if not manifest_path.is_file():
+        # Caller may invoke from a synthetic fixture with no manifest
+        # on disk; render a "manifest absent" block so the prose still
+        # builds. (The G11 claim-coverage gate is content validation;
+        # it does not assert dataset_description prose.)
+        return {
+            "short_sha": "<manifest-absent>",
+            "manifest_sha256": "<manifest-absent>",
+            "n_scenarios": "?",
+            "schema_version": "?",
+            "frozen_at": "?",
+        }
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    full_sha = manifest.get("manifest_sha256", "") or ""
+    return {
+        "short_sha": full_sha[:12] if full_sha else "<absent>",
+        "manifest_sha256": full_sha,
+        "n_scenarios": manifest.get("n_scenarios", "?"),
+        "schema_version": manifest.get("schema_version", "?"),
+        "frozen_at": manifest.get("frozen_at", "?"),
+    }
+
+
 def emit_dataset_description(
     *,
     configs_root: Path,
     output_dir: Path,
-    release_block: dict[str, Any],
+    manifest_path: Path | None = None,
     report_payload: dict[str, Any] | None = None,
 ) -> dict[str, Path]:
     """Emit the dataset description in both LaTeX and Markdown forms.
+
+    The dataset SHA citation in the paper prose is sourced directly
+    from the live v1 manifest at ``manifest_path`` (default:
+    ``dataset/wheatley_csi/manifests/v1/manifest.json`` resolved
+    against ``Path.cwd()``). Emitted artifacts in ``results/`` no
+    longer carry release blocks; the dataset is the only crypto-
+    signed surface in the repository.
 
     Returns the paths to the two emitted files. The Markdown form is
     the canonical surface; LaTeX is derived from Markdown by a
@@ -771,6 +815,10 @@ def emit_dataset_description(
     configs_root = Path(configs_root)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+
+    if manifest_path is None:
+        manifest_path = _DEFAULT_V1_MANIFEST_PATH
+    release_block = _load_release_block_from_manifest(Path(manifest_path))
 
     md = _render_dataset_description_markdown(
         configs_root=configs_root,

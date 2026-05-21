@@ -85,7 +85,6 @@ from attacks.impact.per_attack_metrics import (  # noqa: E402
     _emit_filename,
     _enumerate_cube_axes,
     _safe_mean,
-    _sha256_of_file,
 )
 from attacks.impact.replay import (  # noqa: E402
     FrozenRelease,
@@ -569,67 +568,36 @@ class TestEmitPerAttackMetricsTable:
         assert payload["channel"] == "awgn"
         assert payload["attack_family"] == "cqi_sinr_bias"
         assert payload["baseline"] == "olla"
-        # Release identity round-trips so a downstream consumer can
-        # pin against a specific frozen v1 snapshot.
-        assert payload["release_manifest_sha256"] == release.manifest_sha256
-        assert payload["release_short_sha"] == release.short_sha
-        assert payload["release_sweep_name"] == release.sweep_name
+        # Sprint 11 cleanup: per-triple JSONs no longer carry release_*
+        # identity fields. The dataset is the only crypto-signed
+        # surface in the repo.
+        for stripped in (
+            "release_manifest_sha256",
+            "release_short_sha",
+            "release_sweep_name",
+            "release_schema_version",
+            "release_n_scenarios",
+        ):
+            assert stripped not in payload, f"unexpected stripped field {stripped}"
         # cells is a non-empty list of per-cell records.
         assert isinstance(payload["cells"], list)
         assert len(payload["cells"]) >= 1
         assert payload["cells"][0]["attack"] == "over_report"
 
-    def test_index_manifest_sha256_matches_files(self, tmp_path: Path) -> None:
-        """The index.json's ``sha256`` field for every emitted file
-        matches the actual on-disk SHA-256. This is the contract that
-        Sprint 6 / Sprint 7 consumers rely on to pin against a stable
-        digest set without re-hashing the cells.
+    def test_emit_returns_per_triple_paths_no_sidecar(self, tmp_path: Path) -> None:
+        """Sprint 11 cleanup: emit_per_attack_metrics_table no longer
+        emits an ``index.json`` sidecar; the SHA-256 manifest it used
+        to carry is gone with the rest of the crypto stamps. The
+        return dict now contains only the per-triple file paths.
         """
         release = _release_with_synthetic_pair(tmp_path, n_seeds=3)
         out_dir = tmp_path / "out"
         emitted = emit_per_attack_metrics_table(release, output_dir=out_dir)
-        index_path = emitted["index"]
-        index_payload = json.loads(index_path.read_text(encoding="utf-8"))
-
-        assert "files" in index_payload
-        assert len(index_payload["files"]) >= 1
-        # Every recorded sha256 is the actual SHA-256 of the on-disk
-        # file. We re-hash here rather than calling _sha256_of_file's
-        # output direction so a future change that diverges the
-        # streamed-vs-monolithic hash paths fails this test.
-        for record in index_payload["files"]:
-            file_path = index_path.parent / record["filename"]
-            assert file_path.is_file()
-            recomputed = _sha256_of_file(file_path)
-            assert record["sha256"] == recomputed, f"index sha256 mismatch for {record['filename']}"
-
-    def test_index_records_release_identity(self, tmp_path: Path) -> None:
-        release = _release_with_synthetic_pair(tmp_path, n_seeds=2)
-        out_dir = tmp_path / "out"
-        emitted = emit_per_attack_metrics_table(release, output_dir=out_dir)
-        index_payload = json.loads(emitted["index"].read_text(encoding="utf-8"))
-
-        assert index_payload["release"]["manifest_sha256"] == release.manifest_sha256
-        assert index_payload["release"]["short_sha"] == release.short_sha
-        assert index_payload["release"]["sweep_name"] == release.sweep_name
-        assert index_payload["release"]["n_scenarios"] == release.n_scenarios
-
-    def test_index_records_bootstrap_parameters(self, tmp_path: Path) -> None:
-        release = _release_with_synthetic_pair(tmp_path, n_seeds=2)
-        out_dir = tmp_path / "out"
-        emit_per_attack_metrics_table(
-            release,
-            output_dir=out_dir,
-            n_resamples=1024,
-            ci_level=0.90,
-            rng_seed=11,
-        )
-        index_payload = json.loads(
-            (out_dir / "per_attack_metrics" / "index.json").read_text(encoding="utf-8")
-        )
-        assert index_payload["bootstrap"]["n_resamples"] == 1024
-        assert index_payload["bootstrap"]["ci_level"] == 0.90
-        assert index_payload["bootstrap"]["rng_seed"] == 11
+        assert "index" not in emitted
+        # At least one per-triple JSON should be present.
+        assert len(emitted) >= 1
+        for key, p in emitted.items():
+            assert p.is_file(), f"missing emit: {key}"
 
     def test_emitter_skips_unknown_attacks(self, tmp_path: Path) -> None:
         """A scenario with an attack name not in :data:`ATTACK_FAMILIES`

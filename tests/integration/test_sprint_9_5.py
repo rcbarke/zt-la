@@ -809,11 +809,15 @@ class TestJainSelective:
             target_ue_ids=(0, 1, 2, 3),
         )
         assert paths["jain_fairness_selective"].is_file()
-        assert paths["index"].is_file()
+        # Sprint 11 cleanup: emit_jain_fairness_selective_table no longer
+        # writes an index sidecar; the SHA-stamp manifest it used to
+        # carry is gone with the rest of the crypto stamps.
+        assert "index" not in paths
 
         payload = json.loads(paths["jain_fairness_selective"].read_text())
         assert payload["schema_version"] == "p4s9_5.v1"
-        assert payload["release"]["manifest_sha256"] == release.manifest_sha256
+        # Post-Sprint-11: no release block.
+        assert "release" not in payload
         # Four cells expected (one per target UE); only target=0 has
         # shards.
         assert len(payload["cells"]) == 4

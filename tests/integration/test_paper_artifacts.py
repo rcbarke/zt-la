@@ -349,7 +349,12 @@ def test_driver_is_byte_stable_across_runs(tmp_path: Path) -> None:
         assert f.read_bytes() == b.read_bytes(), f"byte mismatch on {f.name}"
 
 
-def test_tables_metadata_sha256s_match_files(tmp_path: Path) -> None:
+def test_tables_metadata_schema_shape(tmp_path: Path) -> None:
+    """Sprint 11 cleanup: ``tables_metadata.json`` is now a non-crypto
+    provenance log -- ``schema_version``, ``sprint_10_phase_c_
+    provenance_seed``, ``files`` (filename -> empty attr dict). No
+    ``release`` block; no SHA-256 stamps.
+    """
     input_dir = tmp_path / "rq1"
     output_dir = tmp_path / "out"
     configs_root = tmp_path / "configs"
@@ -372,52 +377,9 @@ def test_tables_metadata_sha256s_match_files(tmp_path: Path) -> None:
     meta = json.loads((output_dir / "tables_metadata.json").read_text())
     assert meta["schema_version"] == "p4s10.v1"
     assert meta["sprint_10_phase_c_provenance_seed"] == 19
+    # Post-Sprint-11: no release block.
+    assert "release" not in meta
+    # Files block: keys are filenames; values are empty attr dicts.
     for fname, block in meta["files"].items():
-        path = output_dir / fname
-        if not path.is_file():
-            # The metadata can include the discussion_metrics entry
-            # keyed by name rather than filename; skip those for the
-            # filename-shape assertion.
-            continue
-        actual_sha = hashlib.sha256(path.read_bytes()).hexdigest()
-        assert (
-            block["sha256"] == actual_sha
-        ), f"sha256 mismatch for {fname}: meta={block['sha256']} disk={actual_sha}"
-
-
-def test_driver_check_bit_equality_passes(tmp_path: Path) -> None:
-    input_dir = tmp_path / "rq1"
-    output_dir = tmp_path / "out"
-    configs_root = tmp_path / "configs"
-    _write_synthetic_archive(input_dir)
-    _write_synthetic_configs(configs_root)
-
-    # First run: emit canonical artifacts.
-    r1 = _run_driver(
-        [
-            "--input-dir",
-            str(input_dir),
-            "--output-dir",
-            str(output_dir),
-            "--configs-root",
-            str(configs_root),
-            "--quiet",
-        ]
-    )
-    assert r1.returncode == 0, r1.stderr
-
-    # Second run: --check-bit-equality re-emits to a temp dir and
-    # compares sha256s.
-    r2 = _run_driver(
-        [
-            "--input-dir",
-            str(input_dir),
-            "--output-dir",
-            str(output_dir),
-            "--configs-root",
-            str(configs_root),
-            "--check-bit-equality",
-            "--quiet",
-        ]
-    )
-    assert r2.returncode == 0, r2.stderr
+        assert isinstance(block, dict)
+        assert "sha256" not in block, f"unexpected sha256 stamp on {fname}"

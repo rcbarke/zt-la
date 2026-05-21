@@ -947,8 +947,6 @@ def extract_discussion_metrics(
         JSON-safe; suitable to pass to ``json.dumps(...,
         sort_keys=True, indent=2)``.
     """
-    release_block = dict(rue_payload.get("release", {}) or {})
-
     knee_section: dict[str, Any] = {}
     if saturation_knees is not None:
         for chan, knee in saturation_knees.items():
@@ -958,7 +956,6 @@ def extract_discussion_metrics(
 
     return {
         "schema_version": DISCUSSION_SCHEMA_VERSION,
-        "release": release_block,
         "saturation_knee_window_per_channel_olla_over_report": knee_section,
         "boccuzzi_rue_sched_calibration_anchor": _boccuzzi_anchor(rue_payload),
         "headline_findings": _headline_findings(

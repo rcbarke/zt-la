@@ -138,18 +138,37 @@ _write_synthetic_release_archive = _sprint1_test._write_synthetic_release_archiv
 # one-line edit to that JSON file rather than a hardcoded-string change
 # replicated across every Phase-4 integration test.
 # ---------------------------------------------------------------------------
-_V1_RELEASE_ANCHOR_FILE = Path(__file__).resolve().parent / "v1_release_anchor.json"
+_V1_RELEASE_DIR = (
+    Path(__file__).resolve().parent.parent.parent
+    / "dataset"
+    / "wheatley_csi"
+    / "manifests"
+    / "v1"
+    / "release"
+)
 
 
 def _current_v1_release_short_sha() -> str:
     """Return the current frozen v1 release short SHA.
 
-    Read from :data:`_V1_RELEASE_ANCHOR_FILE`. That anchor file is a
-    plain (non-git-LFS) tracked JSON, so it is present and parseable in
-    every clone regardless of ``git lfs pull`` state.
+    Sprint 11 cleanup removed the ``tests/integration/v1_release_anchor.json``
+    indirection: the live ``dataset/wheatley_csi/manifests/v1/`` directory
+    is the single source of truth, and any future re-freeze rotates the
+    archive filename, which is what this helper now globs for.
+
+    We require exactly one ``wheatley_csi_v1__<short>.json`` file in
+    the release directory. Two archives would indicate orphan-archive
+    drift and the test should fail loudly.
     """
-    anchor = json.loads(_V1_RELEASE_ANCHOR_FILE.read_text(encoding="utf-8"))
-    return str(anchor["current_release_short_sha"])
+    candidates = sorted(_V1_RELEASE_DIR.glob("wheatley_csi_v1__*.json"))
+    if len(candidates) != 1:
+        raise AssertionError(
+            f"expected exactly 1 v1 release archive under {_V1_RELEASE_DIR}, "
+            f"found {len(candidates)}: {[p.name for p in candidates]}"
+        )
+    name = candidates[0].stem
+    # Filename grammar: ``wheatley_csi_v1__<short_sha>``
+    return name.rsplit("__", 1)[-1]
 
 
 # Path to the real frozen v1 release archive. When git-lfs has been
@@ -760,16 +779,18 @@ class TestThreeWayEmitterStructural:
         out = tmp_path / "results"
         emitted = emit_three_way_separation_table(release, output_dir=out)
         assert "three_way_separation" in emitted
-        assert "index" in emitted
+        # Sprint 11 cleanup: no index.json sidecar.
+        assert "index" not in emitted
         table_path = emitted["three_way_separation"]
-        index_path = emitted["index"]
         assert table_path.is_file()
-        assert index_path.is_file()
-        # Path layout: <output_dir>/rq1/{three_way_separation,index}.json
+        # Path layout: <output_dir>/rq1/three_way_separation.json
         assert table_path.parent.name == "rq1"
-        assert index_path.parent == table_path.parent
 
-    def test_table_carries_release_identity(self, tmp_path: Path) -> None:
+    def test_table_carries_bootstrap_and_windows(self, tmp_path: Path) -> None:
+        """Sprint 11 cleanup: three_way_separation.json no longer
+        carries a ``release`` block. The bootstrap, scheduling-window,
+        and transient-window blocks remain.
+        """
         release_path, _ = _build_three_way_synthetic_release(tmp_path)
         release = load_frozen_release(release_path)
         out = tmp_path / "results"
@@ -777,13 +798,8 @@ class TestThreeWayEmitterStructural:
         payload = json.loads(emitted["three_way_separation"].read_text(encoding="utf-8"))
 
         assert payload["schema_version"] == "p4s4.v1"
-        rel = payload["release"]
-        assert rel["sweep_name"] == "phase4_sprint4_three_way_synth"
-        assert rel["schema_version"] == "1.3"
-        # 1 channel * 3 baselines * 2 attacks (null + over_report) * 5 seeds = 30.
-        assert rel["n_scenarios"] == 30
-        assert len(rel["manifest_sha256"]) == 64
-        assert rel["short_sha"] == rel["manifest_sha256"][:12]
+        # Post-Sprint-11: no release block.
+        assert "release" not in payload
 
         boot = payload["bootstrap"]
         assert boot["n_resamples"] == DEFAULT_BOOTSTRAP_N

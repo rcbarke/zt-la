@@ -63,7 +63,6 @@ References
 
 from __future__ import annotations
 
-import hashlib
 import json
 from dataclasses import asdict, dataclass, field
 from math import isnan
@@ -484,12 +483,6 @@ class JainFairnessSummary:
     """
 
     schema_version: str
-    release_manifest_sha256: str
-    release_short_sha: str
-    release_sweep_name: str
-    release_schema_version: str
-    release_n_scenarios: int
-    release_frozen_at: str
     bootstrap_n_resamples: int
     bootstrap_ci_level: float
     bootstrap_rng_seed: int
@@ -824,14 +817,6 @@ def _cell_to_jsonable(cell: PerCellJain) -> dict[str, Any]:
 def _summary_to_jsonable(summary: JainFairnessSummary) -> dict[str, Any]:
     return {
         "schema_version": summary.schema_version,
-        "release": {
-            "manifest_sha256": summary.release_manifest_sha256,
-            "short_sha": summary.release_short_sha,
-            "sweep_name": summary.release_sweep_name,
-            "schema_version": summary.release_schema_version,
-            "n_scenarios": summary.release_n_scenarios,
-            "frozen_at": summary.release_frozen_at,
-        },
         "bootstrap": {
             "n_resamples": int(summary.bootstrap_n_resamples),
             "ci_level": float(summary.bootstrap_ci_level),
@@ -840,17 +825,6 @@ def _summary_to_jsonable(summary: JainFairnessSummary) -> dict[str, Any]:
         "tier": summary.tier,
         "cells": [_cell_to_jsonable(c) for c in summary.cells],
     }
-
-
-def _sha256_of_file(path: Path) -> str:
-    """SHA-256 of the file at ``path``. Streamed in 64 KiB chunks
-    so the digest is constant-memory regardless of file size.
-    """
-    digest = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -949,12 +923,6 @@ def emit_jain_fairness_table(
 
     summary = JainFairnessSummary(
         schema_version=_TABLE_SCHEMA_VERSION,
-        release_manifest_sha256=release.manifest_sha256,
-        release_short_sha=release.short_sha,
-        release_sweep_name=release.sweep_name,
-        release_schema_version=release.schema_version,
-        release_n_scenarios=release.n_scenarios,
-        release_frozen_at=release.frozen_at,
         bootstrap_n_resamples=int(n_resamples),
         bootstrap_ci_level=float(ci_level),
         bootstrap_rng_seed=int(rng_seed),
@@ -968,46 +936,7 @@ def emit_jain_fairness_table(
         encoding="utf-8",
     )
 
-    n_with_shards = sum(1 for c in cells if c.n_shards > 0)
-    n_fallback = sum(1 for c in cells if c.n_shards > 0 and c.headline_form == _HEADLINE_FORM_PRB)
-
-    index_payload: dict[str, Any] = {
-        "schema_version": _TABLE_SCHEMA_VERSION,
-        "release": {
-            "manifest_sha256": release.manifest_sha256,
-            "short_sha": release.short_sha,
-            "sweep_name": release.sweep_name,
-            "schema_version": release.schema_version,
-            "n_scenarios": release.n_scenarios,
-            "frozen_at": release.frozen_at,
-        },
-        "bootstrap": {
-            "n_resamples": int(n_resamples),
-            "ci_level": float(ci_level),
-            "rng_seed": int(rng_seed),
-        },
-        "tier": tier,
-        "axes": {
-            "allocators": list(allocators),
-            "attacks": list(attacks),
-        },
-        "files": [
-            {
-                "filename": "jain_fairness.json",
-                "sha256": _sha256_of_file(table_path),
-                "n_cells": len(cells),
-                "n_cells_with_shards": int(n_with_shards),
-                "n_cells_in_prb_fallback": int(n_fallback),
-            }
-        ],
-    }
-    index_path = table_dir / "index.json"
-    index_path.write_text(
-        json.dumps(index_payload, sort_keys=True, indent=2) + "\n",
-        encoding="utf-8",
-    )
-
-    return {"jain_fairness": table_path, "index": index_path}
+    return {"jain_fairness": table_path}
 
 
 # ---------------------------------------------------------------------------
@@ -1081,12 +1010,6 @@ class SelectiveJainSummary:
     """Top-level container for the selective-attacker Jain table."""
 
     schema_version: str
-    release_manifest_sha256: str
-    release_short_sha: str
-    release_sweep_name: str
-    release_schema_version: str
-    release_n_scenarios: int
-    release_frozen_at: str
     bootstrap_n_resamples: int
     bootstrap_ci_level: float
     bootstrap_rng_seed: int
@@ -1277,14 +1200,6 @@ def _selective_cell_to_jsonable(cell: SelectiveJainCell) -> dict[str, Any]:
 def _selective_summary_to_jsonable(summary: SelectiveJainSummary) -> dict[str, Any]:
     return {
         "schema_version": summary.schema_version,
-        "release": {
-            "manifest_sha256": summary.release_manifest_sha256,
-            "short_sha": summary.release_short_sha,
-            "sweep_name": summary.release_sweep_name,
-            "schema_version": summary.release_schema_version,
-            "n_scenarios": summary.release_n_scenarios,
-            "frozen_at": summary.release_frozen_at,
-        },
         "bootstrap": {
             "n_resamples": int(summary.bootstrap_n_resamples),
             "ci_level": float(summary.bootstrap_ci_level),
@@ -1364,12 +1279,6 @@ def emit_jain_fairness_selective_table(
 
     summary = SelectiveJainSummary(
         schema_version=_SELECTIVE_TABLE_SCHEMA_VERSION,
-        release_manifest_sha256=release.manifest_sha256,
-        release_short_sha=release.short_sha,
-        release_sweep_name=release.sweep_name,
-        release_schema_version=release.schema_version,
-        release_n_scenarios=release.n_scenarios,
-        release_frozen_at=release.frozen_at,
         bootstrap_n_resamples=int(n_resamples),
         bootstrap_ci_level=float(ci_level),
         bootstrap_rng_seed=int(rng_seed),
@@ -1383,44 +1292,7 @@ def emit_jain_fairness_selective_table(
         encoding="utf-8",
     )
 
-    n_with_shards = sum(1 for c in cells if c.n_shards > 0)
-    index_payload: dict[str, Any] = {
-        "schema_version": _SELECTIVE_TABLE_SCHEMA_VERSION,
-        "release": {
-            "manifest_sha256": release.manifest_sha256,
-            "short_sha": release.short_sha,
-            "sweep_name": release.sweep_name,
-            "schema_version": release.schema_version,
-            "n_scenarios": release.n_scenarios,
-            "frozen_at": release.frozen_at,
-        },
-        "bootstrap": {
-            "n_resamples": int(n_resamples),
-            "ci_level": float(ci_level),
-            "rng_seed": int(rng_seed),
-        },
-        "tier": tier,
-        "axes": {
-            "allocators": list(allocators),
-            "attacks": list(attacks),
-            "target_ue_ids": list(int(u) for u in target_ue_ids),
-        },
-        "files": [
-            {
-                "filename": "jain_fairness_selective.json",
-                "sha256": _sha256_of_file(table_path),
-                "n_cells": len(cells),
-                "n_cells_with_shards": int(n_with_shards),
-            }
-        ],
-    }
-    index_path = table_dir / "jain_fairness_selective_index.json"
-    index_path.write_text(
-        json.dumps(index_payload, sort_keys=True, indent=2) + "\n",
-        encoding="utf-8",
-    )
-
-    return {"jain_fairness_selective": table_path, "index": index_path}
+    return {"jain_fairness_selective": table_path}
 
 
 # ---------------------------------------------------------------------------

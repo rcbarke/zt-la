@@ -12,9 +12,19 @@ Reports:
   2. Every release archive in dataset/wheatley_csi/manifests/v1/release/
      with the SHA it records, the short SHA encoded in its filename, and
      whether it agrees with the on-disk manifest.
-  3. The current value of tests/integration/v1_release_anchor.json.
-  4. A reconciled verdict naming the value the anchor / release archive /
+  3. A reconciled verdict naming the value the release archive and
      paper text should converge on.
+
+Sprint 11 cleanup
+-----------------
+The pre-Sprint-11 helper also pinned the dataset SHA into
+``tests/integration/v1_release_anchor.json``. That indirection has
+been removed; the live manifest is now the single source of truth
+and the test harness globs the release directory to discover the
+current archive. The ANCHOR-file section of this report is preserved
+only as a backwards-compat probe -- if the anchor file is present in
+your tree, this diagnostic still reports its contents; if it is
+absent (the post-Sprint-11 normal), the section is silently skipped.
 """
 
 from __future__ import annotations
@@ -100,12 +110,9 @@ def main() -> int:
         print(f"        first 12 of recorded            : {arc_short_from_sha}")
         print(f"        agrees with on-disk manifest    : {matches_on_disk}")
 
-    # [3] Anchor file
-    print(f"\n[3] Anchor file at {ANCHOR}")
-    if not ANCHOR.is_file():
-        print("    MISSING")
-        anchor_short = None
-    else:
+    # [3] Anchor file (Sprint 11 cleanup: optional backwards-compat probe).
+    if ANCHOR.is_file():
+        print(f"\n[3] Anchor file at {ANCHOR}")
         anchor_doc = json.loads(ANCHOR.read_text(encoding="utf-8"))
         anchor_short = anchor_doc.get("current_release_short_sha")
         print(f"    current_release_short_sha      : {anchor_short!r}")
@@ -135,12 +142,9 @@ def main() -> int:
     print(f"  Current v1 un-stamped SHA          : {in_manifest_sha}")
     print(f"  Current v1 short SHA               : {current_short}")
     print()
-    print("  To converge, three surfaces must all reference the value above:")
+    print("  To converge, two surfaces must reference the value above:")
     print()
-    print("  (a) tests/integration/v1_release_anchor.json")
-    print(f"      current_release_short_sha -> {current_short!r}")
-    print()
-    print("  (b) dataset/wheatley_csi/manifests/v1/release/")
+    print("  (a) dataset/wheatley_csi/manifests/v1/release/")
     expected_archive = f"wheatley_csi_v1__{current_short}.json"
     archive_paths = [a.name for a in archives]
     if expected_archive in archive_paths:
@@ -149,7 +153,7 @@ def main() -> int:
         print(f"      a release archive named {expected_archive} is MISSING --")
         print("      run scripts/infra/freeze_v1_release.py to create it.")
     print()
-    print("  (c) Paper Section II / Implementation Status / Section X")
+    print("  (b) Paper Section II / Implementation Status / Section X")
     print(f"      'frozen at short SHA {current_short}'")
     return 0
 

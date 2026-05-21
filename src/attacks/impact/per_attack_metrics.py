@@ -84,7 +84,6 @@ References
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
@@ -300,11 +299,6 @@ class PerCellSummary:
     """
 
     schema_version: str
-    release_manifest_sha256: str
-    release_short_sha: str
-    release_sweep_name: str
-    release_schema_version: str
-    release_n_scenarios: int
     channel: str
     attack_family: str
     baseline: str
@@ -1213,27 +1207,11 @@ def _per_cell_to_jsonable(cell: PerCellMetrics) -> dict[str, Any]:
 def _summary_to_jsonable(summary: PerCellSummary) -> dict[str, Any]:
     return {
         "schema_version": summary.schema_version,
-        "release_manifest_sha256": summary.release_manifest_sha256,
-        "release_short_sha": summary.release_short_sha,
-        "release_sweep_name": summary.release_sweep_name,
-        "release_schema_version": summary.release_schema_version,
-        "release_n_scenarios": summary.release_n_scenarios,
         "channel": summary.channel,
         "attack_family": summary.attack_family,
         "baseline": summary.baseline,
         "cells": [_per_cell_to_jsonable(c) for c in summary.cells],
     }
-
-
-def _sha256_of_file(path: Path) -> str:
-    """SHA-256 of the file at ``path``. Streamed in 64 KiB chunks so
-    the digest is constant-memory regardless of file size.
-    """
-    digest = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _emit_filename(channel: str, attack_family: str, baseline: str) -> str:
@@ -1304,7 +1282,6 @@ def emit_per_attack_metrics_table(
         grouped.setdefault(triple, []).append((channel, attack, baseline, strengths))
 
     emitted: dict[str, Path] = {}
-    file_records: list[dict[str, Any]] = []
 
     # Sprint 10 Phase D.1.a -- enumerate the selective multi-UE axes
     # ahead of the main triple loop so the selective cells can be
@@ -1399,11 +1376,6 @@ def emit_per_attack_metrics_table(
 
         summary = PerCellSummary(
             schema_version=_TABLE_SCHEMA_VERSION,
-            release_manifest_sha256=release.manifest_sha256,
-            release_short_sha=release.short_sha,
-            release_sweep_name=release.sweep_name,
-            release_schema_version=release.schema_version,
-            release_n_scenarios=release.n_scenarios,
             channel=channel,
             attack_family=family,
             baseline=baseline,
@@ -1415,42 +1387,8 @@ def emit_per_attack_metrics_table(
             json.dumps(_summary_to_jsonable(summary), sort_keys=True, indent=2) + "\n",
             encoding="utf-8",
         )
-        digest = _sha256_of_file(path)
         emitted[f"{channel}__{family}__{baseline}"] = path
-        file_records.append(
-            {
-                "channel": channel,
-                "attack_family": family,
-                "baseline": baseline,
-                "filename": filename,
-                "sha256": digest,
-                "n_cells": len(cells),
-            }
-        )
 
-    index_payload = {
-        "schema_version": _TABLE_SCHEMA_VERSION,
-        "release": {
-            "manifest_sha256": release.manifest_sha256,
-            "short_sha": release.short_sha,
-            "sweep_name": release.sweep_name,
-            "schema_version": release.schema_version,
-            "n_scenarios": release.n_scenarios,
-            "frozen_at": release.frozen_at,
-        },
-        "bootstrap": {
-            "n_resamples": int(n_resamples),
-            "ci_level": float(ci_level),
-            "rng_seed": int(rng_seed),
-        },
-        "files": sorted(file_records, key=lambda r: r["filename"]),
-    }
-    index_path = table_dir / "index.json"
-    index_path.write_text(
-        json.dumps(index_payload, sort_keys=True, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    emitted["index"] = index_path
     return emitted
 
 

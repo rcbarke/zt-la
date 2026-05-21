@@ -23,14 +23,14 @@ Stages 1–2 and 10–11 are implemented and closed; stages 3–9 exist as stubs
 
 `02_run_attack_impact.py` is replay-only: it loads the frozen Wheatley-CSI v1 release archive, verifies its integrity, and dispatches to the six attack-impact emitters in `src/attacks/impact/`. There is no model training and no defense in this stage. The `--smoke` path reproduces Phase-3 gates (a) and (b) from the frozen release; `--emit <subset>` (or `--emit all`) walks the release through the emitters and writes the result tables to `results/rq1/`:
 
-- `per_attack_metrics` — `results/rq1/per_attack_metrics/` (one JSON per (channel, attack family, baseline) triple + `index.json`)
+- `per_attack_metrics` — `results/rq1/per_attack_metrics/` (one JSON per (channel, attack family, baseline) triple)
 - `rue_table` — `results/rq1/rue_table.json`
 - `three_way_separation` — `results/rq1/three_way_separation.json`
 - `jain_fairness` — `results/rq1/jain_fairness.json`
 - `flat_cell_diagnostic` — `results/rq1/flat_cell_attestation.json`
 - `jain_fairness_selective` — `results/rq1/jain_fairness_selective.json`
 
-`10_make_paper_figures.py` and `11_make_paper_artifacts.py` consume those tables; both carry a `--check-bit-equality` flag that re-emits into a temporary directory and asserts byte-equal output.
+`10_make_paper_figures.py` and `11_make_paper_artifacts.py` consume those tables. Sprint 11 cleanup removed the `--check-bit-equality` flag and SHA-256 stamping from all paper-artifact outputs; the v1 dataset manifest under `dataset/wheatley_csi/manifests/v1/` is the only crypto-signed surface in the repository.
 
 ## `infra/`
 
@@ -46,4 +46,4 @@ To close Phase 4, invoke the composite gate:
 bash scripts/infra/validate_v1.sh --mode close-phase-4
 ```
 
-This chains `validate_v1.sh --mode accept` (the 13 dataset gates) and `validate_asr.sh --mode accept` (the Phase-4 paper-artifact gates G8–G11). Phase 4 closes only when G1–G3 + G4–G7 + G8–G11 are all simultaneously green.
+This chains `validate_v1.sh --mode accept` (the 13 dataset gates) and `validate_asr.sh --mode accept` (the Phase-4 paper-artifact G11 claim-coverage gate). Phase 4 closes when the dataset gates and G11 are simultaneously green.

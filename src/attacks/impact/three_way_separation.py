@@ -84,7 +84,6 @@ References
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
@@ -554,12 +553,6 @@ class ThreeWaySeparationSummary:
     """
 
     schema_version: str
-    release_manifest_sha256: str
-    release_short_sha: str
-    release_sweep_name: str
-    release_schema_version: str
-    release_n_scenarios: int
-    release_frozen_at: str
     bootstrap_n_resamples: int
     bootstrap_ci_level: float
     bootstrap_rng_seed_three_way: int
@@ -1680,14 +1673,6 @@ def _contrast_to_jsonable(contrast: ThreeWayContrast) -> dict[str, Any]:
 def _summary_to_jsonable(summary: ThreeWaySeparationSummary) -> dict[str, Any]:
     return {
         "schema_version": summary.schema_version,
-        "release": {
-            "manifest_sha256": summary.release_manifest_sha256,
-            "short_sha": summary.release_short_sha,
-            "sweep_name": summary.release_sweep_name,
-            "schema_version": summary.release_schema_version,
-            "n_scenarios": summary.release_n_scenarios,
-            "frozen_at": summary.release_frozen_at,
-        },
         "bootstrap": {
             "n_resamples": int(summary.bootstrap_n_resamples),
             "ci_level": float(summary.bootstrap_ci_level),
@@ -1702,17 +1687,6 @@ def _summary_to_jsonable(summary: ThreeWaySeparationSummary) -> dict[str, Any]:
         "tier": summary.tier,
         "contrasts": [_contrast_to_jsonable(c) for c in summary.contrasts],
     }
-
-
-def _sha256_of_file(path: Path) -> str:
-    """SHA-256 of the file at ``path``. Streamed in 64 KiB chunks so
-    the digest is constant-memory regardless of file size.
-    """
-    digest = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def emit_three_way_separation_table(
@@ -1829,12 +1803,6 @@ def emit_three_way_separation_table(
 
     summary = ThreeWaySeparationSummary(
         schema_version=_TABLE_SCHEMA_VERSION,
-        release_manifest_sha256=release.manifest_sha256,
-        release_short_sha=release.short_sha,
-        release_sweep_name=release.sweep_name,
-        release_schema_version=release.schema_version,
-        release_n_scenarios=release.n_scenarios,
-        release_frozen_at=release.frozen_at,
         bootstrap_n_resamples=int(n_resamples),
         bootstrap_ci_level=float(ci_level),
         bootstrap_rng_seed_three_way=int(rng_seed_three_way),
@@ -1859,35 +1827,4 @@ def emit_three_way_separation_table(
         encoding="utf-8",
     )
 
-    index_payload = {
-        "schema_version": _TABLE_SCHEMA_VERSION,
-        "release": {
-            "manifest_sha256": release.manifest_sha256,
-            "short_sha": release.short_sha,
-            "sweep_name": release.sweep_name,
-            "schema_version": release.schema_version,
-            "n_scenarios": release.n_scenarios,
-            "frozen_at": release.frozen_at,
-        },
-        "bootstrap": {
-            "n_resamples": int(n_resamples),
-            "ci_level": float(ci_level),
-            "rng_seed_three_way": int(rng_seed_three_way),
-            "rng_seed_overlap": int(rng_seed_overlap),
-        },
-        "tier": tier,
-        "files": [
-            {
-                "filename": "three_way_separation.json",
-                "sha256": _sha256_of_file(table_path),
-                "n_contrasts": len(contrasts),
-            }
-        ],
-    }
-    index_path = table_dir / "index.json"
-    index_path.write_text(
-        json.dumps(index_payload, sort_keys=True, indent=2) + "\n",
-        encoding="utf-8",
-    )
-
-    return {"three_way_separation": table_path, "index": index_path}
+    return {"three_way_separation": table_path}

@@ -583,8 +583,8 @@ class TestJainEmitterStructural:
         payload = json.loads(emitted["jain_fairness"].read_text())
 
         assert payload["schema_version"] == "p4s5.v1"
-        assert payload["release"]["manifest_sha256"] == release.manifest_sha256
-        assert payload["release"]["short_sha"] == release.short_sha
+        # Sprint 11 cleanup: jain_fairness.json no longer carries a release block.
+        assert "release" not in payload
         assert payload["bootstrap"]["rng_seed"] == DEFAULT_JAIN_RNG_SEED
 
         cells = payload["cells"]
@@ -768,15 +768,8 @@ class TestSprint5AcceptanceGate:
         assert cell["headline_ci"]["lower"] == cell["prb_jain_ci"]["lower"]
         assert cell["headline_ci"]["upper"] == cell["prb_jain_ci"]["upper"]
 
-        # ----- Arm 3: Index round-trip -----
-        index_payload = json.loads(emitted["index"].read_text())
-        assert index_payload["release"]["manifest_sha256"] == release.manifest_sha256
-        assert index_payload["bootstrap"]["rng_seed"] == DEFAULT_JAIN_RNG_SEED
-        assert index_payload["files"][0]["filename"] == "jain_fairness.json"
-        # The index's sha256 must match a fresh hash of the table.
-        import hashlib
-
-        expected_sha = hashlib.sha256(emitted["jain_fairness"].read_bytes()).hexdigest()
-        assert index_payload["files"][0]["sha256"] == expected_sha
-        # n_cells_in_prb_fallback must report 1 (the (pf, null) cell).
-        assert index_payload["files"][0]["n_cells_in_prb_fallback"] == 1
+        # Sprint 11 cleanup: emit_jain_fairness_table no longer writes an
+        # index.json sidecar; the pre-Sprint-11 "Arm 3" index round-trip
+        # assertions are gone with it. The "index" key is absent from
+        # the emit return value.
+        assert "index" not in emitted
