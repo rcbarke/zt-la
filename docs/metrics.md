@@ -44,6 +44,14 @@ URLLC packets carry per-packet deadlines. A packet that arrives outside its requ
 - Per-attack-class deadline-miss distributions
 - Targeted-tail-conditional deadline-miss rate (for stealthy attacks)
 
+#### 2.3.1 Numerology interpretation and harness scope (paper Section V.A cross-reference)
+
+The deadline-miss reporting above is anchored to a 100 ms URLLC deadline window. That figure is the *interpretation* of the released v1 dataset's 200-slot trace under 5G NR numerology mu=1 (T_slot = 0.5 ms). The numerology-interpretation chain is consolidated in `src/channel/numerology.py` (Phase ASR Analysis Sprint A): the resource-grid constants (`DEFAULT_SUBCARRIER_SPACING_HZ = 30 kHz`, `DEFAULT_NUM_OFDM_SYMBOLS = 14`) feed `numerology_mu()` and `slot_duration_s()` per 3GPP TS 38.211 Sec. 4.3.2; the sweep configuration (`configs/sweep/v1.yaml:n_slots = 200`) supplies the trace length; and the closing equality `n_slots * slot_duration_s == PAPER_URLLC_DEADLINE_WINDOW_INTERPRETATION_S` is asserted by acceptance gate ASR-G2 on every emitted vignette. Per paper Section IX limitation (ii), the offline harness has no slot-clocked PHY; the 100 ms window is the paper's interpretation of the iteration count, not an instrumented execution time.
+
+The harness's full modeling-scope posture (uniform OFDM grid, two-carrier accounting, the four scheduling-abstraction layers, and oracle-mediated gNB-evidence in place of SRS/DMRS) is canonical in paper Section V.A and is not re-derived here. The Phase ASR Analysis vignette emitter stamps both contexts (`NumerologyContext` and `SchedulingAbstractionContext`) into every per-vignette JSON artifact so a reviewer can verify both *what* the paper claims and *that* the v1 artifact carries the property the paper claims, all from the same JSON.
+
+The verifier-input feature vector the paper Eq. 4 names (reported CSI; channel-grounded oracle reference `sinr_true_db`; Stage 4b/4c gNB-derived plausibility signals `precoder_mismatch_db` / `n_useful_layers`; HARQ feedback `harq_feedback`; OLLA/SALAD state `olla_offset_db` / `salad_sinr_estimate_db`) maps onto schema 1.4 fields already present in every shard. Phase ASR Analysis surfaces these in the per-vignette `verifier_features` block (Sprint B) so Phase 5 can train against the same artifacts the paper-mechanism vignettes consume.
+
 ### 2.4 MCS and rank stability
 
 - **MCS variance** within a sliding window

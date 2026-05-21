@@ -1,4 +1,4 @@
 {
-  "_comment": "Single source of truth for the current frozen Wheatley-CSI v1 release anchor. Phase-4 integration tests resolve the release archive path and the expected release short SHA from current_release_short_sha below, so a post-re-freeze SHA rotation is a one-line edit here instead of a hardcoded-string change replicated across every test. Update current_release_short_sha after each validate_v1.sh re-freeze. This file is intentionally NOT git-LFS tracked (see .gitattributes) so it is plain text in every clone regardless of git lfs pull state. The permanent G1-G3 v1.1 anchor (1b3778971f57) is deliberately not tracked here; it never drifts.",
-  "current_release_short_sha": "a66f583e319e"
+  "_comment": "Single source of truth for the current frozen Wheatley-CSI v1 release anchor.",
+  "current_release_short_sha": "024cef5d5033"
 }

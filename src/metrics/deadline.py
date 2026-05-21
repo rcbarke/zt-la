@@ -18,12 +18,32 @@ attempt. Phase 3+ replaces the per-slot binary with HARQ-aware
 deadline accounting (a packet's deadline can be met by the second
 or third HARQ retransmission if it lands within the budget).
 
+Phase ASR Analysis Sprint A
+---------------------------
+:data:`PAPER_URLLC_DEADLINE_WINDOW_INTERPRETATION_S` records the
+paper's Section III interpretation of the URLLC deadline window
+(= 0.1 s, i.e. 100 ms). The value is *the paper's interpretation*
+of the 200-slot trace at numerology mu=1; per paper Section IX
+limitation (ii), the offline harness has no slot-clocked PHY, so
+the 100 ms window is the paper-side interpretation, not an
+instrumented execution time. The vignette emitter stamps this
+value into every artifact's ``numerology`` block so a reviewer
+can verify the paper claim and the artifact's numerology
+side-by-side. ASR-G2 asserts internal consistency
+(``n_slots * slot_duration_s == PAPER_URLLC_DEADLINE_WINDOW_INTERPRETATION_S``
+within float64 epsilon).
+
 References
 ----------
 * ``docs/metrics.md`` Sec. 2.3 -- the deadline-miss reporting
   discipline.
 * Closing the Loop Sec. III.4 -- why URLLC headlines are tail
   metrics, not means.
+* Closing the Loop Sec. IX limitation (ii) -- no wall-clock slot
+  semantics; the 100 ms window is the paper's interpretation, not
+  an instrumented execution time.
+* PEER_REVIEW.md Sprint A -- the numerology-interpretation chain
+  this constant closes.
 """
 
 from __future__ import annotations
@@ -36,10 +56,33 @@ if TYPE_CHECKING:  # pragma: no cover
     pass
 
 __all__ = [
+    "PAPER_URLLC_DEADLINE_WINDOW_INTERPRETATION_S",
     "deadline_miss_distribution",
     "deadline_miss_percentile",
     "deadline_miss_rate",
 ]
+
+
+# ---------------------------------------------------------------------------
+# Paper-side interpretation constant (Phase ASR Analysis Sprint A)
+# ---------------------------------------------------------------------------
+
+
+PAPER_URLLC_DEADLINE_WINDOW_INTERPRETATION_S: float = 0.1
+"""The paper's Section III URLLC deadline-window *interpretation*
+in seconds. Closes the numerology-interpretation chain
+
+    n_slots (sweep yaml) * slot_duration_s (TS 38.211 Sec. 4.3.2)
+        == PAPER_URLLC_DEADLINE_WINDOW_INTERPRETATION_S
+        (= 0.1 s = 100 ms)
+
+at v1 numerology (mu=1, n_slots=200, T_slot=0.5 ms). Per paper
+Section IX limitation (ii), this is the paper-side
+interpretation of the iteration count, **not** an instrumented
+execution time. A future v2 dataset at mu=2 with n_slots=400
+would satisfy the same equality (400 * 0.25 ms = 0.1 s); a
+misconfigured run at mu=1 with n_slots=100 would fail ASR-G2.
+"""
 
 
 _WindowInput = "list[WheatleyCSIRecord] | dict[str, np.ndarray]"

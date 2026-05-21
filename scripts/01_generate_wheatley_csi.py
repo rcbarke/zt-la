@@ -69,6 +69,16 @@ if str(_SRC_ROOT) not in sys.path:
 
 # Imports below intentionally happen *after* the sys.path mutation; ruff
 # tolerates the late imports per pyproject.toml's per-file E402 ignore.
+from channel.numerology import (
+    DEFAULT_FFT_SIZE,
+    DEFAULT_NUM_OFDM_SYMBOLS,
+    DEFAULT_NUM_STREAMS_PER_TX,
+    DEFAULT_NUM_TX,
+    DEFAULT_SUBCARRIER_SPACING_HZ,
+)
+from channel.numerology import (
+    build_default_resource_grid as _numerology_build_default_resource_grid,
+)
 from harness import save_trace_hdf5
 from harness.schema import (
     ATTACK_LABEL_REGISTRY,
@@ -1525,35 +1535,42 @@ def _build_analytic_sinr_source(spec: ScenarioSpec, *, np_random_seed: int) -> A
     return StochasticSinrSource(mean_db=mean, std_db=std_db, seed=int(np_random_seed))
 
 
-# Default OFDM numerology for the PHY / RT-driven SINR sources. Mirrors
-# the test fixtures in tests/integration/test_sionna_phy_source.py and
-# tests/integration/test_sionna_rt_scenes.py. 14 OFDM symbols / 64
-# subcarriers / 30 kHz spacing keeps generate_cfr wall time well under
-# a second per call while still covering one full slot, and matches the
-# Sprint 4 acceptance fixture so behavior is comparable across the
-# dataset and the existing PHY/RT integration tests.
-_DEFAULT_RG_NUM_OFDM_SYMBOLS = 14
-_DEFAULT_RG_FFT_SIZE = 64
-_DEFAULT_RG_SUBCARRIER_SPACING_HZ = 30e3
-_DEFAULT_RG_NUM_TX = 1
-_DEFAULT_RG_NUM_STREAMS_PER_TX = 1
+# Default OFDM numerology for the PHY / RT-driven SINR sources.
+#
+# Phase ASR Analysis Sprint A
+# ---------------------------
+# The five constants below are now thin aliases of the canonical
+# definitions in ``src/channel/numerology.py`` -- the new single
+# source of truth promoted as part of the Phase ASR Analysis
+# numerology consolidation. Values are unchanged from the
+# pre-Sprint-A generator (still 14 OFDM symbols / 64 subcarriers
+# / 30 kHz SCS / 1 TX / 1 stream); the byte-equality regression
+# on the frozen v1 manifest continues to hold (ASR-G5 attests).
+#
+# The aliases retain the pre-Sprint-A leading-underscore names so
+# any local code path or test that referenced
+# ``_DEFAULT_RG_NUM_OFDM_SYMBOLS`` etc. continues to import
+# cleanly. Per-channel YAML overrides remain unsupported -- ASR-G1
+# attests every v1 shard sees these exact values.
+_DEFAULT_RG_NUM_OFDM_SYMBOLS = DEFAULT_NUM_OFDM_SYMBOLS
+_DEFAULT_RG_FFT_SIZE = DEFAULT_FFT_SIZE
+_DEFAULT_RG_SUBCARRIER_SPACING_HZ = DEFAULT_SUBCARRIER_SPACING_HZ
+_DEFAULT_RG_NUM_TX = DEFAULT_NUM_TX
+_DEFAULT_RG_NUM_STREAMS_PER_TX = DEFAULT_NUM_STREAMS_PER_TX
 
 
 def _build_default_resource_grid() -> Any:
     """Build the default OFDM resource grid for PHY / RT SINR sources.
 
-    Lazy-imports Sionna so a host without the DSP stack can still hit
-    the analytic branch of :func:`_build_sinr_source`.
+    Thin wrapper around
+    :func:`channel.numerology.build_default_resource_grid` (the
+    Phase ASR Analysis Sprint A single source of truth). The
+    wrapper exists so callers using the pre-Sprint-A
+    ``_build_default_resource_grid`` symbol continue to import
+    cleanly; new callers should import from
+    :mod:`channel.numerology` directly.
     """
-    from sionna.phy.ofdm import ResourceGrid  # local to avoid eager torch import
-
-    return ResourceGrid(
-        num_ofdm_symbols=_DEFAULT_RG_NUM_OFDM_SYMBOLS,
-        fft_size=_DEFAULT_RG_FFT_SIZE,
-        subcarrier_spacing=_DEFAULT_RG_SUBCARRIER_SPACING_HZ,
-        num_tx=_DEFAULT_RG_NUM_TX,
-        num_streams_per_tx=_DEFAULT_RG_NUM_STREAMS_PER_TX,
-    )
+    return _numerology_build_default_resource_grid()
 
 
 def _build_sinr_config(spec: ScenarioSpec) -> Any:

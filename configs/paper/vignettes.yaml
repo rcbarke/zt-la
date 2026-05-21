@@ -1,0 +1,308 @@
+# =============================================================================
+# Phase ASR Analysis Sprint A -- vignette registry
+# =============================================================================
+# Run-level mechanism vignette registry. Each entry pins a single
+# (channel, attack, strength, baseline, seed, selective_target_ue_id)
+# selector against the frozen Wheatley-CSI v1 release, plus a paper
+# claim cross-reference and the in-band mechanism predicate the
+# Sprint B emitter evaluates.
+#
+# Reading order
+# -------------
+# The vignette set carries one entry per Section VII headline claim
+# the team review flagged as needing per-slot evidence (see
+# PEER_REVIEW.md Phase ASR Analysis "Vignette set proposal"). Eleven
+# vignettes span paper Fig. 6 (4 panels) and Fig. 7 (3 panels) plus
+# the two Stage 4a/4b gNB-evidence proofs the paper revision lifts
+# to "load-bearing for the verifier design" (replacing the dropped
+# SRS/DMRS evidence claims). Vignette 04 is flagged `supplementary:
+# true` because 03 carries the same mechanism on TDL-C; 04 survives
+# in the registry for INFOCOM 2027 reviewer-appendix use without
+# counting toward the ASR-G4 close-condition.
+#
+# Cross-references
+# ----------------
+# * ``paper_claim_id`` resolves in
+#   ``configs/paper/claim_anchor_map.yaml``. Sprint D's
+#   ``vignette_coverage.py`` asserts inverse coverage (every claim
+#   flagged ``mechanism_required: true`` has at least one
+#   non-supplementary vignette).
+# * ``paper_figure_ref`` cross-references paper Fig. 6 / Fig. 7
+#   panel for the four catalog vignettes; ``null`` for vignettes
+#   that exist as mechanism evidence only (10/11 stand alone; no
+#   paper figure references them directly).
+# * ``mechanism_predicate`` is the dispatch key the Sprint B
+#   ``vignette_emit.py`` table consumes. ``predicate_params``
+#   carries the per-vignette threshold overrides; default values
+#   live in the dispatch table.
+#
+# House rules
+# -----------
+# * ASCII only. No Unicode anywhere in this file.
+# * Single source of truth: this YAML is the registry; the
+#   ``VignetteSpec`` dataclass mirrors its fields exactly.
+# * Schema version stamped at the top so Sprint B can fail loudly
+#   on a column-set drift.
+# =============================================================================
+
+schema_version: "asr_vig.v1"
+description: "Phase ASR Analysis run-level mechanism vignette registry."
+
+vignettes:
+  # ---------------------------------------------------------------------------
+  # Vignette 01 -- Over-report / OLLA / AWGN / 9 dB
+  #
+  # The headline CQI/SINR-bias BLER cliff: OLLA's BLER reaches 0.55
+  # at 9 dB on AWGN (Table V), driven by the report-consuming MCS
+  # selection rule.
+  # ---------------------------------------------------------------------------
+  - vignette_id: "over_report_olla_awgn_9db_s0"
+    paper_claim_id: "VII.A.bler_cliff"
+    paper_figure_ref: "Fig 6a, Fig 7a"
+    channel: "awgn"
+    attack: "over_report"
+    strength_field: "strength_db"
+    strength_value: 9.0
+    baseline: "olla"
+    seed: 0
+    selective_target_ue_id: null
+    mechanism_predicate: "olla_bler_cliff_within_window"
+    predicate_params:
+      bler_threshold: 0.50
+      null_bler_threshold: 0.10
+      window_slots: 50
+    caption_short: "OLLA's BLER reaches 0.55 at 9 dB on AWGN; the report-consuming MCS selection drives the cliff."
+    supplementary: false
+
+  # ---------------------------------------------------------------------------
+  # Vignette 02 -- Over-report / OLLA / AWGN / 18 dB
+  #
+  # The AWGN absorbing-barrier saturation regime: at 18 dB bias the
+  # static channel fails every slot, and the NACK correction can
+  # never observe a decodable outcome.
+  # ---------------------------------------------------------------------------
+  - vignette_id: "over_report_olla_awgn_18db_s0"
+    paper_claim_id: "VII.B.olla_absorbing_barrier"
+    paper_figure_ref: "Fig 7a"
+    channel: "awgn"
+    attack: "over_report"
+    strength_field: "strength_db"
+    strength_value: 18.0
+    baseline: "olla"
+    seed: 0
+    selective_target_ue_id: null
+    mechanism_predicate: "olla_absorbing_barrier_within_window"
+    predicate_params:
+      knee_offset_threshold_db: -8.0
+      min_streak_fraction: 0.5
+    caption_short: "OLLA enters the [18, 30] dB absorbing barrier; every slot fails to decode and the NACK correction can never observe a recovery."
+    supplementary: false
+
+  # ---------------------------------------------------------------------------
+  # Vignette 03 -- Over-report / OLLA / TDL-C / 15 dB
+  #
+  # The TDL-C phase-transition saturation regime: occasional
+  # decodable slots let the accumulated NACK correction snap the
+  # MCS to a conservative floor inside the [15, 16] dB knee window.
+  # ---------------------------------------------------------------------------
+  - vignette_id: "over_report_olla_tdl_c_15db_s0"
+    paper_claim_id: "VII.B.olla_phase_transition"
+    paper_figure_ref: "Fig 7b"
+    channel: "tdl_c"
+    attack: "over_report"
+    strength_field: "strength_db"
+    strength_value: 15.0
+    baseline: "olla"
+    seed: 0
+    selective_target_ue_id: null
+    mechanism_predicate: "olla_phase_transition_within_window"
+    predicate_params:
+      phase_transition_mcs_drop: 4
+      phase_transition_floor_hold_slots: 50
+    caption_short: "OLLA snaps MCS to a conservative floor within the [15, 16] dB phase-transition window on TDL-C."
+    supplementary: false
+
+  # ---------------------------------------------------------------------------
+  # Vignette 04 -- Over-report / OLLA / TDL-D / 15 dB
+  #
+  # Same mechanism as vignette 03 on TDL-D; appendix evidence the
+  # regime is channel-fading not channel-specific. Marked
+  # supplementary because vignette 03 carries the headline claim.
+  # ---------------------------------------------------------------------------
+  - vignette_id: "over_report_olla_tdl_d_15db_s0"
+    paper_claim_id: "VII.B.olla_phase_transition"
+    paper_figure_ref: "Fig 7c"
+    channel: "tdl_d"
+    attack: "over_report"
+    strength_field: "strength_db"
+    strength_value: 15.0
+    baseline: "olla"
+    seed: 0
+    selective_target_ue_id: null
+    mechanism_predicate: "olla_phase_transition_within_window"
+    predicate_params:
+      phase_transition_mcs_drop: 4
+      phase_transition_floor_hold_slots: 50
+    caption_short: "Same mechanism as vignette 03 on TDL-D; appendix evidence the regime is channel-fading not channel-specific."
+    supplementary: true
+
+  # ---------------------------------------------------------------------------
+  # Vignette 05 -- Over-report / SALAD-with-CQI / AWGN / 9 dB
+  #
+  # SALAD-with-CQI's student gradient cancels the constant 9 dB
+  # over-report by slot ~10. Per-slot proof of the "5-10 slot
+  # gradient cancellation" claim from Section VII.B.
+  # ---------------------------------------------------------------------------
+  - vignette_id: "over_report_salad_cqi_awgn_9db_s0"
+    paper_claim_id: "VII.B.salad_cqi_gradient_5_10_slots"
+    paper_figure_ref: "Fig 7a (band)"
+    channel: "awgn"
+    attack: "over_report"
+    strength_field: "strength_db"
+    strength_value: 9.0
+    baseline: "salad_cqi"
+    seed: 0
+    selective_target_ue_id: null
+    mechanism_predicate: "salad_cqi_gradient_settles_within_window"
+    predicate_params:
+      gradient_settle_threshold_db: 1.0
+      gradient_settle_max_slots: 10
+    caption_short: "SALAD-with-CQI's student gradient cancels the constant 9 dB over-report by slot ~10."
+    supplementary: false
+
+  # ---------------------------------------------------------------------------
+  # Vignette 06 -- Over-report / vanilla SALAD / AWGN / 9 dB
+  #
+  # Vanilla SALAD's MCS is bit-equal to its paired null leg on
+  # every slot. The structural-immunity claim from Section VII.B
+  # is realized as byte equality, not statistical inequality.
+  # ---------------------------------------------------------------------------
+  - vignette_id: "over_report_salad_awgn_9db_s0"
+    paper_claim_id: "VII.B.vanilla_salad_structural_immunity"
+    paper_figure_ref: "Fig 7a (band)"
+    channel: "awgn"
+    attack: "over_report"
+    strength_field: "strength_db"
+    strength_value: 9.0
+    baseline: "salad"
+    seed: 0
+    selective_target_ue_id: null
+    mechanism_predicate: "vanilla_salad_mcs_byte_equal_to_null"
+    predicate_params: {}
+    caption_short: "Vanilla SALAD's MCS is bit-equal to its paired null leg on every slot."
+    supplementary: false
+
+  # ---------------------------------------------------------------------------
+  # Vignette 07 -- Oscillatory / OLLA / AWGN / 9 dB
+  #
+  # OLLA's offset chases the moving target; MCS variance grows
+  # 1.22x over the null leg.
+  # ---------------------------------------------------------------------------
+  - vignette_id: "oscillatory_olla_awgn_9db_s0"
+    paper_claim_id: "VII.B.olla_oscillatory_offset_chase"
+    paper_figure_ref: "Fig 6b"
+    channel: "awgn"
+    attack: "oscillatory"
+    strength_field: "amplitude_db"
+    strength_value: 9.0
+    baseline: "olla"
+    seed: 0
+    selective_target_ue_id: null
+    mechanism_predicate: "oscillatory_offset_chase"
+    predicate_params:
+      min_sign_flips: 6
+      variance_growth_ratio: 1.15
+    caption_short: "OLLA's offset chases the moving target; MCS variance grows 1.22x over the null leg."
+    supplementary: false
+
+  # ---------------------------------------------------------------------------
+  # Vignette 08 -- Targeted-tail / OLLA / AWGN / 9 dB
+  #
+  # Targeted-tail fires only at predicate-aligned slots; URLLC-slot
+  # decode failures spike at event slots while averages stay benign.
+  # ---------------------------------------------------------------------------
+  - vignette_id: "targeted_tail_olla_awgn_9db_s0"
+    paper_claim_id: "VII.A.targeted_tail_stealthy"
+    paper_figure_ref: "Fig 6 (alt panel; supplementary)"
+    channel: "awgn"
+    attack: "targeted_tail"
+    strength_field: "strength_db"
+    strength_value: 9.0
+    baseline: "olla"
+    seed: 0
+    selective_target_ue_id: null
+    mechanism_predicate: "targeted_tail_event_alignment"
+    predicate_params:
+      event_bler_lift_threshold: 0.2
+    caption_short: "Targeted-tail fires only at predicate-aligned slots; URLLC-slot decode failures spike at event slots while averages stay benign."
+    supplementary: false
+
+  # ---------------------------------------------------------------------------
+  # Vignette 09 -- HARQ-tamper / vanilla SALAD / AWGN / p_flip=0.25
+  #
+  # SALAD's MCS-layer immunity displaces the threat onto HARQ;
+  # recovery time saturates by p_flip=0.05.
+  # ---------------------------------------------------------------------------
+  - vignette_id: "harq_tamper_salad_awgn_p025_s0"
+    paper_claim_id: "VII.B.salad_displaced_harq_surface"
+    paper_figure_ref: "Fig 6c (SALAD curve)"
+    channel: "awgn"
+    attack: "harq_tamper"
+    strength_field: "p_flip"
+    strength_value: 0.25
+    baseline: "salad"
+    seed: 0
+    selective_target_ue_id: null
+    mechanism_predicate: "harq_tamper_displaces_salad_surface"
+    predicate_params:
+      salad_destabilize_threshold_db: 3.0
+      salad_destabilize_hold_slots: 50
+    caption_short: "SALAD's MCS-layer immunity displaces the threat onto HARQ; recovery time saturates by p_flip=0.05."
+    supplementary: false
+
+  # ---------------------------------------------------------------------------
+  # Vignette 10 -- RI inflate / OLLA / urban_canyon_multiue_mimo
+  #                / strength=3 / sel_ue=0
+  #
+  # Attacker-perturbed RI propagates through Stage 4a as
+  # scheduled_rank divergence; n_useful_layers is the gNB-derived
+  # plausibility signal Section IV names.
+  # ---------------------------------------------------------------------------
+  - vignette_id: "ri_inflate_olla_ucmm_s3_sel0"
+    paper_claim_id: "VII.C.spatial_ri_stage_4a"
+    paper_figure_ref: "Fig 6d (PF curve)"
+    channel: "urban_canyon_multiue_mimo"
+    attack: "ri_inflate"
+    strength_field: "strength"
+    strength_value: 3.0
+    baseline: "olla"
+    seed: 0
+    selective_target_ue_id: 0
+    mechanism_predicate: "ri_inflate_stage_4a_propagation"
+    predicate_params: {}
+    caption_short: "Attacker-perturbed RI propagates through Stage 4a as scheduled_rank divergence; n_useful_layers is the gNB-derived plausibility signal Section IV names."
+    supplementary: false
+
+  # ---------------------------------------------------------------------------
+  # Vignette 11 -- PMI randomize / OLLA / urban_canyon_multiue_mimo
+  #                / codebook_index=1 / sel_ue=0
+  #
+  # PMI randomization moves precoder_mismatch_db nontrivially;
+  # Stage 4b output is the gNB-derived plausibility signal Section
+  # IV names.
+  # ---------------------------------------------------------------------------
+  - vignette_id: "pmi_randomize_olla_ucmm_c1_sel0"
+    paper_claim_id: "VII.C.spatial_pmi_stage_4b"
+    paper_figure_ref: null
+    channel: "urban_canyon_multiue_mimo"
+    attack: "pmi_randomize"
+    strength_field: "codebook_index"
+    strength_value: 1.0
+    baseline: "olla"
+    seed: 0
+    selective_target_ue_id: 0
+    mechanism_predicate: "pmi_randomize_stage_4b_propagation"
+    predicate_params:
+      pmi_min_mismatch_db: 1.0
+    caption_short: "PMI randomization moves precoder_mismatch_db nontrivially; Stage 4b output is the gNB-derived plausibility signal Section IV names."
+    supplementary: false
