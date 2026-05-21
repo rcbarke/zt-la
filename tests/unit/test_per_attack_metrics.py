@@ -530,7 +530,12 @@ class TestPerCellMetrics:
 class TestEmitPerAttackMetricsTable:
     """End-to-end tests for the emitter against a synthetic release."""
 
-    def test_emitter_writes_one_file_per_triple_plus_index(self, tmp_path: Path) -> None:
+    def test_emitter_writes_one_file_per_triple_no_sidecar(self, tmp_path: Path) -> None:
+        """Sprint 11 cleanup: the emitter writes one JSON per
+        ``(channel, attack_family, baseline)`` triple and no sibling
+        ``index.json``. The dataset manifest is the only crypto-signed
+        surface that needs to stay byte-stable across re-emits.
+        """
         release = _release_with_synthetic_pair(tmp_path, n_seeds=3)
         out_dir = tmp_path / "out"
         emitted = emit_per_attack_metrics_table(release, output_dir=out_dir)
@@ -539,14 +544,16 @@ class TestEmitPerAttackMetricsTable:
         # cell -- (awgn, over_report, olla). over_report belongs to the
         # cqi_sinr_bias family.
         assert "awgn__cqi_sinr_bias__olla" in emitted
-        assert "index" in emitted
+        # Sprint 11 cleanup: no "index" key in the returned dict.
+        assert "index" not in emitted
         # Every emitted file is on disk.
         for path in emitted.values():
             assert path.is_file()
         # The per-triple file lives under per_attack_metrics/.
         triple_path = emitted["awgn__cqi_sinr_bias__olla"]
         assert triple_path.parent.name == "per_attack_metrics"
-        assert triple_path.parent == emitted["index"].parent
+        # No index.json sibling on disk.
+        assert not (triple_path.parent / "index.json").exists()
 
     def test_emitted_filename_grammar(self) -> None:
         """The on-disk filename must follow the documented grammar

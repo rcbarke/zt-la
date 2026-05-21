@@ -549,7 +549,11 @@ class TestPerCellJainComposition:
 
 
 class TestJainEmitterStructural:
-    def test_emit_writes_table_and_index(self, tmp_path: Path) -> None:
+    def test_emit_writes_table(self, tmp_path: Path) -> None:
+        """Sprint 11 cleanup: the emitter writes the table only.
+        The crypto-signed ``index.json`` sidecar was deleted; the
+        dataset manifest is the only crypto-signed surface left.
+        """
         release_path, _ = _build_multiue_jain_release(
             tmp_path,
             n_seeds=6,
@@ -559,9 +563,9 @@ class TestJainEmitterStructural:
         out_dir = tmp_path / "results"
         emitted = emit_jain_fairness_table(release, output_dir=out_dir)
         assert emitted["jain_fairness"].is_file()
-        assert emitted["index"].is_file()
         assert emitted["jain_fairness"].name == "jain_fairness.json"
-        assert emitted["index"].name == "index.json"
+        # Sprint 11 cleanup: no sibling index.json is emitted.
+        assert "index" not in emitted
         # Files live under <out>/rq1/.
         assert emitted["jain_fairness"].parent.name == "rq1"
 
@@ -602,18 +606,22 @@ class TestJainEmitterStructural:
         for c in empty:
             assert c["n_shards"] == 0
 
-    def test_index_records_table_sha256(self, tmp_path: Path) -> None:
+    def test_emit_returns_only_table_path_no_sidecar(self, tmp_path: Path) -> None:
+        """Sprint 11 cleanup: the emitter returns the table path only.
+        The crypto-signed ``index.json`` sidecar was removed because
+        the dataset manifest is the only crypto-signed surface that
+        needs to stay byte-stable across re-emits.
+        """
         release_path, _ = _build_multiue_jain_release(tmp_path, n_seeds=3)
         release = load_frozen_release(release_path)
         out_dir = tmp_path / "results"
         emitted = emit_jain_fairness_table(release, output_dir=out_dir)
 
-        import hashlib
-
-        digest = hashlib.sha256()
-        digest.update(emitted["jain_fairness"].read_bytes())
-        recorded_sha = json.loads(emitted["index"].read_text())["files"][0]["sha256"]
-        assert recorded_sha == digest.hexdigest()
+        # Exactly one key is returned: the table.
+        assert set(emitted.keys()) == {"jain_fairness"}
+        # And no index.json file is left on disk next to the table.
+        table_dir = emitted["jain_fairness"].parent
+        assert not (table_dir / "index.json").exists()
 
     def test_emit_is_byte_stable_across_runs(self, tmp_path: Path) -> None:
         """Two consecutive emits of the same release into different

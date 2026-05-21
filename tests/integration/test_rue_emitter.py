@@ -672,55 +672,46 @@ class TestEmitRueTableStructural:
         # fixture; bootstrap mean must be too.
         assert contrast["double_difference_mean"] > 0.0
 
-    def test_index_digest_matches_emitted_rue_table(self, tmp_path: Path) -> None:
-        """The sibling ``index.json`` must record the SHA-256 of the
-        emitted ``rue_table.json`` file. A downstream consumer pins
-        against this digest.
+    def test_emit_returns_only_table_path_no_sidecar(self, tmp_path: Path) -> None:
+        """Sprint 11 cleanup: ``emit_rue_table`` returns only the
+        table path. The ``index.json`` SHA-256 sidecar was stripped --
+        the dataset manifest is the only crypto-signed surface that
+        needs to stay byte-stable across re-emits.
         """
-        import hashlib
-
         release_path, _ = _build_synthetic_rue_release(tmp_path)
         release = load_frozen_release(release_path)
         out = tmp_path / "results"
         emitted = emit_rue_table(release, output_dir=out)
-        rue_table_path = emitted["rue_table"]
-        index_path = emitted["index"]
 
-        idx = json.loads(index_path.read_text(encoding="utf-8"))
-        files = idx["files"]
-        assert len(files) == 1
-        recorded = files[0]
-        assert recorded["filename"] == "rue_table.json"
-        assert recorded["n_per_cell"] == 4
-        assert recorded["n_directional"] == 1
+        # Exactly one key is returned: the table.
+        assert set(emitted.keys()) == {"rue_table"}
+        assert emitted["rue_table"].name == "rue_table.json"
+        # And no index.json file is left on disk next to the table.
+        table_dir = emitted["rue_table"].parent
+        assert not (table_dir / "index.json").exists()
 
-        # Re-hash the on-disk rue_table.json and compare.
-        digest = hashlib.sha256(rue_table_path.read_bytes()).hexdigest()
-        assert recorded["sha256"] == digest
+    def test_tier_scope_round_trips_through_emitted_table(self, tmp_path: Path) -> None:
+        """The rue_table.json must record the ``tier`` parameter so a
+        downstream consumer can verify the assertion contract
+        (gate-(a) reproduction is a Tier-B-only test). When ``tier``
+        is left at the default (``None``), the file records ``null``
+        to make the absence explicit.
 
-    def test_tier_scope_round_trips_through_emitted_files(self, tmp_path: Path) -> None:
-        """Both the rue_table.json and the index.json must record the
-        ``tier`` parameter so a downstream consumer can verify the
-        assertion contract (gate-(a) reproduction is a Tier-B-only
-        test). When ``tier`` is left at the default (``None``), both
-        files record ``null`` to make the absence explicit.
+        Sprint 11 cleanup: index.json sidecar is gone; the tier scope
+        only round-trips through the table itself now.
         """
         release_path, _ = _build_synthetic_rue_release(tmp_path)
         release = load_frozen_release(release_path)
 
-        # Default (no tier scope) -> null in both files.
+        # Default (no tier scope) -> null in the table.
         emitted_default = emit_rue_table(release, output_dir=tmp_path / "default")
         table_default = json.loads(emitted_default["rue_table"].read_text(encoding="utf-8"))
-        index_default = json.loads(emitted_default["index"].read_text(encoding="utf-8"))
         assert table_default["tier"] is None
-        assert index_default["tier"] is None
 
-        # Explicit Tier-B -> "B" in both files.
+        # Explicit Tier-B -> "B" in the table.
         emitted_b = emit_rue_table(release, output_dir=tmp_path / "tierB", tier="B")
         table_b = json.loads(emitted_b["rue_table"].read_text(encoding="utf-8"))
-        index_b = json.loads(emitted_b["index"].read_text(encoding="utf-8"))
         assert table_b["tier"] == "B"
-        assert index_b["tier"] == "B"
         # Per-cell shape is the same -- the synthetic fixture is all B.
         assert len(table_b["per_cell"]) == 4
         assert len(table_b["directional"]) == 1

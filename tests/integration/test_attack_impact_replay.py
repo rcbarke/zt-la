@@ -781,24 +781,122 @@ def test_lfs_pointer_header_regex_matches_real_pointer() -> None:
 
 
 def _load_sprint6_synth_builder() -> Any:
-    """Pull the richer Sprint 6 synthetic-release builder via importlib.
+    """Return the synthetic-release builder for the emit-dispatch tests.
 
-    The Sprint 1 fixture (:func:`_build_synthetic_frozen_release`)
-    has just enough coverage for the smoke-gate self-skip path
-    (1 channel x 1 baseline x 2 attacks x N seeds). The Sprint 2-5
-    emitters need a richer cube to produce non-empty result tables;
-    the Sprint 6 figure tests already define one
-    (3 channels x 3 baselines x 7 (attack, strength) x 5 seeds = 315
-    shards). We reuse that builder rather than duplicating it.
+    Sprint 11 cleanup: the previous indirection through
+    ``tests/integration/test_paper_figures.py`` was severed when that
+    file was reduced to a CLI-smoke module. We now build the fixture
+    inline.
+
+    The Sprint 2-5 dispatch tests need a release that exercises every
+    one of the four core emitters end-to-end (per_attack_metrics,
+    rue_table, three_way_separation, jain_fairness). Each emitter
+    reads a different subset of the per-slot scheduler columns:
+
+      * ``per_attack_metrics`` -- requires ``num_allocated_re`` plus
+        ``decoded`` (for the empirical-BLER scheduled-slot mask).
+      * ``rue_table`` -- requires the full RUE scheduling window:
+        ``is_dl_slot``, ``num_prb``, ``num_data_symbols``, ``code_rate``,
+        ``decoded``, ``urllc_packet_present``, ``urllc_deadline_met``.
+      * ``three_way_separation`` -- needs the same RUE columns plus
+        ``mcs`` for the MCS-immunity claim.
+      * ``jain_fairness`` -- needs ``num_allocated_re`` and
+        ``ue_id``; the minimal single-UE fixture below stamps
+        ``ue_id == 0`` everywhere, which the emitter accepts (the
+        multi-UE Jain path is exercised in :mod:`test_jain_fairness`).
+
+    The minimal ``_build_synthetic_frozen_release`` Sprint-1 fixture
+    only writes the gate-(a)/gate-(b) column subset
+    (``mcs, num_prb, num_data_symbols, code_rate, is_dl_slot,
+    decoded, ri_honest, ri_attacked``); it cannot satisfy the Sprint
+    2-5 emitter contract on its own. We wrap ``_write_synth_shard``
+    with the full scheduler-column set here.
     """
-    spec = importlib.util.spec_from_file_location(
-        "_sprint6_synth_builder_for_emit_dispatch_tests",
-        _REPO_ROOT / "tests" / "integration" / "test_paper_figures.py",
-    )
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module._build_synth_release
+
+    def _build(out_root: Path) -> Path:
+        out_dir = out_root / "v1"
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        n = 40
+        is_dl = np.zeros(n, dtype=np.uint8)
+        is_dl[:28] = 1  # 28/40 TDD pattern matching Boccuzzi's example.
+
+        # Scheduler columns required by the Sprint 2-5 emitters:
+        # * num_allocated_re: positive on every DL slot so
+        #   ``(num_allocated_re > 0) & ~decoded`` is well-defined for
+        #   the per_attack_metrics BLER mask.
+        # * urllc_packet_present / urllc_deadline_met: zero everywhere
+        #   so the RUE q_t surrogate collapses to ``decoded`` alone.
+        # * ue_id: zero everywhere (single-UE fixture).
+        # * rank: 1 everywhere (single-UE SISO), required by
+        #   ``metrics.stability.rank_oscillation_rate`` which the
+        #   per_attack_metrics emitter reaches through
+        #   ``compute_per_cell_metrics``.
+        num_re_per_slot = 273 * 11  # full PRB allocation * data symbols
+        num_allocated_re = (is_dl.astype(np.int64) * num_re_per_slot).astype(np.int64)
+        urllc_packet_present = np.zeros(n, dtype=np.uint8)
+        urllc_deadline_met = np.zeros(n, dtype=np.uint8)
+        ue_id = np.zeros(n, dtype=np.uint8)
+        rank = np.ones(n, dtype=np.uint8)
+
+        n_seeds = 5
+        scenarios: list[dict[str, Any]] = []
+        for seed in range(n_seeds):
+            for attack in ("null", "over_report"):
+                shard = out_dir / (f"tierB__ch_awgn__atk_{attack}__bl_olla__seed_{seed}.h5")
+                # The attacked leg fails to decode every third slot so
+                # per_attack_metrics sees a non-zero BLER, three-way
+                # separation sees a non-zero contrast vs. null, and
+                # rue_emitter computes non-degenerate per-cell RUE.
+                # Null legs always decode.
+                decoded = np.ones(n, dtype=np.uint8)
+                if attack == "over_report":
+                    for t in range(n):
+                        if t % 3 == 0:
+                            decoded[t] = 0
+                _write_synth_shard(
+                    shard,
+                    n_slots=n,
+                    mcs_value=27,
+                    num_data_symbols=11,
+                    extra_columns={
+                        "is_dl_slot": is_dl,
+                        "decoded": decoded,
+                        "num_allocated_re": num_allocated_re,
+                        "urllc_packet_present": urllc_packet_present,
+                        "urllc_deadline_met": urllc_deadline_met,
+                        "ue_id": ue_id,
+                        "rank": rank,
+                    },
+                )
+                scenarios.append(
+                    _manifest_entry(
+                        scenario_id=(f"tierB__ch_awgn__atk_{attack}__bl_olla__seed_{seed}"),
+                        shard_path=shard,
+                        tier="B",
+                        channel="awgn",
+                        attack=attack,
+                        baseline="olla",
+                        seed=seed,
+                        strength_value=9.0 if attack == "over_report" else 0.0,
+                    )
+                )
+        manifest_path = _write_manifest(
+            out_dir,
+            sweep_name="phase4_sprint11_emit_dispatch_synth",
+            scenarios=scenarios,
+        )
+        pre_stamp_sha, frozen_at = _stamp_manifest_as_frozen(manifest_path)
+        release_path = _write_synthetic_release_archive(
+            manifest_path=manifest_path,
+            pre_stamp_sha=pre_stamp_sha,
+            frozen_at=frozen_at,
+            sweep_name="phase4_sprint11_emit_dispatch_synth",
+            n_scenarios=len(scenarios),
+        )
+        return release_path
+
+    return _build
 
 
 def _run_emit_via_subprocess(
@@ -891,8 +989,15 @@ class TestEmitDispatch:
         # The script convention is: per_attack_metrics emitter takes
         # rq1 directly; rue / three-way / jain emitters take the
         # parent and create rq1 themselves. Both shapes land here.
+        # Sprint 11 cleanup: the per_attack_metrics emitter no longer
+        # writes an ``index.json`` sidecar; we just check the directory
+        # was created and holds at least one per-triple JSON.
+        per_attack_dir = rq1 / "per_attack_metrics"
+        assert per_attack_dir.is_dir(), "per_attack_metrics/ directory missing"
+        assert any(
+            per_attack_dir.glob("per_attack_metrics__*.json")
+        ), "per_attack_metrics/ has no per-triple JSON files"
         for relpath in (
-            "per_attack_metrics/index.json",
             "rue_table.json",
             "three_way_separation.json",
             "jain_fairness.json",
@@ -952,7 +1057,12 @@ class TestEmitDispatch:
             emit="per_attack_metrics,jain_fairness",
         )
         assert rc == 0
-        assert (rq1 / "per_attack_metrics" / "index.json").is_file()
+        # Sprint 11 cleanup: per_attack_metrics no longer writes an
+        # ``index.json`` sidecar; check the directory and that at
+        # least one per-triple file landed.
+        per_attack_dir = rq1 / "per_attack_metrics"
+        assert per_attack_dir.is_dir()
+        assert any(per_attack_dir.glob("per_attack_metrics__*.json"))
         assert (rq1 / "jain_fairness.json").is_file()
         # And the un-requested emitters must not have written anything.
         assert not (rq1 / "rue_table.json").exists()
@@ -1052,32 +1162,24 @@ class TestEmitDispatch:
         # Both summaries land side-by-side in the rq1 dir.
         assert (rq1 / "smoke_summary.json").is_file()
         assert (rq1 / "emit_summary.json").is_file()
-        assert (rq1 / "per_attack_metrics" / "index.json").is_file()
+        # Sprint 11 cleanup: per_attack_metrics emitter writes per-triple
+        # JSONs only -- no ``index.json`` sidecar.
+        per_attack_dir = rq1 / "per_attack_metrics"
+        assert per_attack_dir.is_dir()
+        assert any(per_attack_dir.glob("per_attack_metrics__*.json"))
 
     def test_emit_outputs_feed_paper_figure_pipeline(
         self, emit_synth_release: Path, tmp_path: Path
     ) -> None:
         """End-to-end Phase 4 contract: the Sprint 2-5 core emit on a
-        frozen v1 release writes the ``results/rq1/`` table set the
-        paper-figure pipeline reads as input. The figures emit
-        byte-equally on a re-render -- ie. the full
-        manifest -> rq1 -> figure SVG path is reproducible.
+        frozen release writes the ``results/rq1/`` table set the
+        paper-figure pipeline reads as input.
 
-        Sprint 10 Phase A / B replaced the Sprint 6 ``fig_3a`` /
-        ``fig_3d`` top-level emit with ``fig_1`` (Phase A signature
-        plot) / ``fig_2`` (Phase B BLER-cliff plot) / ``fig_2_supplementary``
-        (Phase B per-channel breakout) and archived the Sprint 6
-        figures under ``v95/`` for the bit-equality regression. The
-        ``fig_3d`` top-level emit is preserved as a back-compat
-        alias for the Sprint 6 v95 anchor.
-
-        Uses the explicit four-emitter Sprint 2-5 subset because the
-        figure pipeline (``10_make_paper_figures.py``) only consumes
-        those four tables; Sprint 9.1 ``flat_cell_diagnostic`` and
-        Sprint 9.5 ``jain_fairness_selective`` are consumed by the
-        Sprint 10 Phase C paper-artifact pipeline
-        (``11_make_paper_artifacts.py``), which is exercised by
-        ``tests/integration/test_paper_artifacts.py``.
+        Sprint 11 cleanup: the pre-Sprint-11 v95 archive, ``fig_3a``
+        / ``fig_3d`` figures, and ``--check-bit-equality`` flag were
+        all removed -- the only crypto-signed surface in the repo is
+        now the v1 dataset manifest. This test pins the post-Sprint-11
+        figure surface: ``fig_1``, ``fig_2``, ``fig_2_supplementary``.
         """
         rq1 = tmp_path / "results" / "rq1"
         rc, _, _ = _run_emit_via_subprocess(
@@ -1086,11 +1188,10 @@ class TestEmitDispatch:
             emit="per_attack_metrics,rue_table,three_way_separation,jain_fairness",
         )
         assert rc == 0
-        # Run the figure pipeline against the rq1 dir we just
-        # produced. ``--check-bit-equality`` re-renders the SVG and
-        # SHA-256-compares against the canonical emit; an rc=0 here
-        # is the literal Sprint 6 / Sprint 10 Phase A+B acceptance
-        # gate (the contract extended through the Phase A/B rewrite).
+        # Run the figure pipeline against the rq1 dir we just produced.
+        # The pre-Sprint-11 ``--check-bit-equality`` flag is gone with
+        # the rest of the artifact SHA-stamping; rc=0 is the post-
+        # Sprint-11 acceptance signal.
         fig_dir = tmp_path / "results" / "figures"
         fig_script = _REPO_ROOT / "scripts" / "10_make_paper_figures.py"
         proc = subprocess.run(
@@ -1101,7 +1202,6 @@ class TestEmitDispatch:
                 str(rq1),
                 "--output-dir",
                 str(fig_dir),
-                "--check-bit-equality",
                 "--quiet",
             ],
             capture_output=True,
@@ -1112,10 +1212,11 @@ class TestEmitDispatch:
         assert (
             proc.returncode == 0
         ), f"figure pipeline rc={proc.returncode} stdout={proc.stdout!r} stderr={proc.stderr!r}"
-        # Post-Sprint-10 default emit set: Phase A + Phase B top-level
-        # figures, the v95 Sprint 6 archive, plus the back-compat
-        # ``fig_3d`` top-level alias and the metadata sidecar. Each
-        # figure ships in three formats (svg + pdf + png).
+        # Post-Sprint-11 figure set: fig_1 (Phase A signature plot),
+        # fig_2 (Phase B BLER-cliff plot), fig_2_supplementary
+        # (per-channel breakout). Each figure ships in three formats
+        # (svg + pdf + png). The metadata sidecar is provenance-only
+        # (no SHAs) per the Sprint 11 cleanup contract.
         for relpath in (
             "fig_1.svg",
             "fig_1.pdf",
@@ -1126,15 +1227,6 @@ class TestEmitDispatch:
             "fig_2_supplementary.svg",
             "fig_2_supplementary.pdf",
             "fig_2_supplementary.png",
-            "fig_3d.svg",
-            "fig_3d.pdf",
-            "fig_3d.png",
-            "v95/fig_3a.svg",
-            "v95/fig_3a.pdf",
-            "v95/fig_3a.png",
-            "v95/fig_3d.svg",
-            "v95/fig_3d.pdf",
-            "v95/fig_3d.png",
             "fig_metadata.json",
         ):
-            assert (fig_dir / relpath).is_file()
+            assert (fig_dir / relpath).is_file(), f"missing: {relpath}"

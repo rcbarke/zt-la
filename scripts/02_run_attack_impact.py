@@ -23,8 +23,7 @@ behaviour.
   gates consume:
 
   - ``per_attack_metrics``: ``results/rq1/per_attack_metrics/`` (one
-    JSON per (channel, attack family, baseline) triple plus an
-    ``index.json`` carrying SHA-256s).
+    JSON per (channel, attack family, baseline) triple).
   - ``rue_table``: ``results/rq1/rue_table.json`` (per-cell RUE
     family + directional double-difference contrasts).
   - ``three_way_separation``: ``results/rq1/three_way_separation.json``
@@ -55,8 +54,7 @@ behaviour.
   per ``(allocator, attack, target_ue_id)`` triple over the 4 vehicle
   UEs (0, 1, 2, 3). Null cells materialise with ``n_shards == 0``
   by construction (the null leg is lockstep). Writes
-  ``results/rq1/jain_fairness_selective.json`` plus an
-  ``..._index.json`` sibling carrying SHA-256s. Default tier ``A``.
+  ``results/rq1/jain_fairness_selective.json``. Default tier ``A``.
 
 * **Sprint 7** -- ``--gates g1,g2,g3``. Reserved CLI surface for the
   Phase-4 closing gates. The dispatch is intentionally left as a
@@ -207,9 +205,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description=(
             "Phase 4 attack-impact analysis driver. Replays the frozen "
             "Wheatley-CSI v1 release archive and emits per-cell metric "
-            "tables, paired-bootstrap CI contrasts, and the paper Fig. 3a "
-            "/ 3d inputs. Sprint 1 lands the smoke path that reproduces "
-            "Phase-3 gate (a) and gate (b) values from the frozen release."
+            "tables, paired-bootstrap CI contrasts, and the paper "
+            "Fig. 1 / Fig. 2 / Fig. 2 supplementary inputs. Sprint 1 "
+            "lands the smoke path that reproduces Phase-3 gate (a) "
+            "and gate (b) values from the frozen release."
         )
     )
     parser.add_argument(
@@ -515,7 +514,7 @@ def _emit_per_attack_metrics(
     Calls :func:`attacks.impact.emit_per_attack_metrics_table` with
     ``output_dir`` pointing at the rq1 directory directly. The
     emitter creates ``<output_dir>/per_attack_metrics/`` and writes
-    the per-triple JSONs plus an ``index.json`` carrying SHA-256s.
+    one JSON per (channel, attack family, baseline) triple.
     """
     from attacks.impact import emit_per_attack_metrics_table
 

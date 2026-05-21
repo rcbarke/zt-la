@@ -53,11 +53,13 @@ Output format
 :func:`emit_per_attack_metrics_table` walks the release once, calls
 :func:`compute_per_cell_metrics` for every triple
 ``(channel, attack_family, baseline)`` it encounters, and writes one
-JSON file per triple under ``<output_dir>/per_attack_metrics/``. A
-top-level ``index.json`` carries the SHA-256 checksum of every emitted
-file so a downstream consumer (Sprint 6 paper figure pipeline,
-Sprint 7 Phase-4 gate runner) can pin against a stable digest set
-without re-reading every shard.
+JSON file per triple under ``<output_dir>/per_attack_metrics/``.
+
+Sprint 11 cleanup: the pre-Sprint-11 ``index.json`` sidecar (which
+carried SHA-256 digests of every emitted file) was removed. Downstream
+consumers walk the directory directly; the dataset manifest is the
+only crypto-signed surface that needs to stay byte-stable across
+re-emits.
 
 The attack-family map mirrors ``configs/attacks/README.md``:
 
@@ -1246,9 +1248,10 @@ def emit_per_attack_metrics_table(
     control) are still represented with ``n_seeds == 0`` so the table
     shape stays stable across sweeps.
 
-    A top-level ``index.json`` records the SHA-256 of every emitted
-    file plus the release identity. Sprint 6 / Sprint 7 consumers can
-    pin against the index without re-hashing the cells.
+    Sprint 11 cleanup: the pre-Sprint-11 ``index.json`` sidecar (which
+    carried SHA-256 digests of every emitted file) was removed.
+    Downstream consumers walk the directory directly; the dataset
+    manifest is the only crypto-signed surface in the repository.
 
     Parameters
     ----------
@@ -1257,16 +1260,16 @@ def emit_per_attack_metrics_table(
     output_dir
         Destination directory. The function creates
         ``<output_dir>/per_attack_metrics/`` and writes the per-triple
-        files plus the ``index.json`` there.
+        files there.
     n_resamples, ci_level, rng_seed, null_attack
         Forwarded to :func:`compute_per_cell_metrics` for every cell.
 
     Returns
     -------
     dict[str, Path]
-        ``{"index": <path>, "<channel>__<family>__<baseline>": <path>, ...}``
-        so the caller can present the emitted files without re-walking
-        the directory.
+        ``{"<channel>__<family>__<baseline>": <path>, ...}`` so the
+        caller can present the emitted files without re-walking the
+        directory.
     """
     out_root = Path(output_dir).resolve()
     table_dir = out_root / "per_attack_metrics"
@@ -1321,9 +1324,9 @@ def emit_per_attack_metrics_table(
         # them out via the ``selective_target_ue_id`` check above.
         grouped.setdefault(sel_triple, [])
 
-    # Iterate triples in sorted order so the index manifest is stable
-    # across runs (file order matters for the index's checksum stream
-    # to be reproducible).
+    # Iterate triples in sorted order so the per-triple emit order
+    # is deterministic across runs (helps git-diff the on-disk files
+    # when a sweep changes).
     for triple in sorted(grouped):
         channel, family, baseline = triple
         cells: list[PerCellMetrics] = []

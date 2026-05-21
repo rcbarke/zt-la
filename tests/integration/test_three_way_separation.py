@@ -842,53 +842,48 @@ class TestThreeWayEmitterStructural:
         assert contrast["salad_cqi_transient"]["n_seeds"] == 5
         assert contrast["vanilla_salad_mcs_immunity"]["structurally_zero"] is True
 
-    def test_index_digest_matches_emitted_table(self, tmp_path: Path) -> None:
-        import hashlib
-
+    def test_emit_returns_only_table_path_no_sidecar(self, tmp_path: Path) -> None:
+        """Sprint 11 cleanup: the emitter returns the table path only.
+        The crypto-signed ``index.json`` sidecar was deleted; the
+        dataset manifest is the only crypto-signed surface left.
+        """
         release_path, _ = _build_three_way_synthetic_release(tmp_path)
         release = load_frozen_release(release_path)
         out = tmp_path / "results"
         emitted = emit_three_way_separation_table(release, output_dir=out)
-        table_path = emitted["three_way_separation"]
-        index_path = emitted["index"]
 
-        idx = json.loads(index_path.read_text(encoding="utf-8"))
-        files = idx["files"]
-        assert len(files) == 1
-        recorded = files[0]
-        assert recorded["filename"] == "three_way_separation.json"
-        assert recorded["n_contrasts"] == 1
+        assert set(emitted.keys()) == {"three_way_separation"}
+        assert emitted["three_way_separation"].name == "three_way_separation.json"
+        # And no index.json file is left on disk next to the table.
+        table_dir = emitted["three_way_separation"].parent
+        assert not (table_dir / "index.json").exists()
 
-        digest = hashlib.sha256(table_path.read_bytes()).hexdigest()
-        assert recorded["sha256"] == digest
+    def test_tier_scope_round_trips_through_emitted_table(self, tmp_path: Path) -> None:
+        """The table must record the ``tier`` parameter so a
+        downstream consumer can verify the assertion contract.
+        ``None`` round-trips as JSON null.
 
-    def test_tier_scope_round_trips_through_emitted_files(self, tmp_path: Path) -> None:
-        """Both the table and the index must record the ``tier``
-        parameter so a downstream consumer can verify the assertion
-        contract. ``None`` round-trips as JSON null.
+        Sprint 11 cleanup: the ``index.json`` sidecar is gone; the
+        tier scope only round-trips through the table itself now.
         """
         release_path, _ = _build_three_way_synthetic_release(tmp_path)
         release = load_frozen_release(release_path)
 
-        # Default (no tier scope) -> null in both files.
+        # Default (no tier scope) -> null in the table.
         emitted_default = emit_three_way_separation_table(release, output_dir=tmp_path / "default")
         table_default = json.loads(
             emitted_default["three_way_separation"].read_text(encoding="utf-8")
         )
-        index_default = json.loads(emitted_default["index"].read_text(encoding="utf-8"))
         assert table_default["tier"] is None
-        assert index_default["tier"] is None
 
-        # Explicit Tier-B -> "B" in both files.
+        # Explicit Tier-B -> "B" in the table.
         emitted_b = emit_three_way_separation_table(
             release,
             output_dir=tmp_path / "tierB",
             tier="B",
         )
         table_b = json.loads(emitted_b["three_way_separation"].read_text(encoding="utf-8"))
-        index_b = json.loads(emitted_b["index"].read_text(encoding="utf-8"))
         assert table_b["tier"] == "B"
-        assert index_b["tier"] == "B"
         # The synthetic fixture is all Tier-B, so the contrast count
         # is the same as the tier-agnostic call.
         assert len(table_b["contrasts"]) == 1
