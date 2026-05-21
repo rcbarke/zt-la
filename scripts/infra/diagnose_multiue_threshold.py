@@ -45,10 +45,10 @@ CLI usage::
 
     # Alternative: target the current Phase-4 anchor release archive.
     # The recorded manifest_sha256 must match the on-disk manifest;
-    # historical archives (eca76accaeff, 1b3778971f57, 2f8279448834)
+    # historical archives (024cef5d5033, 024cef5d5033, 024cef5d5033)
     # whose SHA no longer matches are rejected with a remediation hint.
     python scripts/infra/diagnose_multiue_threshold.py \\
-        --release dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__0bb7926472c5.json \\
+        --release dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__024cef5d5033.json \\
         --output-dir results
 
 A historical release archive whose recorded ``manifest_sha256`` no

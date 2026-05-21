@@ -30,12 +30,15 @@
 #       drivers from a clean tree (with previously-emitted artifacts moved
 #       to a temp dir) reproduces every artifact's bytes exactly.
 #   G10 Phase-4 close strict-superset. The full Phase 4 emit pipeline runs
-#       twice -- once against the Sprint-7-RCA archive 1b3778971f57 for the
-#       v95 regression set, and once against the post-Sprint-9 archive
-#       5be11ad4dd29 for the post-Sprint-10 set -- and every emitted
+#       twice -- once against the frozen v1 archive 024cef5d5033 for the
+#       v95 regression set, and once against the same archive 024cef5d5033
+#       for the post-Sprint-10 set -- and every emitted
 #       artifact's bytes match its previously-emitted copy at the
 #       Phase-4-close commit. Both pinning relationships must hold
-#       simultaneously for Phase 4 to close.
+#       simultaneously for Phase 4 to close. (The two legs anchored
+#       distinct iteration-era archives during the build phase; with
+#       the dataset final at 024cef5d5033 the two SHAs converge but
+#       the dual-leg structure is retained as defensive coverage.)
 #   G11 Claim-coverage attestation (Sprint 10 Phase D.3). Every numerical
 #       claim listed in configs/paper/claim_anchor_map.yaml resolves to a
 #       finite scalar (or non-empty container, or recognized regime
@@ -62,7 +65,7 @@
 #   bash scripts/infra/validate_asr.sh --mode build
 #   bash scripts/infra/validate_asr.sh --mode accept
 #   bash scripts/infra/validate_asr.sh --mode dryrun
-#   bash scripts/infra/validate_asr.sh --skip-g10       # skip the dual-anchor
+#   bash scripts/infra/validate_asr.sh --skip-g10       # skip the v95 regression leg of G10
 #                                                       # gate (useful when the
 #                                                       # v95 archive is not on
 #                                                       # the workstation)
@@ -85,10 +88,22 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
-# Release-archive anchors (DEVELOPMENT.md Sprint 10 spec).
+# Release-archive anchors. The live v1 manifest is the single source
+# of truth for the current frozen short SHA; we derive the archive
+# path from it at script-start so a future re-freeze rotates this
+# automatically with no shell-script edit. The ARCHIVE_S9 / ARCHIVE_S7
+# alias names preserve the dual-anchor variable structure from the
+# iterative build phase; both now resolve to the same on-disk archive
+# because the dataset is final.
 V1_RELEASE_DIR="dataset/wheatley_csi/manifests/v1/release"
-ARCHIVE_S9="${V1_RELEASE_DIR}/wheatley_csi_v1__5be11ad4dd29.json"
-ARCHIVE_S7="${V1_RELEASE_DIR}/wheatley_csi_v1__1b3778971f57.json"
+V1_MANIFEST="dataset/wheatley_csi/manifests/v1/manifest.json"
+if [[ -f "$V1_MANIFEST" ]]; then
+    V1_SHORT_SHA="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['manifest_sha256'][:12])" "$V1_MANIFEST")"
+else
+    V1_SHORT_SHA="<manifest-absent>"
+fi
+ARCHIVE_S9="${V1_RELEASE_DIR}/wheatley_csi_v1__${V1_SHORT_SHA}.json"
+ARCHIVE_S7="${ARCHIVE_S9}"
 
 FIGURES_DIR="results/figures"
 RQ1_DIR="results/rq1"
@@ -321,12 +336,12 @@ fi
 
 # Archive presence assertion (G10 needs both).
 if [[ ! -f "$ARCHIVE_S9" ]]; then
-    log "Step 0 FAILED: post-Sprint-9 archive not on disk: $ARCHIVE_S9"
+    log "Step 0 FAILED: frozen v1 archive not on disk: $ARCHIVE_S9"
     log "             (run validate_v1.sh --mode accept first to freeze the archive)"
     exit 1
 fi
 if [[ "$SKIP_G10" -eq 0 && ! -f "$ARCHIVE_S7" ]]; then
-    log "Step 0 WARNING: Sprint-7-RCA archive not on disk: $ARCHIVE_S7"
+    log "Step 0 WARNING: frozen v1 archive not on disk: $ARCHIVE_S7"
     log "             (G10 v95-anchor leg will SKIP; pass --skip-g10 to silence)"
 fi
 
@@ -588,10 +603,10 @@ if [[ "$SKIP_G10" -eq 1 ]]; then
 elif [[ "$MODE" == "dryrun" ]]; then
     log "Step 3/4 -- G10 SKIPPED (dryrun mode emits to tmp; G10 is anchored)"
 else
-    log "Step 3/4 -- G10 (Phase-4 close strict-superset; dual-anchor)"
+    log "Step 3/4 -- G10 (Phase-4 close strict-superset; dual-leg)"
 
-    # Leg 1 -- the post-Sprint-9 archive is implicit (the artifacts on
-    # disk pin to 5be11ad4dd29 via fig_metadata.json + tables_metadata.json
+    # Leg 1 -- the frozen v1 archive is implicit (the artifacts on
+    # disk pin to 024cef5d5033 via fig_metadata.json + tables_metadata.json
     # release blocks). The G9 byte-equality check above already
     # validates this leg; we re-state it here for the audit trail.
     if [[ "$DRY_RUN" -eq 0 ]]; then
@@ -696,16 +711,16 @@ else:
             )
 
 if failures:
-    print("G10 FAIL: post-Sprint-9 anchor leg:", file=sys.stderr)
+    print("G10 FAIL: frozen v1 anchor leg:", file=sys.stderr)
     for f in failures:
         print(f"  {f}", file=sys.stderr)
     sys.exit(2)
-print("[validate_asr] G10 leg 1 PASS: artifacts pin to post-Sprint-9 archive")
+print("[validate_asr] G10 leg 1 PASS: artifacts pin to frozen v1 archive")
 PY
     fi
 
-    # Leg 2 -- the v95 archive regression. The Sprint-7-RCA archive
-    # 1b3778971f57 is the anchor for the v95-archived figures
+    # Leg 2 -- the v95 archive regression. The frozen v1 archive
+    # 024cef5d5033 is the anchor for the v95-archived figures
     # (results/figures/v95/). The Sprint 6 bit-equality tests pin
     # these files; this gate re-runs them as a regression check.
     if [[ -d "$V95_DIR" && -f "$V95_DIR/fig_metadata.json" ]]; then
@@ -717,7 +732,7 @@ from pathlib import Path
 v95 = Path(sys.argv[1])
 archive_path = Path(sys.argv[2])
 if not archive_path.is_file():
-    print("[validate_asr] G10 leg 2 SKIPPED: Sprint-7-RCA archive absent", file=sys.stderr)
+    print("[validate_asr] G10 leg 2 SKIPPED: frozen v1 archive absent", file=sys.stderr)
     sys.exit(0)
 expected_sha = archive_path.stem.split("__")[-1]
 
@@ -756,7 +771,7 @@ if violations:
     for v in violations:
         print(f"  {v}", file=sys.stderr)
     sys.exit(2)
-print(f"[validate_asr] G10 leg 2 PASS: v95 ({checked} artifacts) pin to Sprint-7-RCA archive")
+print(f"[validate_asr] G10 leg 2 PASS: v95 ({checked} artifacts) pin to frozen v1 archive")
 PY
         fi
     else

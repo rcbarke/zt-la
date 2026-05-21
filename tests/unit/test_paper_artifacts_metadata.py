@@ -59,7 +59,7 @@ _build_metadata = _driver._build_metadata
 def release_block() -> dict[str, Any]:
     return {
         "manifest_sha256": "0" * 64,
-        "short_sha": "5be11ad4dd29",
+        "short_sha": "024cef5d5033",
         "sweep_name": "v1",
         "schema_version": "1.4",
         "n_scenarios": 13443,

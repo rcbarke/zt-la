@@ -60,35 +60,37 @@ behaviour.
 
 * **Sprint 7** -- ``--gates g1,g2,g3``. Reserved CLI surface for the
   Phase-4 closing gates. The dispatch is intentionally left as a
-  stub here: G1/G2/G3 are paper-stage-anchored to the v1.1 release
-  archive ``wheatley_csi_v1__1b3778971f57.json``, and G4/G5/G6/G7
-  (added in Sprint 9) anchor against the post-Sprint-9 archive at
-  ``wheatley_csi_v1__5be11ad4dd29.json``. A dedicated orchestrator
-  is the right home for that two-anchor flow; the emit dispatch arm
-  here produces every input the gate runners read.
+  stub here: G1/G2/G3 and G4/G5/G6/G7 both anchor against the frozen
+  v1 release archive ``wheatley_csi_v1__024cef5d5033.json``. (The
+  gate groups anchored two distinct iteration-era archives during
+  the build phase; with the dataset final at 024cef5d5033 the
+  two SHAs converge.) A dedicated orchestrator is the right home
+  for that gate flow; the emit dispatch arm here produces every
+  input the gate runners read.
 
 ``--emit all`` is the convenience shortcut for the full canonical
 set (``per_attack_metrics``, ``rue_table``, ``three_way_separation``,
 ``jain_fairness``, ``jain_fairness_selective``,
 ``flat_cell_diagnostic``).
 
-Canonical release archives
---------------------------
+Canonical release archive
+-------------------------
 The Phase-4 driver consumes the frozen Wheatley-CSI v1 release at
 ``dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__<short-sha>.json``.
-Three release archives are retained side-by-side for the dataset
-evolution:
+The v1 build is final at short SHA ``024cef5d5033``:
 
-* ``wheatley_csi_v1__eca76accaeff.json`` -- Sprint 8.4 close, pre-RCA.
-* ``wheatley_csi_v1__1b3778971f57.json`` -- Sprint 7-RCA close (v1.1
-  anchor). Retained for the Sprint 9.1 flat-cell attestation contract
-  and for G1/G2/G3 byte-equality.
-* ``wheatley_csi_v1__5be11ad4dd29.json`` -- **current**, Sprint 9.8
-  close. 13,443 scenarios across the post-Sprint-9 channel set
-  (AWGN, TDL-C, TDL-D, CDL-A, CDL-A-RT, urban_canyon_multiue,
-  urban_canyon_multiue_mimo), schema version 1.4 (post-Sprint-9.2
-  four-stage scheduler with reported-RI/PMI propagation, per-layer
-  SINR, and the selective-attacker convention).
+* ``wheatley_csi_v1__024cef5d5033.json`` -- **current**, frozen v1
+  release. 13,443 scenarios across the v1 channel set (AWGN, TDL-C,
+  TDL-D, CDL-A, CDL-A-RT, urban_canyon_multiue,
+  urban_canyon_multiue_mimo), schema version 1.4 (four-stage scheduler
+  with reported-RI/PMI propagation, per-layer SINR, and the
+  selective-attacker convention). See
+  ``tests/integration/v1_release_anchor.json`` for the single source of
+  truth that every test driver and validation gate reads.
+
+During the iterative build phase the release directory carried
+several earlier iteration-era archives side-by-side; those have been
+retired now that the dataset is final.
 
 Sprint 1 acceptance behaviour
 -----------------------------
@@ -124,10 +126,7 @@ Sprint 2-5 / 9.1 / 9.5 emit behaviour
 Wall-clock budget: the smoke path runs in under 60 s on the
 i9-14900K + RTX 4090 reference workstation. The canonical emit set
 is CPU-bound on the 5000-resample paired bootstrap and runs in
-approximately 30 minutes on the v1.1 anchor; the Sprint 9.1 and
-Sprint 9.5 emitters add a few minutes each, bringing the
-``--emit all`` envelope to roughly 45 minutes on the post-Sprint-9.8
-archive.
+roughly 45 minutes on the frozen v1 archive.
 """
 
 from __future__ import annotations
@@ -1073,26 +1072,25 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0 if emit_ok else 1
 
-    # The --gates dispatch arm is left as a stub: G1/G2/G3 anchor
-    # against the v1.1 release archive (wheatley_csi_v1__1b3778971f57.json)
-    # for byte-equality with Phase-3 gate (b), while G4/G5/G6/G7
-    # (added in Sprint 9) anchor against the post-Sprint-9.8 archive
-    # (wheatley_csi_v1__5be11ad4dd29.json). The two-anchor orchestration
-    # is the right job for a dedicated validator (provisional name
+    # The --gates dispatch arm is left as a stub: G1/G2/G3 and G4/G5/G6/G7
+    # both anchor against the frozen v1 release archive
+    # (wheatley_csi_v1__024cef5d5033.json). (The gate groups were wired
+    # to two distinct iteration-era archives during the build phase; the
+    # dataset is now final and the two SHAs converge.) Closing-gate
+    # orchestration belongs in a dedicated validator (provisional name
     # ``scripts/infra/validate_phase4.sh``); this driver produces every
     # input the gate runners read.
     if args.gates:
         print(
             "[02_run_attack_impact] --gates dispatch is intentionally not "
-            "wired in this driver. G1/G2/G3 anchor against the v1.1 release "
-            "archive (wheatley_csi_v1__1b3778971f57.json); G4/G5/G6/G7 anchor "
-            "against the post-Sprint-9.8 archive "
-            "(wheatley_csi_v1__5be11ad4dd29.json). The two-anchor orchestration "
-            "is the responsibility of the closing-gate runner. Use --smoke to "
-            "reproduce Phase-3 gate (a) and gate (b) values, or --emit "
-            "<subset> to write the Phase-4 result tables (per_attack_metrics, "
-            "rue_table, three_way_separation, jain_fairness, "
-            "jain_fairness_selective, flat_cell_diagnostic).",
+            "wired in this driver. G1-G7 all anchor against the frozen v1 "
+            "release archive (wheatley_csi_v1__024cef5d5033.json); "
+            "closing-gate orchestration is the responsibility of the "
+            "closing-gate runner. Use --smoke to reproduce Phase-3 gate (a) "
+            "and gate (b) values, or --emit <subset> to write the Phase-4 "
+            "result tables (per_attack_metrics, rue_table, "
+            "three_way_separation, jain_fairness, jain_fairness_selective, "
+            "flat_cell_diagnostic).",
             file=sys.stderr,
         )
         return 2

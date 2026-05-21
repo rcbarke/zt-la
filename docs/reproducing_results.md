@@ -346,16 +346,16 @@ This runs `validate_v1.sh --mode accept` (leg 1: ruff + pytest + the 13 dataset 
 bash scripts/infra/validate_asr.sh --mode accept
 ```
 
-The Phase-4 gates:
+The Phase-4 gates (all anchored against the frozen v1 release archive `wheatley_csi_v1__024cef5d5033`; the gate-group split below reflects what each group verifies, not distinct archive identities):
 
-| Gate | Anchor archive | Checks |
-|---|---|---|
-| G1–G3 | `wheatley_csi_v1__1b3778971f57` (v1.1) | Sprint 1–6 figure / metric reproduction |
-| G4–G7 | `wheatley_csi_v1__5be11ad4dd29` (post-Sprint-9.8) | Sprint 9 four-stage-scheduler and selective-attacker reproduction |
-| G8 | post-Sprint-9 archive | Per-artifact integrity of the 13 paper artifacts |
-| G9 | — | Cross-artifact byte-equality re-run (figures + tables) |
-| G10 | dual-anchor | Phase-4-close strict-superset check |
-| G11 | — | Claim-coverage attestation (24/24 paper claims attested against `discussion_metrics.json`) |
+| Gate | Checks |
+|---|---|
+| G1–G3 | Sprint 1–6 figure / metric reproduction |
+| G4–G7 | Sprint 9 four-stage-scheduler and selective-attacker reproduction |
+| G8 | Per-artifact integrity of the 13 paper artifacts |
+| G9 | Cross-artifact byte-equality re-run (figures + tables) |
+| G10 | Phase-4-close strict-superset check (post-Sprint-10 set + v95 regression set, both pinning to the same frozen archive) |
+| G11 | Claim-coverage attestation (24/24 paper claims attested against `discussion_metrics.json`) |
 
 ---
 

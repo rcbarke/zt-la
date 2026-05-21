@@ -178,12 +178,13 @@ log "dry-run:  $DRY_RUN"
 #
 # Why the composite gate matters
 # ------------------------------
-# G1-G3 anchor the Sprint-7-RCA archive 1b3778971f57; G4-G7 anchor the
-# post-Sprint-9 archive 5be11ad4dd29; G8-G10 anchor the post-Sprint-10
-# paper artifacts against the same 5be11ad4dd29 archive plus the v95
-# regression set against 1b3778971f57. Phase 4 closes if-and-only-if all
-# three anchor relationships hold; missing any one of them is a release
-# defect.
+# G1-G3, G4-G7, and G8-G10 all anchor against the frozen v1 release
+# archive at short SHA 024cef5d5033 (G8-G10 additionally verify the
+# v95 regression set against the same archive). The gate groups were
+# wired to two distinct iteration-era archives during the build phase;
+# the dataset is now final and the SHAs converge. Phase 4 closes
+# if-and-only-if every gate fires green against this single archive
+# identity; missing any of them is a release defect.
 if [[ "$MODE" == "close-phase-4" ]]; then
     log "Phase 4 close: chaining validate_v1.sh --mode accept and validate_asr.sh --mode accept"
 

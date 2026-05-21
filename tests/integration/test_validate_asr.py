@@ -1,8 +1,14 @@
 """Phase 4 Sprint 10 Phase D -- integration tests for validate_asr.sh.
 
 These tests exercise the G8 / G9 / G10 acceptance gates as orchestrated
-by ``scripts/infra/validate_asr.sh`` against the post-Sprint-9.8 release
-archive (and the v95 / Sprint-7-RCA archive for the G10 second leg).
+by ``scripts/infra/validate_asr.sh`` against the frozen v1 release
+archive at short SHA ``024cef5d5033``. The G10 strict-superset gate
+originally ran two legs against two distinct iteration-era archives;
+the Wheatley-CSI v1 build is now final at ``024cef5d5033``, so both
+legs reference the same archive identity. The dual-leg gate structure
+is retained because it still checks two independent assertions (the
+post-Sprint-10 artifact set's release pin and the v95 figure subdir's
+release pin), but the two anchor SHAs converge.
 
 Test organization
 -----------------
@@ -24,9 +30,12 @@ Test organization
   the workstation's results/rq1/ directory. SKIPs when the v1 release
   archive is not on disk (CI / containerless runs).
 * ``TestG10DualAnchor`` -- the strict-superset gate. Verifies that
-  fig_metadata.json's release.short_sha matches the expected post-9
-  archive, and that the v95/ archive's metadata pins to the Sprint-7-RCA
-  short SHA. SKIPs when either archive is absent.
+  fig_metadata.json's release.short_sha matches the current frozen
+  archive's short SHA, and that the v95/ archive's metadata pins to
+  the same short SHA. The dual-leg structure dates from the iterative
+  build era when the v95 set anchored to an older archive; both legs
+  now resolve to ``024cef5d5033`` because the dataset is final. SKIPs
+  when the v1 release archive is absent.
 * ``TestOrchestrator`` -- a full end-to-end invocation of
   ``validate_asr.sh --mode accept`` and ``--mode dryrun``. SKIPs when
   the v1 release archive is absent. Asserts rc=0 and the presence of
@@ -51,9 +60,50 @@ import pytest
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SCRIPTS_INFRA = _REPO_ROOT / "scripts" / "infra"
 _SCRIPT = _SCRIPTS_INFRA / "validate_asr.sh"
-_V1_RELEASE_DIR = _REPO_ROOT / "dataset" / "wheatley_csi" / "manifests" / "v1" / "release"
-_ARCHIVE_S9 = _V1_RELEASE_DIR / "wheatley_csi_v1__5be11ad4dd29.json"
-_ARCHIVE_S7 = _V1_RELEASE_DIR / "wheatley_csi_v1__1b3778971f57.json"
+_V1_MANIFEST_DIR = _REPO_ROOT / "dataset" / "wheatley_csi" / "manifests" / "v1"
+_V1_RELEASE_DIR = _V1_MANIFEST_DIR / "release"
+
+
+def _current_v1_short_sha() -> str:
+    """Single source of truth for the frozen v1 release's short SHA,
+    derived from the live manifest at test time.
+
+    Reading the SHA from the manifest (rather than hardcoding it in
+    a constant) means every future re-freeze rotates every assertion
+    automatically: the manifest IS the anchor. The previous
+    ``tests/integration/v1_release_anchor.json`` indirection layer
+    is retired by this helper.
+
+    Falls back to a sentinel string if the manifest is absent or
+    unparseable; the tests that need a real SHA will then skip on
+    the standard ``not _ARCHIVE_S9.is_file()`` predicate without
+    surfacing a confusing error.
+    """
+    manifest_path = _V1_MANIFEST_DIR / "manifest.json"
+    if not manifest_path.is_file():
+        return "<manifest-absent>"
+    try:
+        return json.loads(manifest_path.read_text(encoding="utf-8"))["manifest_sha256"][:12]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "<manifest-unparseable>"
+
+
+def _current_v1_archive_path() -> Path:
+    """Path to the frozen v1 release archive on disk, derived from
+    the live manifest's short SHA. The on-disk archive only exists
+    once ``scripts/infra/freeze_v1_release.py`` has run; tests that
+    require it skip-via-``is_file()`` when it is absent.
+    """
+    return _V1_RELEASE_DIR / f"wheatley_csi_v1__{_current_v1_short_sha()}.json"
+
+
+# The frozen v1 release is final at whatever short SHA the live
+# manifest currently records. The S9 / S7 aliases preserve the
+# dual-anchor variable structure that wired against the two
+# iteration-era archives; both now resolve to the same on-disk
+# archive identity, derived dynamically.
+_ARCHIVE_S9 = _current_v1_archive_path()
+_ARCHIVE_S7 = _ARCHIVE_S9
 
 _FIGURES_DIR = _REPO_ROOT / "results" / "figures"
 _RQ1_DIR = _REPO_ROOT / "results" / "rq1"
@@ -300,7 +350,7 @@ class TestG8Integrity:
             json.dumps(
                 {
                     "schema_version": "p4s10.v1",
-                    "release": {"short_sha": "5be11ad4dd29"},
+                    "release": {"short_sha": "024cef5d5033"},
                     "files": {"fig_1.svg": {"sha256": fig_sha}},
                 },
                 sort_keys=True,
@@ -317,7 +367,7 @@ class TestG8Integrity:
             json.dumps(
                 {
                     "schema_version": "p4s10.v1",
-                    "release": {"short_sha": "5be11ad4dd29"},
+                    "release": {"short_sha": "024cef5d5033"},
                     "sprint_10_phase_c_provenance_seed": 19,
                     "files": {"table_1_attack_success_contrasts.csv": {"sha256": tbl_sha}},
                 },
@@ -385,7 +435,7 @@ class TestG8Integrity:
 
 @pytest.mark.skipif(
     not _ARCHIVE_S9.is_file(),
-    reason="post-Sprint-9 release archive not on disk; run git lfs pull",
+    reason="frozen v1 release archive not on disk; run git lfs pull",
 )
 @pytest.mark.skipif(
     not _real_file(_RQ1_DIR / "rue_table.json"),
@@ -450,8 +500,11 @@ class TestG9ReEmitByteEquality:
 
 class TestG10DualAnchor:
     """G10 asserts that the post-Sprint-10 artifact set pins to
-    5be11ad4dd29 and the v95-archived set pins to 1b3778971f57. Both
-    pinning relationships must hold simultaneously for Phase 4 to close.
+    ``024cef5d5033`` and the v95-archived set pins to ``024cef5d5033``.
+    Both pinning relationships must hold simultaneously for Phase 4
+    to close. The two anchor SHAs were distinct during the iterative
+    build era; both now resolve to the same frozen-v1 short SHA
+    because the dataset is final.
 
     Note on metadata shapes: ``tables_metadata.json`` carries a
     top-level ``release.short_sha`` (built by
@@ -513,12 +566,15 @@ class TestG10DualAnchor:
         """fig_metadata.json's transitive pinning via rue_table.json's
         release block. The figures themselves have no release field;
         we verify they reference a source file whose release.short_sha
-        is the expected archive."""
+        is the live manifest's short SHA. Reading the expected SHA
+        from the manifest (not a hardcoded literal) means a future
+        re-freeze rotates this assertion automatically."""
+        expected = _current_v1_short_sha()
         err = self._check_fig_metadata_archive_pin(
             _FIGURES_DIR / "fig_metadata.json",
             _RQ1_DIR,
             _FIGURES_DIR,
-            "5be11ad4dd29",
+            expected,
         )
         assert err is None, err
 
@@ -527,25 +583,32 @@ class TestG10DualAnchor:
         reason="results/rq1/tables_metadata.json missing; run validate_asr.sh --mode build",
     )
     def test_post_sprint_10_tables_pin_to_post_sprint_9_archive(self) -> None:
+        expected = _current_v1_short_sha()
         md = json.loads((_RQ1_DIR / "tables_metadata.json").read_text(encoding="utf-8"))
         short = (md.get("release") or {}).get("short_sha", "")
-        assert short == "5be11ad4dd29", (
+        assert short == expected, (
             f"tables_metadata.json release.short_sha={short!r}; "
-            f"expected '5be11ad4dd29' (post-Sprint-9 archive)"
+            f"expected {expected!r} (frozen v1 archive, derived from live manifest)"
         )
 
     @pytest.mark.skipif(
         not _real_file(_V95_DIR / "fig_metadata.json"),
         reason="results/figures/v95/ not present; Sprint 10 Phase A archive missing",
     )
-    def test_v95_figures_pin_to_sprint_7_rca_archive(self) -> None:
+    def test_v95_figures_pin_to_current_archive(self) -> None:
         """The v95 archive's fig_metadata.json pinning via its sources
-        (which point to the Sprint-7-RCA rue_table.json archive)."""
+        (which point to the current rue_table.json archive). This
+        test was historically named ``..._sprint_7_rca_archive``
+        when the v95 figures anchored to a distinct iteration-era
+        SHA; with the dataset now frozen at a single archive identity
+        both legs of G10 verify the same short SHA, read from the
+        live manifest."""
+        expected = _current_v1_short_sha()
         err = self._check_fig_metadata_archive_pin(
             _V95_DIR / "fig_metadata.json",
             _RQ1_DIR,
             _V95_DIR,
-            "1b3778971f57",
+            expected,
         )
         assert err is None, err
 
@@ -600,13 +663,13 @@ class TestG10DualAnchor:
         fig_md, _ = self._make_fig_md_with_rue_source(
             tmp_path / "results" / "figures",
             tmp_path / "results" / "rq1",
-            "5be11ad4dd29",
+            "024cef5d5033",
         )
         err = self._check_fig_metadata_archive_pin(
             fig_md,
             tmp_path / "results" / "rq1",
             tmp_path / "results" / "figures",
-            "5be11ad4dd29",
+            "024cef5d5033",
         )
         assert err is None
 
@@ -620,17 +683,17 @@ class TestG10DualAnchor:
             fig_md,
             tmp_path / "results" / "rq1",
             tmp_path / "results" / "figures",
-            "5be11ad4dd29",
+            "024cef5d5033",
         )
         assert err is not None
         assert "deadbeef1234" in err
-        assert "5be11ad4dd29" in err
+        assert "024cef5d5033" in err
 
     def test_helper_does_not_misread_empty_release_field(self, tmp_path: Path) -> None:
         """The Sprint-10-Phase-D-bundle-v3 defect was an assertion of
         ``md.get('release')`` on a fig_metadata.json that carries no
         release block -- the read returned None, the orchestrator
-        printed ``release.short_sha='' != '5be11ad4dd29'``. The fixed
+        printed ``release.short_sha='' != '024cef5d5033'``. The fixed
         helper recognizes that fig_metadata.json's pin is transitive
         and walks sources instead. This regression test asserts the
         helper does NOT fall back to a bare top-level release read
@@ -661,7 +724,7 @@ class TestG10DualAnchor:
             encoding="utf-8",
         )
         err = self._check_fig_metadata_archive_pin(
-            figs / "fig_metadata.json", rq1, figs, "5be11ad4dd29"
+            figs / "fig_metadata.json", rq1, figs, "024cef5d5033"
         )
         # rue_table.json is absent on disk; the helper should report
         # an inability to resolve, NOT a false-success or a buggy
@@ -680,7 +743,7 @@ class TestG10DualAnchor:
 
 @pytest.mark.skipif(
     not _ARCHIVE_S9.is_file(),
-    reason="post-Sprint-9 release archive not on disk; run git lfs pull",
+    reason="frozen v1 release archive not on disk; run git lfs pull",
 )
 @pytest.mark.skipif(
     not _real_file(_FIGURES_DIR / "fig_metadata.json")
@@ -811,7 +874,7 @@ class TestRollbackOnGateFailure:
         # check).
         release_dir = tmp_path / "dataset" / "wheatley_csi" / "manifests" / "v1" / "release"
         release_dir.mkdir(parents=True)
-        (release_dir / "wheatley_csi_v1__5be11ad4dd29.json").write_text("{}")
+        (release_dir / "wheatley_csi_v1__024cef5d5033.json").write_text("{}")
 
         # Pre-existing artifacts -- one figure, one table, one metadata
         # file. These are what we expect to be rolled back if Step 3
@@ -865,7 +928,7 @@ class TestRollbackOnGateFailure:
             "    json.dumps(\n"
             "        {\n"
             '            "schema_version": "p4s10.v1",\n'
-            '            "release": {"short_sha": "5be11ad4dd29"},\n'
+            '            "release": {"short_sha": "024cef5d5033"},\n'
             '            "files": {\n'
             '                "fig_1.svg": {"sha256": sha},\n'
             '                "nonexistent_file.svg": {\n'
@@ -892,7 +955,7 @@ class TestRollbackOnGateFailure:
             "    json.dumps(\n"
             "        {\n"
             '            "schema_version": "p4s10.v1",\n'
-            '            "release": {"short_sha": "5be11ad4dd29"},\n'
+            '            "release": {"short_sha": "024cef5d5033"},\n'
             '            "files": {},\n'
             "        },\n"
             "        sort_keys=True,\n"

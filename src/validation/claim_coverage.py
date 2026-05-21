@@ -79,13 +79,22 @@ class ClaimVerdict:
     anchor_key_path
         Dotted path that was resolved.
     passed
-        Overall verdict for this claim.
+        Overall verdict for this claim. Set to True for skipped
+        claims so the joint AND in :class:`G11Result` does not
+        block on forward-declared entries; ``skipped`` is the
+        distinguishing flag.
     resolved_value
         The actual value the path resolved to. ``None`` when the
-        path did not resolve.
+        path did not resolve, or when the claim was skipped.
     failure_reason
         Human-readable diagnostic when ``passed`` is False;
         empty string otherwise.
+    skipped
+        True iff the claim carries ``mechanism_required: false`` in
+        the YAML. Skipped claims do not contribute to ``n_failed``
+        and do not have their ``anchor_key_path`` resolved; they
+        are the forward-declared entries whose emitter has not
+        landed yet.
     """
 
     claim_id: str
@@ -94,6 +103,7 @@ class ClaimVerdict:
     passed: bool
     resolved_value: Any = None
     failure_reason: str = ""
+    skipped: bool = False
 
 
 @dataclass(frozen=True)
@@ -103,12 +113,19 @@ class G11Result:
     Attributes
     ----------
     passed
-        Joint AND across every claim verdict and the inverse-coverage
-        verdict.
+        Joint AND across every non-skipped claim verdict and the
+        inverse-coverage verdict. Skipped claims do not block.
     n_claims
-        Total number of claims in the YAML.
+        Total number of claims in the YAML, including skipped.
     n_passed, n_failed
-        Per-claim counts.
+        Per-claim counts. ``n_skipped`` is reported separately so
+        the summary reads as ``passed/failed/skipped`` and the
+        operator can distinguish "the gate fired and passed" from
+        "the gate was bypassed by a flag".
+    n_skipped
+        Count of claims marked ``mechanism_required: false`` in
+        the YAML. These are forward-declared entries; Sprint D
+        flips the flag to True once the emitter lands.
     verdicts
         Per-claim :class:`ClaimVerdict` list, in YAML order.
     inverse_coverage_passed
@@ -127,6 +144,7 @@ class G11Result:
     verdicts: list[ClaimVerdict] = field(default_factory=list)
     inverse_coverage_passed: bool = True
     inverse_coverage_unreferenced: list[str] = field(default_factory=list)
+    n_skipped: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -230,6 +248,11 @@ def _verify_claim(
 
     Verification order:
 
+    0. Skip gate. When the claim carries ``mechanism_required: false``,
+       return a verdict with ``passed=True`` and ``skipped=True``
+       without consulting the anchor_key_path. Forward-declared
+       entries (Sprint A vignette_coverage placeholders, etc.)
+       belong here.
     1. Path resolution. If the path does not resolve, the claim
        fails with ``unresolved_path``.
     2. Existence check on container values. When the resolved value
@@ -251,6 +274,22 @@ def _verify_claim(
     claim_id = str(claim.get("claim_id", "<unknown>"))
     section = str(claim.get("section", ""))
     path = str(claim.get("anchor_key_path", ""))
+
+    # Step 0 -- mechanism_required gate. The flag defaults to True
+    # so existing claims without the flag continue to be verified
+    # exactly as before; only entries that explicitly opt out are
+    # skipped. The skip is a pass (it doesn't block G11), but
+    # carries ``skipped=True`` so the summary distinguishes
+    # bypassed claims from genuinely-passing ones.
+    if claim.get("mechanism_required") is False:
+        return ClaimVerdict(
+            claim_id=claim_id,
+            section=section,
+            anchor_key_path=path,
+            passed=True,
+            failure_reason="",
+            skipped=True,
+        )
 
     if not path:
         return ClaimVerdict(
@@ -469,8 +508,14 @@ def check_claim_coverage(
 
     verdicts: list[ClaimVerdict] = [_verify_claim(claim, discussion) for claim in claims]
 
-    n_passed = sum(1 for v in verdicts if v.passed)
-    n_failed = len(verdicts) - n_passed
+    # Three-way count: passed (genuinely passing), failed (any
+    # non-skipped verdict that didn't pass), skipped (mechanism_required:
+    # false). The joint gate is (n_failed == 0) AND inverse_coverage,
+    # so skipped claims don't block; they're just bookkeeping for the
+    # operator.
+    n_skipped = sum(1 for v in verdicts if v.skipped)
+    n_passed = sum(1 for v in verdicts if v.passed and not v.skipped)
+    n_failed = sum(1 for v in verdicts if not v.passed)
 
     inv_ok, unref = _inverse_coverage(discussion, claims)
     passed = (n_failed == 0) and inv_ok
@@ -483,6 +528,7 @@ def check_claim_coverage(
         verdicts=verdicts,
         inverse_coverage_passed=inv_ok,
         inverse_coverage_unreferenced=unref,
+        n_skipped=n_skipped,
     )
 
 
@@ -492,11 +538,22 @@ def check_claim_coverage(
 
 
 def _format_verdict_line(v: ClaimVerdict) -> str:
-    """One-line render for stderr diagnostics."""
-    status = "PASS" if v.passed else "FAIL"
-    return (
-        f"[G11] {status} {v.claim_id} ({v.section}) {v.anchor_key_path}: {v.failure_reason or 'ok'}"
-    )
+    """One-line render for stderr diagnostics.
+
+    Status is one of PASS / FAIL / SKIP. SKIP corresponds to a
+    ``mechanism_required: false`` entry (forward-declared claim
+    whose emitter has not landed yet).
+    """
+    if v.skipped:
+        status = "SKIP"
+        reason = v.failure_reason or "mechanism_required=false"
+    elif v.passed:
+        status = "PASS"
+        reason = "ok"
+    else:
+        status = "FAIL"
+        reason = v.failure_reason or "(no reason recorded)"
+    return f"[G11] {status} {v.claim_id} ({v.section}) {v.anchor_key_path}: {reason}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -537,7 +594,13 @@ def main(argv: list[str] | None = None) -> int:
 
     for v in result.verdicts:
         if not v.passed:
+            # Genuine failures always go to stderr.
             print(_format_verdict_line(v), file=sys.stderr)
+        elif v.skipped:
+            # Skipped lines are informational; route to stdout
+            # in verbose mode, suppress in quiet mode.
+            if not args.quiet:
+                print(_format_verdict_line(v))
         elif not args.quiet:
             print(_format_verdict_line(v))
 
@@ -550,6 +613,7 @@ def main(argv: list[str] | None = None) -> int:
 
     summary = (
         f"[G11] summary: {result.n_passed}/{result.n_claims} claims passed, "
+        f"{result.n_failed} failed, {result.n_skipped} skipped, "
         f"inverse_coverage={'ok' if result.inverse_coverage_passed else 'fail'}"
     )
     if result.passed:

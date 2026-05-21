@@ -317,7 +317,7 @@ The two debug-time additions (`controller_rank_invariant`, `no_op_strength_ancho
 
 Sprint 9.1 closes when:
 
-- Every flat cell in the v1.1 release archive (`dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__1b3778971f57.json`) classifies into one of the seven named verdict classes; the `unexplained` row of the histogram is empty.
+- Every flat cell in the frozen v1 release archive (`dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__024cef5d5033.json`) classifies into one of the seven named verdict classes; the `unexplained` row of the histogram is empty.
 - The 16 vanilla-SALAD + CSI-only-attack cells on single-UE channels carry byte-equal scheduler-visible columns; their `harq_path_invariant` SHA-256 evidence matches the all-zeros reference.
 - The 24 `cdl_a + ri_inflate / ri_deflate` cells across all strengths and baselines classify as `controller_rank_invariant` with byte-equal evidence.
 - The 12 `harq_tamper at p_flip=0.0` cells across `(awgn, cdl_a, tdl_c, tdl_d) x (olla, salad, salad_cqi)` classify as `no_op_strength_anchor` with the `harq_tamper.yaml` strength grid in the evidence.

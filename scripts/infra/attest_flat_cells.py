@@ -28,12 +28,12 @@ Usage
 .. code-block:: bash
 
     python scripts/infra/attest_flat_cells.py \\
-        --release-archive dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__1b3778971f57.json \\
+        --release-archive dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__024cef5d5033.json \\
         --output results/rq1/flat_cell_attestation.json
 
     # summary mode -- prints histogram and skips JSON emit unless --output given
     python scripts/infra/attest_flat_cells.py \\
-        --release-archive dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__1b3778971f57.json \\
+        --release-archive dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__024cef5d5033.json \\
         --summary
 
 References
@@ -189,7 +189,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=(
             "Path to the frozen release archive JSON "
             "(e.g. dataset/wheatley_csi/manifests/v1/release/"
-            "wheatley_csi_v1__1b3778971f57.json)."
+            "wheatley_csi_v1__024cef5d5033.json)."
         ),
     )
     parser.add_argument(
