@@ -1600,6 +1600,23 @@ def _safe_olla_offset(controller: object) -> float:
     OLLA exposes ``offset`` as a torch tensor; SALAD does not have
     this attribute. The runner pins NaN-equivalent ``0.0`` on
     non-OLLA baselines per the schema field doc.
+
+    Sign convention note
+    --------------------
+    The stored ``olla_offset_db`` column follows Sionna SYS
+    ``OuterLoopLinkAdaptation``'s convention:
+    ``Delta_{t+1} = Delta_t + Delta_up on NACK``,
+    ``Delta_{t+1} = Delta_t - Delta_down on ACK``.
+    This is the *negation* of paper Eq. 2's polarity. Under a
+    sustained over-report attack the column grows positive (the
+    18 dB over-report trace reaches +15.54 dB on seed 0) rather
+    than negative. Same physical control loop, opposite sign
+    attached to the variable definition. No paper claim is
+    affected -- BLER, MCS, decode rate, and RUE are sign-agnostic
+    -- but any downstream predicate that thresholds against a
+    signed offset value must use the empirical sign, not Eq. 2's.
+    See ``src/link_adaptation/olla.py:10-13`` for the wrapper's
+    docstring statement of the convention.
     """
     if not hasattr(controller, "offset"):
         return 0.0

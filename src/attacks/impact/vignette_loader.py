@@ -49,14 +49,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+
+import numpy as np
 
 from attacks.impact.replay import (
     FrozenRelease,
     PairedLegResult,
-    iter_paired_legs,
+    _load_shard_columns,
 )
 from attacks.impact.vignette_registry import (
+    _STRENGTH_TOL,
     VignetteRegistryCellError,
     VignetteSpec,
     find_vignette_scenario_entry,
@@ -66,9 +68,6 @@ from channel.numerology import (
     SchedulingAbstractionContext,
 )
 from metrics.deadline import PAPER_URLLC_DEADLINE_WINDOW_INTERPRETATION_S
-
-if TYPE_CHECKING:  # pragma: no cover - type-check-only imports
-    import numpy as np
 
 __all__ = [
     "VignetteLoadError",
@@ -234,65 +233,309 @@ def _resolve_n_slots(
     return int(n_slots)
 
 
+def _scenario_matches_disambiguators(
+    entry: dict,
+    spec: VignetteSpec,
+) -> bool:
+    """Check that ``entry`` matches the spec's ``tier``,
+    ``allocator``, ``traffic``, and ``mobility`` disambiguators.
+
+    Each spec field is applied only when non-None; ``None`` means
+    "do not filter on this field" (Phase ASR Analysis Sprint B
+    contract).
+    """
+    if spec.tier is not None and entry.get("tier") != spec.tier:
+        return False
+    tup = entry.get("scenario_tuple", {})
+    if spec.allocator is not None and tup.get("allocator") != spec.allocator:
+        return False
+    if spec.traffic is not None and tup.get("traffic") != spec.traffic:
+        return False
+    return not (spec.mobility is not None and tup.get("mobility") != spec.mobility)
+
+
+def _filter_null_candidates(
+    release: FrozenRelease,
+    spec: VignetteSpec,
+    *,
+    target_attack: str,
+    target_strength_value: float,
+    target_selective_target_ue_id: int | None,
+) -> list[dict]:
+    """Return manifest entries that pair as the null leg for ``spec``.
+
+    Two helpers from :func:`vignette_registry.find_vignette_scenario_entry`'s
+    matcher are factored out here:
+
+    * ``(channel, baseline, seed)`` from spec.
+    * ``(attack, strength_value, selective_target_ue_id)`` come
+      from the caller (the strategy override).
+    * The strength_field is **not** constrained because the null
+      leg can carry any strength_field (e.g. ``strength_db`` even
+      when paired with an oscillatory attacked leg whose
+      strength_field is ``amplitude_db``).
+    * Disambiguators (tier, allocator, traffic, mobility) are
+      inherited from the spec and applied via
+      :func:`_scenario_matches_disambiguators`.
+
+    Errored scenarios are skipped (mirrors
+    :func:`attacks.impact.replay._select_scenarios`).
+    """
+    out: list[dict] = []
+    for entry in release.manifest.get("scenarios", []):
+        if entry.get("error") is not None:
+            continue
+        if not _scenario_matches_disambiguators(entry, spec):
+            continue
+        tup = entry.get("scenario_tuple", {})
+        if tup.get("channel") != spec.channel:
+            continue
+        if tup.get("attack") != target_attack:
+            continue
+        if tup.get("baseline") != spec.baseline:
+            continue
+        try:
+            sv = float(tup.get("strength_value"))
+        except (TypeError, ValueError):
+            continue
+        if abs(sv - float(target_strength_value)) > _STRENGTH_TOL:
+            continue
+        if int(tup.get("seed", -1)) != int(spec.seed):
+            continue
+        sel = tup.get("selective_target_ue_id")
+        sel_norm = None if sel is None else int(sel)
+        target_sel = (
+            None if target_selective_target_ue_id is None else int(target_selective_target_ue_id)
+        )
+        if sel_norm != target_sel:
+            continue
+        out.append(entry)
+    return out
+
+
+def _find_null_scenario_entry(
+    release: FrozenRelease,
+    spec: VignetteSpec,
+) -> dict:
+    """Resolve the null-leg manifest entry that pairs with the
+    attacked entry for ``spec``.
+
+    Two strategies, tried in order:
+
+    1. **Lockstep null.** Same channel, ``attack="null"``,
+       ``strength_value=0.0``, ``selective_target_ue_id=None``.
+       Used by single-UE shards and by rank-1 multi-UE lockstep
+       blocks where ``attack="null"`` shards exist.
+    2. **Same-attack no-op anchor.** Same channel, same attack as
+       the spec, ``strength_value=0.0``, same
+       ``selective_target_ue_id`` as the spec. Used by the rank-2
+       multi-UE-MIMO selective block (``urban_canyon_multiue_mimo``)
+       which does not materialize ``attack="null"`` shards; the
+       PEER_REVIEW.md note explains this as the
+       ``no_op_strength_anchor`` convention from
+       :mod:`attacks.impact.per_attack_metrics`.
+
+    Strategy 1 is preferred because it is the canonical paired-RNG
+    reference; strategy 2 is the fallback the MIMO block requires.
+    """
+    candidates = _filter_null_candidates(
+        release,
+        spec,
+        target_attack="null",
+        target_strength_value=0.0,
+        target_selective_target_ue_id=None,
+    )
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        raise VignetteLoadError(
+            f"vignette {spec.vignette_id!r}: lockstep null leg "
+            f"(attack=null, strength=0, sel_ue=None) is ambiguous in "
+            f"the v1 manifest -- {len(candidates)} candidates match "
+            f"after applying tier/allocator/traffic/mobility "
+            f"disambiguators. Pin more disambiguators on the spec."
+        )
+    # Strategy 2: same-attack no-op anchor (rank-2 MIMO block).
+    candidates = _filter_null_candidates(
+        release,
+        spec,
+        target_attack=spec.attack,
+        target_strength_value=0.0,
+        target_selective_target_ue_id=spec.selective_target_ue_id,
+    )
+    if len(candidates) == 1:
+        return candidates[0]
+    if not candidates:
+        raise VignetteLoadError(
+            f"vignette {spec.vignette_id!r}: no null leg found. "
+            f"Tried lockstep null (attack=null) and same-attack no-op "
+            f"anchor (attack={spec.attack!r}, strength=0); neither "
+            f"resolves. Verify the v1 release carries the expected "
+            f"no-op anchor for this cell."
+        )
+    raise VignetteLoadError(
+        f"vignette {spec.vignette_id!r}: same-attack no-op anchor "
+        f"(attack={spec.attack!r}, strength=0, "
+        f"sel_ue={spec.selective_target_ue_id!r}) is ambiguous in the "
+        f"v1 manifest -- {len(candidates)} candidates match after "
+        f"applying tier/allocator/traffic/mobility disambiguators. "
+        f"Pin more disambiguators on the spec."
+    )
+
+
+def _maybe_filter_by_ue(
+    columns: dict[str, np.ndarray],
+    *,
+    target_ue_id: int | None,
+    expected_n_slots: int,
+    spec: VignetteSpec,
+    leg_label: str,
+    shard_path: Path,
+) -> dict[str, np.ndarray]:
+    """Down-select a multi-UE-packed shard's rows to one target UE.
+
+    The ``urban_canyon_multiue_mimo`` and ``urban_canyon_multiue``
+    shards emit one HDF5 row per ``(slot, UE)`` tuple. The manifest's
+    ``slot_count`` describes per-UE slots; the actual array length is
+    ``slot_count * num_ues``. The Sprint B per-slot predicates demand
+    one row per slot, so for multi-UE shards we filter rows by
+    ``ue_id == spec.selective_target_ue_id`` here -- mirroring the
+    convention in :mod:`attacks.impact.jain_fairness` (``mask =
+    ue_id == u``).
+
+    Single-UE shards (length already equals ``expected_n_slots``) are
+    returned unchanged.
+
+    Raises
+    ------
+    VignetteLoadError
+        * Length disagrees with ``expected_n_slots`` and the spec
+          has no ``selective_target_ue_id`` to disambiguate the
+          per-UE slice (lockstep multi-UE; not in the v1 vignette
+          set, so not expected to fire).
+        * Length disagrees and the shard has no ``ue_id`` column.
+        * No rows match ``ue_id == target_ue_id``.
+        * After filtering, length still disagrees with
+          ``expected_n_slots`` -- which would indicate a shard whose
+          per-UE row count is not uniform.
+    """
+    if "mcs" not in columns:
+        # Downstream length verification will produce a directed
+        # error; do not synthesize a second one here.
+        return columns
+    actual_n = int(columns["mcs"].shape[0])
+    if actual_n == expected_n_slots:
+        return columns
+
+    if target_ue_id is None:
+        raise VignetteLoadError(
+            f"vignette {spec.vignette_id!r}: {leg_label} leg shard at "
+            f"{shard_path!s} has {actual_n} rows but manifest "
+            f"slot_count={expected_n_slots} and the spec has no "
+            f"selective_target_ue_id to disambiguate the per-UE slice. "
+            f"Lockstep multi-UE vignettes are not yet supported; pin a "
+            f"selective_target_ue_id."
+        )
+    if "ue_id" not in columns:
+        raise VignetteLoadError(
+            f"vignette {spec.vignette_id!r}: {leg_label} leg shard at "
+            f"{shard_path!s} has {actual_n} rows (expected "
+            f"{expected_n_slots}) but no 'ue_id' column. Cannot "
+            f"filter to a per-UE slice."
+        )
+
+    ue_id_col = columns["ue_id"]
+    mask = ue_id_col == int(target_ue_id)
+    if not bool(np.any(mask)):
+        available = sorted({int(x) for x in ue_id_col.tolist()})
+        raise VignetteLoadError(
+            f"vignette {spec.vignette_id!r}: {leg_label} leg shard at "
+            f"{shard_path!s} has no rows for ue_id={target_ue_id!r}; "
+            f"available ue_ids are {available!r}."
+        )
+
+    filtered = {name: arr[mask] for name, arr in columns.items()}
+    filtered_n = int(filtered["mcs"].shape[0])
+    if filtered_n != expected_n_slots:
+        raise VignetteLoadError(
+            f"vignette {spec.vignette_id!r}: {leg_label} leg shard at "
+            f"{shard_path!s} after ue_id={target_ue_id} filtering has "
+            f"{filtered_n} rows, expected {expected_n_slots}. Per-UE "
+            f"row count is non-uniform; this indicates a shard defect."
+        )
+    return filtered
+
+
 def _find_singleton_pair(
     release: FrozenRelease,
     spec: VignetteSpec,
+    *,
+    n_slots_expected: int,
 ) -> PairedLegResult:
-    """Return the (null, attacked) :class:`PairedLegResult` whose
-    seed matches the spec.
+    """Return the ``(null, attacked)`` :class:`PairedLegResult` for
+    one vignette.
 
-    Uses :func:`iter_paired_legs` to drive the lookup so the
-    upstream RNG-shared paired-leg contract is preserved. The
-    iterator returns every seed where both legs exist for the
-    (channel, attack, baseline, strength) cell; this helper
-    filters down to the spec's exact seed.
+    Resolves both legs directly via
+    :func:`vignette_registry.find_vignette_scenario_entry` (for the
+    attacked leg) and :func:`_find_null_scenario_entry` (for the
+    null leg). Disambiguators ``tier`` / ``allocator`` / ``traffic``
+    / ``mobility`` are applied to both legs identically so the
+    paired-RNG contract (Phase 2 Sprint 5) is preserved across the
+    v1 cube's cross-cuts.
 
-    Selective-attacker handling
-    ---------------------------
-    ``iter_paired_legs`` does not filter by
-    ``selective_target_ue_id``. For multi-UE selective-attacker
-    specs, the iterator may yield more than one entry per seed
-    (one per target UE). This helper post-filters by re-reading
-    the attacked-leg shard path and matching against the
-    spec-resolved entry's path.
+    For multi-UE-packed shards (one HDF5 row per ``(slot, UE)``
+    tuple), :func:`_maybe_filter_by_ue` slices both legs' columns
+    down to the spec's ``selective_target_ue_id`` so the per-slot
+    predicates see one row per slot.
+
+    This bypasses :func:`attacks.impact.replay.iter_paired_legs`,
+    whose ``setdefault``-based seed bucketing collapses the v1
+    tier/traffic/mobility cross-cut to a single arbitrary entry per
+    seed and can therefore pair a Tier-A null leg with a Tier-B
+    attacked leg.
     """
-    spec_entry = find_vignette_scenario_entry(release, spec)
-    spec_path = release.resolve_shard_path(spec_entry)
-
-    matches: list[PairedLegResult] = []
-    for pair in iter_paired_legs(
-        release,
+    attacked_entry = find_vignette_scenario_entry(release, spec)
+    null_entry = _find_null_scenario_entry(release, spec)
+    attacked_path = release.resolve_shard_path(attacked_entry)
+    null_path = release.resolve_shard_path(null_entry)
+    if not attacked_path.is_file():
+        raise VignetteLoadError(
+            f"vignette {spec.vignette_id!r}: attacked-leg shard not "
+            f"found at {attacked_path!s}. The release index points to "
+            f"a shard that is missing on disk; rerun 'git lfs pull'."
+        )
+    if not null_path.is_file():
+        raise VignetteLoadError(
+            f"vignette {spec.vignette_id!r}: null-leg shard not found "
+            f"at {null_path!s}. The release index points to a shard "
+            f"that is missing on disk; rerun 'git lfs pull'."
+        )
+    null_columns = _maybe_filter_by_ue(
+        _load_shard_columns(null_path),
+        target_ue_id=spec.selective_target_ue_id,
+        expected_n_slots=n_slots_expected,
+        spec=spec,
+        leg_label="null",
+        shard_path=null_path,
+    )
+    attacked_columns = _maybe_filter_by_ue(
+        _load_shard_columns(attacked_path),
+        target_ue_id=spec.selective_target_ue_id,
+        expected_n_slots=n_slots_expected,
+        spec=spec,
+        leg_label="attacked",
+        shard_path=attacked_path,
+    )
+    return PairedLegResult(
         channel=spec.channel,
-        attack=spec.attack,
         baseline=spec.baseline,
-        strength_value=float(spec.strength_value),
-    ):
-        if int(pair.seed) != int(spec.seed):
-            continue
-        # Selective-attacker post-filter: only retain the pair
-        # whose attacked-leg path matches the spec-resolved
-        # manifest entry. For single-UE / lockstep specs the
-        # spec-resolved entry is the only one with that seed,
-        # so this is a no-op.
-        if pair.attacked_shard_path != spec_path:
-            continue
-        matches.append(pair)
-
-    if not matches:
-        raise VignetteLoadError(
-            f"vignette {spec.vignette_id!r}: no paired-leg result for "
-            f"seed={spec.seed!r} after resolving the manifest entry. "
-            f"This usually means the null-leg shard is missing on "
-            f"disk; check the v1 archive checkout."
-        )
-    if len(matches) > 1:
-        raise VignetteLoadError(
-            f"vignette {spec.vignette_id!r}: ambiguous paired-leg result "
-            f"({len(matches)} matches). The shard-path filter should "
-            f"force a singleton; this indicates the iterator yielded "
-            f"the same attacked path twice (manifest defect)."
-        )
-    return matches[0]
+        seed=int(spec.seed),
+        attack=spec.attack,
+        null_columns=null_columns,
+        attacked_columns=attacked_columns,
+        null_shard_path=null_path,
+        attacked_shard_path=attacked_path,
+    )
 
 
 def _verify_leg_lengths(
@@ -390,7 +633,7 @@ def load_vignette_pair(
         materialize both legs.
     """
     n_slots = _resolve_n_slots(release, spec)
-    pair = _find_singleton_pair(release, spec)
+    pair = _find_singleton_pair(release, spec, n_slots_expected=n_slots)
     _verify_leg_lengths(spec, pair, n_slots)
 
     if urllc_deadline_window_interpretation_s is None:

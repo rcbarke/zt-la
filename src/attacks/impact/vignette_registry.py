@@ -57,6 +57,7 @@ from attacks.impact.replay import FrozenRelease
 
 __all__ = [
     "EXPECTED_SCHEMA_MAJOR",
+    "OPTIONAL_VIGNETTE_FIELDS",
     "REQUIRED_VIGNETTE_FIELDS",
     "VignetteRegistryCellError",
     "VignetteRegistryClaimError",
@@ -96,8 +97,39 @@ REQUIRED_VIGNETTE_FIELDS: frozenset[str] = frozenset(
     }
 )
 """Every field a :class:`VignetteSpec` requires. Extra fields
-beyond this set raise a format error so a typo cannot silently
-ignore a setting."""
+beyond this set (and :data:`OPTIONAL_VIGNETTE_FIELDS`) raise a
+format error so a typo cannot silently ignore a setting."""
+
+
+OPTIONAL_VIGNETTE_FIELDS: frozenset[str] = frozenset(
+    {
+        "tier",
+        "allocator",
+        "traffic",
+        "mobility",
+        "operator_params",
+    }
+)
+"""Optional disambiguator fields. The v1 cube has scenarios that
+share ``(channel, attack, strength_field, strength_value,
+baseline, seed, selective_target_ue_id)`` but differ in
+``tier`` (A vs B), ``allocator`` (pf vs round_robin on multi-UE),
+``traffic`` (urllc_low_rate_udp vs embb_saturating in Tier-A
+SISO), ``mobility`` (stationary vs mobile_3kmh in Tier-A SISO),
+or in operator-specific parameter axes that appear directly in
+``scenario_tuple`` (``oscillatory_period_slots`` for the
+oscillatory family, ``targeted_tail_predicate_k`` for the
+targeted_tail family, future families likewise). Each spec may
+pin any subset of these to force a unique manifest match; the
+matcher applies each non-``None`` filter in turn. Specs that pin
+none of them rely on the underlying cell being unambiguous (true
+for synthetic test releases; usually false on the production v1
+release).
+
+The ``operator_params`` field is a free-form dict whose keys are
+scenario_tuple field names and whose values are the matching
+target. This lets future operator-specific axes piggy-back on the
+disambiguator mechanism without a YAML-schema bump."""
 
 
 _STRENGTH_TOL: float = 1e-9
@@ -203,6 +235,21 @@ class VignetteSpec:
     predicate_params: dict[str, Any] = field(default_factory=dict)
     caption_short: str = ""
     supplementary: bool = False
+    # ---- Phase ASR Analysis Sprint B disambiguators ---------------
+    # The v1 cube has scenarios that share the selector tuple above
+    # but differ in tier (A vs B), allocator (pf vs round_robin on
+    # multi-UE), traffic (urllc_low_rate_udp vs embb_saturating in
+    # Tier-A SISO), or mobility (stationary vs mobile_3kmh in Tier-A
+    # SISO). ``operator_params`` is a free-form dict for additional
+    # operator-specific axes inside ``scenario_tuple`` (e.g.
+    # ``oscillatory_period_slots``, ``targeted_tail_predicate_k``).
+    # Each spec field is applied as a filter only when non-None /
+    # non-empty.
+    tier: str | None = None
+    allocator: str | None = None
+    traffic: str | None = None
+    mobility: str | None = None
+    operator_params: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         """JSON-serializable representation. Used by the Sprint B
@@ -227,6 +274,11 @@ class VignetteSpec:
             "predicate_params": _jsonable_predicate_params(self.predicate_params),
             "caption_short": str(self.caption_short),
             "supplementary": bool(self.supplementary),
+            "tier": None if self.tier is None else str(self.tier),
+            "allocator": None if self.allocator is None else str(self.allocator),
+            "traffic": None if self.traffic is None else str(self.traffic),
+            "mobility": None if self.mobility is None else str(self.mobility),
+            "operator_params": _jsonable_predicate_params(self.operator_params),
         }
 
 
@@ -334,7 +386,7 @@ def _parse_vignette_entry(
         )
     keys = set(raw.keys())
     missing = REQUIRED_VIGNETTE_FIELDS - keys
-    extra = keys - REQUIRED_VIGNETTE_FIELDS
+    extra = keys - REQUIRED_VIGNETTE_FIELDS - OPTIONAL_VIGNETTE_FIELDS
     if missing or extra:
         problems: list[str] = []
         if missing:
@@ -430,6 +482,41 @@ def _parse_vignette_entry(
     caption_short = _opt_str("caption_short") or ""
     supplementary = _require_bool("supplementary")
 
+    # Optional disambiguator fields (Sprint B). Each is read with
+    # ``raw.get`` rather than ``raw[name]`` so an omitted YAML key
+    # falls through cleanly to None; an explicit ``null`` is also
+    # treated as "do not filter on this field".
+    def _opt_str_with_default(field_name: str) -> str | None:
+        v = raw.get(field_name)
+        if v is None:
+            return None
+        if not isinstance(v, str):
+            raise VignetteRegistryFormatError(
+                f"vignettes[{index}].{field_name} in {source} must be a "
+                f"string or null; got {type(v).__name__}"
+            )
+        return v
+
+    tier = _opt_str_with_default("tier")
+    allocator = _opt_str_with_default("allocator")
+    traffic = _opt_str_with_default("traffic")
+    mobility = _opt_str_with_default("mobility")
+
+    # operator_params: optional dict for operator-specific
+    # scenario_tuple axes (e.g. oscillatory_period_slots,
+    # targeted_tail_predicate_k). Empty/missing means "no extra
+    # filter".
+    raw_op_params = raw.get("operator_params")
+    if raw_op_params is None:
+        operator_params: dict[str, Any] = {}
+    elif isinstance(raw_op_params, dict):
+        operator_params = _jsonable_predicate_params(raw_op_params)
+    else:
+        raise VignetteRegistryFormatError(
+            f"vignettes[{index}].operator_params in {source} must be a "
+            f"mapping or null; got {type(raw_op_params).__name__}"
+        )
+
     return VignetteSpec(
         vignette_id=vignette_id,
         paper_claim_id=paper_claim_id,
@@ -445,6 +532,11 @@ def _parse_vignette_entry(
         predicate_params=predicate_params,
         caption_short=caption_short,
         supplementary=supplementary,
+        tier=tier,
+        allocator=allocator,
+        traffic=traffic,
+        mobility=mobility,
+        operator_params=operator_params,
     )
 
 
@@ -478,6 +570,12 @@ def find_vignette_scenario_entry(
     for entry in release.manifest.get("scenarios", []):
         if entry.get("error") is not None:
             continue
+        # Top-level ``tier`` filter (Phase ASR Analysis Sprint B).
+        # ``tier`` lives on the manifest entry itself, not inside
+        # ``scenario_tuple`` (mirrors the convention in
+        # :mod:`attacks.impact.per_attack_metrics`).
+        if spec.tier is not None and entry.get("tier") != spec.tier:
+            continue
         tup = entry.get("scenario_tuple", {})
         if tup.get("channel") != spec.channel:
             continue
@@ -504,6 +602,31 @@ def find_vignette_scenario_entry(
         sel_norm = None if sel is None else int(sel)
         spec_sel = None if spec.selective_target_ue_id is None else int(spec.selective_target_ue_id)
         if sel_norm != spec_sel:
+            continue
+        # Disambiguator filters (Phase ASR Analysis Sprint B).
+        # ``allocator`` / ``traffic`` / ``mobility`` live inside
+        # ``scenario_tuple``. Each filter applies only when the
+        # spec pins a non-None value.
+        if spec.allocator is not None and tup.get("allocator") != spec.allocator:
+            continue
+        if spec.traffic is not None and tup.get("traffic") != spec.traffic:
+            continue
+        if spec.mobility is not None and tup.get("mobility") != spec.mobility:
+            continue
+        # Operator-specific parameter filters (e.g.
+        # ``oscillatory_period_slots``, ``targeted_tail_predicate_k``).
+        # Each (key, value) pair in ``operator_params`` must match
+        # the same key in ``scenario_tuple``. Applied to the attacked
+        # leg only; the null leg's ``scenario_tuple`` carries ``null``
+        # for these fields by convention, so the null-leg matcher
+        # (:func:`vignette_loader._filter_null_candidates`) does not
+        # apply this filter.
+        op_param_mismatch = False
+        for op_key, op_val in spec.operator_params.items():
+            if tup.get(op_key) != op_val:
+                op_param_mismatch = True
+                break
+        if op_param_mismatch:
             continue
         matches.append(entry)
 

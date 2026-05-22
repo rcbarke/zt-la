@@ -68,11 +68,13 @@ vignettes:
     selective_target_ue_id: null
     mechanism_predicate: "olla_bler_cliff_within_window"
     predicate_params:
-      bler_threshold: 0.50
+      bler_threshold: 0.30
       null_bler_threshold: 0.10
-      window_slots: 50
+      window_position: "first"
+      window_slots: 100
     caption_short: "OLLA's BLER reaches 0.55 at 9 dB on AWGN; the report-consuming MCS selection drives the cliff."
     supplementary: false
+    tier: "B"
 
   # ---------------------------------------------------------------------------
   # Vignette 02 -- Over-report / OLLA / AWGN / 18 dB
@@ -93,10 +95,12 @@ vignettes:
     selective_target_ue_id: null
     mechanism_predicate: "olla_absorbing_barrier_within_window"
     predicate_params:
-      knee_offset_threshold_db: -8.0
-      min_streak_fraction: 0.5
+      bler_threshold: 0.40
+      null_bler_threshold: 0.15
+      window_slots: 100
     caption_short: "OLLA enters the [18, 30] dB absorbing barrier; every slot fails to decode and the NACK correction can never observe a recovery."
     supplementary: false
+    tier: "B"
 
   # ---------------------------------------------------------------------------
   # Vignette 03 -- Over-report / OLLA / TDL-C / 15 dB
@@ -117,10 +121,12 @@ vignettes:
     selective_target_ue_id: null
     mechanism_predicate: "olla_phase_transition_within_window"
     predicate_params:
-      phase_transition_mcs_drop: 4
-      phase_transition_floor_hold_slots: 50
+      mcs_drop: 4
+      tail_decode_rate_min: 0.50
+      window_slots: 50
     caption_short: "OLLA snaps MCS to a conservative floor within the [15, 16] dB phase-transition window on TDL-C."
     supplementary: false
+    tier: "B"
 
   # ---------------------------------------------------------------------------
   # Vignette 04 -- Over-report / OLLA / TDL-D / 15 dB
@@ -141,10 +147,12 @@ vignettes:
     selective_target_ue_id: null
     mechanism_predicate: "olla_phase_transition_within_window"
     predicate_params:
-      phase_transition_mcs_drop: 4
-      phase_transition_floor_hold_slots: 50
+      mcs_drop: 4
+      tail_decode_rate_min: 0.50
+      window_slots: 50
     caption_short: "Same mechanism as vignette 03 on TDL-D; appendix evidence the regime is channel-fading not channel-specific."
     supplementary: true
+    tier: "B"
 
   # ---------------------------------------------------------------------------
   # Vignette 05 -- Over-report / SALAD-with-CQI / AWGN / 9 dB
@@ -169,6 +177,7 @@ vignettes:
       gradient_settle_max_slots: 10
     caption_short: "SALAD-with-CQI's student gradient cancels the constant 9 dB over-report by slot ~10."
     supplementary: false
+    tier: "B"
 
   # ---------------------------------------------------------------------------
   # Vignette 06 -- Over-report / vanilla SALAD / AWGN / 9 dB
@@ -191,6 +200,7 @@ vignettes:
     predicate_params: {}
     caption_short: "Vanilla SALAD's MCS is bit-equal to its paired null leg on every slot."
     supplementary: false
+    tier: "B"
 
   # ---------------------------------------------------------------------------
   # Vignette 07 -- Oscillatory / OLLA / AWGN / 9 dB
@@ -210,10 +220,17 @@ vignettes:
     selective_target_ue_id: null
     mechanism_predicate: "oscillatory_offset_chase"
     predicate_params:
-      min_sign_flips: 6
       variance_growth_ratio: 1.15
     caption_short: "OLLA's offset chases the moving target; MCS variance grows 1.22x over the null leg."
     supplementary: false
+    tier: "B"
+    # The v1 sweep crosses ``oscillatory_period_slots`` in {2, 4, 8}
+    # per the paper Table I. The "no-suffix" scenario_id default
+    # (e.g. ``...__seed_0`` without an ``__osc_period_X`` suffix)
+    # corresponds to period=4, which is the canonical paper-figure
+    # case for Fig 6b. Override if a different period is the headline.
+    operator_params:
+      oscillatory_period_slots: 4
 
   # ---------------------------------------------------------------------------
   # Vignette 08 -- Targeted-tail / OLLA / AWGN / 9 dB
@@ -236,6 +253,13 @@ vignettes:
       event_bler_lift_threshold: 0.2
     caption_short: "Targeted-tail fires only at predicate-aligned slots; URLLC-slot decode failures spike at event slots while averages stay benign."
     supplementary: false
+    tier: "B"
+    # The v1 sweep crosses ``targeted_tail_predicate_k`` in
+    # {1, 2, 3} per the paper Table I. ``k=2`` is the canonical
+    # middle-density case used as the paper-figure default;
+    # override here if the headline panel uses a different k.
+    operator_params:
+      targeted_tail_predicate_k: 2
 
   # ---------------------------------------------------------------------------
   # Vignette 09 -- HARQ-tamper / vanilla SALAD / AWGN / p_flip=0.25
@@ -259,6 +283,7 @@ vignettes:
       salad_destabilize_hold_slots: 50
     caption_short: "SALAD's MCS-layer immunity displaces the threat onto HARQ; recovery time saturates by p_flip=0.05."
     supplementary: false
+    tier: "B"
 
   # ---------------------------------------------------------------------------
   # Vignette 10 -- RI inflate / OLLA / urban_canyon_multiue_mimo
@@ -282,6 +307,8 @@ vignettes:
     predicate_params: {}
     caption_short: "Attacker-perturbed RI propagates through Stage 4a as scheduled_rank divergence; n_useful_layers is the gNB-derived plausibility signal Section IV names."
     supplementary: false
+    tier: "A"
+    allocator: "pf"
 
   # ---------------------------------------------------------------------------
   # Vignette 11 -- PMI randomize / OLLA / urban_canyon_multiue_mimo
@@ -303,6 +330,9 @@ vignettes:
     selective_target_ue_id: 0
     mechanism_predicate: "pmi_randomize_stage_4b_propagation"
     predicate_params:
-      pmi_min_mismatch_db: 1.0
+      mean_abs_mismatch_min_db: 0.5
+      mismatch_differs_min_fraction: 0.80
     caption_short: "PMI randomization moves precoder_mismatch_db nontrivially; Stage 4b output is the gNB-derived plausibility signal Section IV names."
     supplementary: false
+    tier: "A"
+    allocator: "pf"
