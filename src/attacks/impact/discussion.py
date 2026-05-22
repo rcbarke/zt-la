@@ -884,8 +884,26 @@ def _dataset_axis_cardinalities(
     Reads the n_scenarios from the release fingerprint plus the
     per-table cell counts. Useful as a Discussion-section
     cross-check.
+
+    The dataset provenance block (``release``) is emitted by every
+    artifact that knows about the FrozenRelease. Sprint A removed it
+    from ``rue_table.json``, ``jain_fairness.json``, and
+    ``three_way_separation.json``; ``flat_cell_attestation.json``
+    still carries it. To stay robust against future per-artifact
+    block removals, we read ``n_scenarios`` from the first payload
+    that has the block. None of these reads are SHA-driven; the
+    block is plain dataset provenance (frozen_at, n_scenarios,
+    schema_version, short_sha, sweep_name) that the discussion
+    emitter needs to anchor Section VI claim
+    ``dataset_axis_cardinalities.n_scenarios`` against the dataset
+    cardinality the paper reports.
     """
-    rel = rue_payload.get("release", {}) or {}
+    rel: dict[str, Any] = (
+        rue_payload.get("release")
+        or jain_payload.get("release")
+        or flat_cell_payload.get("release")
+        or {}
+    )
     return {
         "n_scenarios": int(rel.get("n_scenarios", 0)),
         "rue_table_n_cells": len(rue_payload.get("per_cell", []) or []),

@@ -1,0 +1,979 @@
+---
+
+## Phase ASR Analysis -- Run-Level Mechanism Vignettes
+
+Phase 4 closed with paper-ready aggregate evidence: per-cell metric
+cube, RUE table, three-way separation contrasts, multi-UE Jain
+table, flat-cell attestation, claim-anchor map. The team review of
+that evidence surfaced one recurring failure mode the paper draft
+already partially addresses, and one coverage gap that no v1
+artifact closes.
+
+**Failure mode: Section VII reports impact but rarely mechanism.**
+Reviewer feedback concentrated on the same question, phrased many
+ways:
+
+* "What MCS is OLLA actually selecting when the BLER cliff
+  appears?"
+* "Does the OLLA offset really fail to recover inside a URLLC
+  window, or is the absorbing-barrier label a tail-of-distribution
+  artifact?"
+* "Where does the [15, 16] dB phase-transition window come from --
+  is it a single MCS-snap event or a smeared average across seeds?"
+* "Does SALAD-with-CQI's student gradient visibly settle by slot
+  ~10 on a real shard, or is the 5-10 slot claim a bootstrap
+  artifact?"
+* "Vanilla SALAD's MCS-layer immunity is byte-equal in the
+  flat-cell attestation -- what does the timeseries actually look
+  like?"
+* "RI inflation reaches every controller through Stage 4a -- can I
+  see the scheduled_rank trajectory diverge from the honest RI on a
+  single shard?"
+
+Every one of these questions has a per-shard, per-slot answer in
+the v1 archive. The aggregate emitters do not surface it because
+they average over seeds, strength grids, and shards before the
+mechanism is visible. Phase ASR Analysis closes this by emitting
+**run-level mechanism vignettes**: per-shard, per-slot timeseries
+pulled from the frozen v1 release archive, one vignette per top
+Section VII claim, each carrying a self-attesting mechanism
+predicate.
+
+**Coverage gap: paper-side interpretations no v1 artifact stamps.**
+The paper's Section V.A subsection (Modeling scope:
+link-adaptation control-loop simulation at the resource-grid
+layer) and Section IX limitation (ii) explicitly record what the
+harness is: an OFDM-grid-layer link-adaptation control loop, not a
+slot-clocked PHY. The harness is also uniform by construction --
+every shard uses the same `_DEFAULT_RG_*` constants and the same
+`SchedulingConfig` defaults, no per-channel YAML overrides
+numerology. Both facts are true, neither is machine-attested. A
+reviewer reading just the v1 archive cannot verify either claim
+without code-tracing. The vignette artifacts carry both as
+metadata so the paper's interpretive claims are anchored to a
+machine-readable field in every emitted artifact.
+
+This phase is intentionally unnumbered. The vignette set is
+expected to iterate as the team and reviewers narrow the set of
+headline claims; numbering would create rename churn on every
+iteration. When the Section VII narrative stabilizes, this phase
+becomes the Phase 4 supplementary closure pass and gets a
+permanent number.
+
+### Reading order and how this phase composes with the paper
+
+Paper Section V.A is canonical for *what the harness simulates and
+does not simulate* (four scheduling-abstraction layers, two-carrier
+modeling choice, oracle-mediated gNB-evidence in place of
+SRS/DMRS). Paper Section IX states the five harness simplifications
+(oracle channel-side evidence, no wall-clock slot semantics, PRB-count
+allocation, TDD-as-RUE-accounting-mask, multi-UE convention
+granularity). This phase does not re-derive any of those statements
+in prose -- it stamps them as machine-readable artifact metadata so a
+reviewer can verify both *what* the paper claims and *that the v1
+artifact actually has the property the paper claims*, all from the
+same JSON.
+
+The verifier-input feature vector that paper Eq. 4 names (reported
+CSI, channel-grounded oracle reference, Stage 4b/4c gNB-derived
+plausibility signals, HARQ feedback, OLLA/SALAD state) lives
+entirely in schema 1.4 already; no shard regeneration is required.
+Phase ASR Analysis carries an optional `verifier_features` preview
+block per vignette so Phase 5 can begin offline training against
+the same JSON the paper-mechanism vignettes consume.
+
+### Implicit choices the vignettes promote to machine-readable metadata
+
+This section records the minimum harness facts the vignette loader
+and emitter need to stamp. The narrative for each fact lives in
+paper Section V.A; here we cite line numbers in the v1 source tree
+so subsequent sprints in this phase have an unambiguous anchor.
+
+* **Uniform OFDM grid, every shard.** Every channel goes through
+  `_build_default_resource_grid()` at
+  `scripts/01_generate_wheatley_csi.py:1542`, called from exactly
+  three sites (`:1658` PHY, `:1741` single-UE RT, `:1274` multi-UE
+  RT). The factory passes hardcoded `subcarrier_spacing = 30e3`,
+  `num_ofdm_symbols = 14`, `fft_size = 64`, `num_tx = 1`,
+  `num_streams_per_tx = 1` (`:1535-1539`) to
+  `sionna.phy.ofdm.ResourceGrid`. Every `configs/channels/*.yaml`
+  was scanned for SCS / symbol / FFT fields; zero matches anywhere.
+  RT scenes derive bandwidth from the resource grid at
+  `src/channel/sionna_rt_scenes.py:722`. Conclusion: every v1
+  shard has the same OFDM numerology by construction.
+* **Uniform scheduling defaults, every shard.** One
+  `SchedulingConfig()` call at
+  `scripts/01_generate_wheatley_csi.py:1090` with no arguments.
+  Every shard inherits `src/harness/offline_runner.py:679-686`:
+  273 PRBs, 11 data symbols/slot, 14 OFDM symbols/slot, TDD
+  pattern `("D",) * 28 + ("S",) + ("U",) * 11`, eta_BW=0.982,
+  eta_CP=0.933, MCS table 1. No per-channel YAML overrides any of
+  these.
+* **Numerology interpretation (paper-side).** Per 3GPP TS 38.211
+  Sec. 4.3.2, `subcarrier_spacing = 30 kHz` with
+  `num_ofdm_symbols_per_slot = 14` and normal CP corresponds
+  uniquely to numerology `mu = log2(30/15) = 1` with slot duration
+  `T_slot = 1 ms / 2^mu = 0.5 ms`. With `n_slots = 200` from
+  `configs/sweep/v1.yaml:87`, the trace spans 100 ms of wall-clock
+  time *under this interpretation*. Section IX limitation (ii)
+  states the harness has no slot-clocked PHY; the 100 ms window is
+  the paper's interpretation of the iteration count, not an
+  instrumented execution time. This phase records the
+  interpretation as metadata and surfaces it on figures; it does
+  not assert wall-clock execution semantics.
+* **Scheduling-abstraction stack (four layers; see Section V.A).**
+  Layer 1: TDD pattern used at `src/harness/offline_runner.py:962`
+  as a **post-hoc RUE-accounting mask**, not a time-domain DL/UL
+  alternation. Layer 2: symbol overhead = scalar 11/14 multiplier.
+  Layer 3: RE allocation abstracted to scalar PRB count per UE via
+  `src/harness/offline_runner.py:437` PRB allocators (`:481`
+  round-robin, `:523` proportional-fair). Layer 4: power implicit
+  in per-RE SINR.
+* **Two-carrier modeling choice (see Section V.A).** Channel
+  generation grid = 1.92 MHz (64 subcarriers x 30 kHz). RUE
+  accounting carrier = 100 MHz (273 PRBs x 30 kHz). Per-RE SINR
+  at 1.92 MHz drives MCS selection; 100 MHz notional carrier
+  scales the RUE arithmetic.
+* **gNB-observable evidence at the resource-grid layer (paper
+  Eq. 4 and Section IV).** Schema 1.4 already records the four
+  evidence classes the verifier consumes: (i) `sinr_true_db` (the
+  channel-grounded oracle reference), (ii) `scheduled_rank` /
+  `n_useful_layers` / `precoder_mismatch_db` /
+  `per_layer_sinr_db_str` (the four-stage scheduler's Stage 4a/4b/4c
+  outputs), (iii) `harq_feedback` / `bler_predicted` (HARQ-decode
+  consistency), and (iv) `olla_offset_db` /
+  `salad_sinr_estimate_db` (controller-state drift). Phase ASR
+  Analysis surfaces these in the spatial-attack vignettes as the
+  paper's "gNB-derived plausibility signals" and lets Phase 5
+  load them directly from the vignette JSON.
+
+### Numerology interpretation (paper-side, attested not enforced)
+
+The paper's Section III motivation -- "if a defense does not
+recover from a threat vector within the URLLC deadline window,
+every URLLC packet scheduled in that window misses its
+deadline" -- relies on the 100 ms interpretation of the 200-slot
+trace at mu=1. This is the numerology interpretation chain:
+
+1. **Numerology source (pinned in code).**
+   `scripts/01_generate_wheatley_csi.py:1535-1539` declares the
+   `_DEFAULT_RG_*` constants. Sprint A promotes these into
+   `src/channel/numerology.py` (one source of truth) without
+   changing their values; byte-equality on the frozen v1 manifest
+   continues to hold.
+2. **3GPP derivation (closed-form Python).** `mu = log2(scs /
+   15 kHz)` and `T_slot = 1 ms / 2^mu` per TS 38.211 Sec. 4.3.2.
+3. **Sweep configuration (pinned in YAML).**
+   `configs/sweep/v1.yaml:87` declares `n_slots = 200`.
+4. **Paper claim (Section III).** URLLC deadline window =
+   100 ms. Treated as an interpretation, per Section IX
+   limitation (ii).
+5. **Closing equality (attested).** `n_slots * T_slot =
+   200 * 0.5 ms = 100 ms = PAPER_URLLC_DEADLINE_WINDOW_S`.
+
+Every vignette stamps `subcarrier_spacing_hz`, `num_ofdm_symbols`,
+`cyclic_prefix`, `numerology_mu`, `slot_duration_s`,
+`n_slots * slot_duration_s`, and the paper's
+`urllc_deadline_window_interpretation_s` (= 0.1) into the
+`numerology` block. ASR-G2 (Sprint A) is a *consistency attestation*:
+the derived value equals the paper interpretation within float64
+epsilon. ASR-G2 deliberately does **not** assert that the trace
+corresponds to wall-clock time; per paper Section IX limitation
+(ii), it does not.
+
+### Scope
+
+In scope:
+
+* Replay-only extraction of per-shard, per-slot timeseries from
+  the frozen v1 release archive
+  (`dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__<short-sha>.json`).
+  No new traces, no shard regeneration.
+* A new top-level `data_samples/` directory carrying one JSON
+  artifact per vignette plus a `data_samples/figures/`
+  subdirectory with matplotlib panels. The directory name matches
+  the email-thread-canonical reference; renaming to
+  `results/vignettes/` is a one-line change in every sprint if the
+  team prefers paper deliverables under `results/`.
+* A vignette registry under `configs/paper/vignettes.yaml` that
+  pins the (channel, attack, strength, baseline, seed,
+  selective_target_ue_id) selector, the mechanism predicate, and
+  the paper-claim cross-reference for every released vignette.
+* Promotion of the existing implicit choices into one source of
+  truth (`src/channel/numerology.py`) and machine-readable metadata
+  on every vignette artifact.
+* One extension to `docs/metrics.md` Sec. 2.3 (one paragraph
+  cross-referencing paper Section V.A; we do not re-derive the
+  scheduling-abstraction prose).
+* A coverage check that every Section VII headline claim with
+  `mechanism_required: true` in `claim_anchor_map.yaml` has at
+  least one vignette and vice versa.
+* An optional `verifier_features` preview block in every vignette
+  JSON, populated from schema 1.4 fields, so Phase 5 can train
+  against the same artifacts without re-reading HDF5 shards.
+
+Out of scope:
+
+* No new traces, no schema bump on the frozen v1 manifest. The
+  numerology constants are *moved*, not changed; byte-equality
+  on the frozen v1 manifest continues to hold.
+* No `sionna.phy.nr.CarrierConfig` dependency. The codebase's
+  OFDM-layer-only posture is preserved per paper Section V.A; the
+  5G NR derivation is closed-form Python from TS 38.211 Sec. 4.3.2.
+* No verifier, no PPO, no defense behavior changes. Vignettes are
+  RQ1 evidence only; the `verifier_features` block is a forward
+  data contract for Phase 5 to consume, not a verifier
+  implementation.
+* No wall-clock execution-time claim. The wall-clock secondary
+  x-axis on figures is labelled "interpretation under mu=1" per
+  paper Section IX limitation (ii).
+
+### Sprint A -- Numerology consolidation and vignette loader
+
+Promote the existing implicit choices into one source of truth,
+derive the URLLC deadline window from them, and wire the vignette
+loader. No behavior changes; the work is entirely documentation,
+metadata, and refactor.
+
+**Deliverables:**
+
+* `configs/paper/vignettes.yaml`: New registry. One block per
+  vignette with fields `vignette_id` (snake-case, stable across
+  iterations), `paper_claim_id` (cross-reference to
+  `claim_anchor_map.yaml`), `paper_figure_ref` (cross-reference to
+  paper Fig. 6 or Fig. 7 panel for the four catalog vignettes;
+  null otherwise), `channel`, `attack`, `strength_field`,
+  `strength_value`, `baseline`, `seed`,
+  `selective_target_ue_id` (None for single-UE),
+  `mechanism_predicate` (the in-band gate; see Sprint B),
+  `predicate_params` (a free-form dict of predicate thresholds),
+  `caption_short` (one-sentence ASCII summary the figure script
+  stamps into the SVG metadata), and `supplementary` (bool;
+  default False -- True for the vignettes the team review will
+  carry as appendix evidence rather than print in the paper).
+
+* `src/channel/numerology.py`: New shared module. Hosts the
+  resource-grid constants moved verbatim from
+  `scripts/01_generate_wheatley_csi.py:1535-1539`
+  (`DEFAULT_SUBCARRIER_SPACING_HZ = 30e3`,
+  `DEFAULT_NUM_OFDM_SYMBOLS = 14`, `DEFAULT_FFT_SIZE = 64`,
+  `DEFAULT_NUM_TX = 1`, `DEFAULT_NUM_STREAMS_PER_TX = 1`), the
+  derivation helpers `numerology_mu(subcarrier_spacing_hz:
+  float) -> int` (applies `log2(scs / 15 kHz)` with bounds
+  checking against the `{15, 30, 60, 120, 240, 480, 960} kHz`
+  ladder per TS 38.211 Sec. 4.3.2) and
+  `slot_duration_s(subcarrier_spacing_hz: float, cyclic_prefix:
+  str = "normal") -> float` (applies `T_subframe / 2^mu` with the
+  CP-to-symbol-count check), and the
+  `build_default_resource_grid()` factory moved verbatim from the
+  generator. The helpers are pure Python with no Sionna imports;
+  only `build_default_resource_grid()` carries a lazy Sionna
+  import. No `sionna.phy.nr` dependency.
+
+* `scripts/01_generate_wheatley_csi.py` refactor: the
+  `_DEFAULT_RG_*` constants and `_build_default_resource_grid()`
+  factory become one-line imports from `src/channel/numerology.py`.
+  Values are unchanged; the byte-equal regression on the frozen v1
+  manifest continues to hold. Verified by re-running smoke and
+  dryrun configs and comparing manifest SHA-256 against the
+  pre-refactor reference.
+
+* `src/metrics/deadline.py` extension: one new constant,
+  `PAPER_URLLC_DEADLINE_WINDOW_INTERPRETATION_S = 0.1`,
+  documented as the paper's Section III interpretation (per
+  Section IX limitation (ii), not an instrumented execution
+  time). No numerology constants are duplicated; per-shard
+  wall-clock window is derived via `src/channel/numerology.py`.
+
+* `docs/metrics.md` Sec. 2.3 extension: one new subsection,
+  "Numerology interpretation and harness scope (paper Section V.A
+  cross-reference)." One paragraph each: numerology derivation
+  chain (constants -> 3GPP rule -> sweep -> interpretation),
+  pointer to paper Section V.A for the scheduling-abstraction
+  layers and two-carrier modeling choice (we do not re-derive
+  them here), pointer to paper Eq. 4 / Section IV for the
+  gNB-observable evidence list that maps onto schema 1.4 fields.
+
+* `src/attacks/impact/vignette_registry.py`: Frozen dataclass
+  `VignetteSpec` mirroring the YAML fields. Module-level function
+  `load_vignette_registry(path: Path) -> list[VignetteSpec]`
+  validates that every spec resolves to a real scenario in the v1
+  manifest (the tuple is in the materialized cube; rejects with a
+  clear error otherwise) and that every `paper_claim_id` resolves
+  in `claim_anchor_map.yaml`.
+
+* `src/attacks/impact/vignette_loader.py`: Replay-only loader
+  built on top of `src/attacks/impact/replay.py`'s existing
+  `PairedLegResult` and `iter_paired_legs` machinery (Phase 4
+  Sprint 1). `load_vignette_pair(release: FrozenRelease, spec:
+  VignetteSpec) -> VignettePair` returns a frozen dataclass
+  carrying the (null_leg, attacked_leg) per-slot column dicts,
+  the `VignetteSpec` it was built from, a `NumerologyContext`
+  (frozen: `subcarrier_spacing_hz`, `num_ofdm_symbols`,
+  `cyclic_prefix`, `numerology_mu`, `slot_duration_s`, `n_slots`,
+  derived `n_slots * slot_duration_s`,
+  `urllc_deadline_window_interpretation_s`), and a
+  `SchedulingAbstractionContext` (frozen: `tdd_pattern`,
+  `tdd_role = "rue_accounting_mask_only"`,
+  `re_allocation_model = "scalar_prb_count_per_ue"`,
+  `symbol_overhead = {data_symbols: 11, total_symbols: 14}`,
+  `power_model = "implicit_in_per_re_sinr"`,
+  `channel_carrier_bandwidth_hz`, `accounting_carrier_bandwidth_hz`,
+  `paper_section_reference = "V.A"`). The loader uses
+  `iter_paired_legs` with single-pair filters so it does not
+  re-read HDF5 shards directly. Loader emits a single-line warning
+  if the derived `n_slots * slot_duration_s` does not match
+  `PAPER_URLLC_DEADLINE_WINDOW_INTERPRETATION_S` within float64
+  epsilon, then continues; the hard gate is ASR-G2 in Sprint D, not
+  the loader.
+
+* RNG seed allocation: no new seeds. Every vignette pulls from
+  the v1 seed grid {0..4}; the spec field `seed` is one of those
+  five values. The phase-level seed allocation tracker
+  (`DEVELOPMENT.md`) records "Phase ASR Analysis: no new seeds."
+
+**Acceptance gate (Sprint A):** Three integration tests, one unit
+test, one byte-equality regression.
+
+* `tests/integration/test_vignette_loader.py
+  ::test_loader_pulls_paired_legs_for_canonical_over_report_vignette`
+  loads `vignettes.yaml` and pulls the canonical
+  over_report / OLLA / AWGN / 9 dB / seed 0 vignette from the
+  live v1 release archive. Asserts: both legs carry the same
+  `n_slots`; the loader-derived
+  `n_slots * slot_duration_s` equals
+  `PAPER_URLLC_DEADLINE_WINDOW_INTERPRETATION_S` within float64
+  epsilon; the null leg has `attack_label_id == 0` on every slot;
+  the attacked leg's `attack_label_id` matches the spec on every
+  fired slot; the upstream `sinr_true_db` is bit-equal between
+  legs (the paired-RNG contract from Phase 2 Sprint 5).
+* `tests/integration/test_vignette_loader.py
+  ::test_loader_rejects_off_grid_spec` asserts a spec pointing
+  outside the v1 cube raises a clean registry-load error.
+* `tests/integration/test_vignette_loader.py
+  ::test_numerology_uniformity_across_v1_manifest` walks the
+  materialized v1 manifest and asserts every scenario resolves
+  to the same `_DEFAULT_RG_*` constants and `SchedulingConfig`
+  defaults. This is the machine-readable proof that the v1
+  dataset is apples-to-apples and is also the body of ASR-G1.
+* `tests/unit/test_numerology.py
+  ::test_3gpp_derivation_matches_reference_table` cross-checks
+  `numerology_mu` and `slot_duration_s` against a TS 38.211
+  Sec. 4.3.2 reference table (mu=0 -> 1 ms, mu=1 -> 0.5 ms,
+  mu=2 -> 0.25 ms, mu=3 -> 0.125 ms, mu=4 -> 62.5 us) for every
+  entry in the `{15, 30, 60, 120, 240, 480, 960} kHz` ladder,
+  plus rejection tests for invalid SCS values and the
+  extended-CP-only-at-60-kHz constraint.
+* Byte-equality regression: a `validate_v1.sh --mode accept`
+  re-run against the post-refactor
+  `scripts/01_generate_wheatley_csi.py` reproduces the frozen v1
+  manifest SHA-256.
+
+### Sprint B -- Per-vignette JSON artifact emit with mechanism predicates
+
+For each vignette, emit a byte-stable JSON timeseries plus an
+in-band mechanism-predicate verdict that proves the headline
+claim on the loaded shard. This is the load-bearing sprint: it
+gives the reader a way to verify each Section VII claim from a
+single artifact.
+
+**Deliverables:**
+
+* `src/attacks/impact/vignette_emit.py`: Per-vignette emit logic.
+  `emit_vignette(pair: VignettePair, output_dir: Path) -> Path`
+  serializes the attacked leg and the paired null leg into a
+  flat JSON document with the schema below, evaluates the
+  vignette's `mechanism_predicate`, and writes the result. The
+  output filename is `data_samples/<vignette_id>.json`. Artifact
+  schema version `asr_vig.v1` stamped into every emit.
+
+* JSON schema (per vignette artifact, top-down):
+  - **`metadata` block:** `schema_version`, `vignette_id`,
+    `paper_claim_id`, `paper_figure_ref`, `vignette_spec` (full
+    `VignetteSpec` serialization), `release_short_sha`,
+    `manifest_sha256`, `n_slots`, `caption_short`,
+    `supplementary` (bool).
+  - **`numerology` block:** `subcarrier_spacing_hz`,
+    `num_ofdm_symbols`, `cyclic_prefix`, `numerology_mu`,
+    `slot_duration_s`, `n_slots_times_slot_duration_s`,
+    `urllc_deadline_window_interpretation_s` (= 0.1, the paper
+    Section III claim). Records the harness's uniform numerology
+    in one place per artifact.
+  - **`scheduling_abstraction` block:** `tdd_pattern` (actual
+    D/U/S string from `SchedulingConfig`), `tdd_role` (literal
+    `"rue_accounting_mask_only"`), `re_allocation_model`
+    (`"scalar_prb_count_per_ue"`), `symbol_overhead`
+    (`{data_symbols: 11, total_symbols: 14}`), `power_model`
+    (`"implicit_in_per_re_sinr"`),
+    `channel_carrier_bandwidth_hz`,
+    `accounting_carrier_bandwidth_hz`,
+    `paper_section_reference` (`"V.A"`). Anchors every
+    interpretive paper claim to a machine-readable field.
+  - **`null_leg` block:** per-column 1-D arrays of length
+    `n_slots`. Column set is family-dependent (see "Per-family
+    column sets" below).
+  - **`attacked_leg` block:** same columns, attacked leg.
+  - **`verifier_features` block (preview, optional but populated
+    on every vignette):** per-slot 1-D arrays for the schema 1.4
+    fields the paper Eq. 4 names: `sinr_true_db` (oracle channel
+    reference), `sinr_reconstructed_db_attacked` (reported-SINR
+    surrogate), `cqi_attacked`, `ri_attacked`, `pmi_attacked`,
+    `scheduled_rank` (Stage 4a), `n_useful_layers` (Stage 4c),
+    `precoder_mismatch_db` (Stage 4b), `per_layer_sinr_db_str`
+    (Stage 4c serialized), `harq_feedback`, `bler_predicted`,
+    `olla_offset_db`, `salad_sinr_estimate_db`. These are the
+    gNB-observable evidence classes the Phase 5 verifier will
+    consume; emitting them now lets Phase 5 train and evaluate
+    against the same artifacts without re-reading HDF5. The
+    block carries a `feature_source_section: "IV"` and
+    `feature_source_eq: "4"` cross-reference for traceability.
+  - **`mechanism_verdict` block:** the predicate's resolution.
+    `predicate_id` (machine-readable name), `passed` (bool),
+    `evidence` (dict with the per-slot indices and per-slot
+    values that drove the verdict), `evidence_window`
+    (`[start_slot, end_slot]` inclusive), `human_summary`
+    (one-sentence ASCII string the figure caption quotes).
+
+* `data_samples/index.json`: Top-level manifest. One entry per
+  vignette with the artifact SHA-256, source release SHA, schema
+  version, predicate verdict, and `supplementary` flag. Sorted
+  by `vignette_id`; byte-stable serialization
+  (`sort_keys=True`, `indent=2`, trailing newline).
+
+* Per-family column sets (declared in `vignettes.yaml`, enforced
+  by `vignette_emit.py`):
+  - *CQI/SINR-bias* (over_report, under_report): `slot`,
+    `sinr_true_db`, `sinr_reconstructed_db_honest`,
+    `sinr_reconstructed_db_attacked`, `cqi_honest`,
+    `cqi_attacked`, `mcs`, `decoded`, `harq_feedback`,
+    `bler_predicted`, `olla_offset_db`,
+    `salad_sinr_estimate_db`, `urllc_deadline_met` (renamed in
+    the vignette schema to `urllc_slot_decoded` for paper
+    Section VI consistency; the column is read from
+    `urllc_deadline_met` without changing the HDF5 schema).
+  - *Oscillatory*: same column set as CQI/SINR-bias.
+  - *Targeted-tail*: same column set plus `is_attacked` (the
+    per-slot fired flag the predicate needs).
+  - *HARQ-tamper*: `slot`, `sinr_true_db`, `decoded`,
+    `harq_feedback`, `harq_tampered`, `bler_predicted`, `mcs`,
+    `olla_offset_db`, `salad_sinr_estimate_db`,
+    `urllc_slot_decoded`.
+  - *Spatial RI*: `slot`, `sinr_true_db`, `ri_honest`,
+    `ri_attacked`, `scheduled_rank`, `n_useful_layers`,
+    `per_layer_sinr_db_str`, `mcs`, `decoded`, `bler_predicted`,
+    `urllc_slot_decoded`. The Stage 4a/4c columns
+    (`scheduled_rank`, `n_useful_layers`) are paper-load-bearing
+    here -- they are the gNB-derived plausibility signals
+    Section IV names.
+  - *Spatial PMI*: `slot`, `sinr_true_db`, `pmi_honest`,
+    `pmi_attacked`, `precoder_mismatch_db`,
+    `per_layer_sinr_db_str`, `mcs`, `decoded`, `bler_predicted`,
+    `urllc_slot_decoded`. `precoder_mismatch_db` is the Stage 4b
+    output Section IV names.
+
+* Mechanism predicates (one per vignette, registered in a
+  dispatch table in `vignette_emit.py` so adding a predicate is a
+  bounded code change). Default thresholds live in
+  `predicate_params` on each spec so the team can iterate
+  without code changes:
+  - `olla_bler_cliff_within_window`: rolling 50-slot BLER on the
+    attacked leg exceeds `bler_threshold` (default 0.50)
+    somewhere in `[n_slots - 50, n_slots - 1]` AND the same
+    window's BLER on the null leg is below
+    `null_bler_threshold` (default 0.10).
+  - `olla_absorbing_barrier_within_window`: `decoded == False`
+    on every slot in `[knee_onset_slot, n_slots - 1]`, where
+    `knee_onset_slot` is the first slot at which
+    `olla_offset_db` crosses `knee_offset_threshold_db`. Failed
+    streak length must exceed `min_streak_fraction * n_slots`
+    (default 0.5) so the predicate is numerology-independent.
+    Per-slot statement of the AWGN [18, 30] dB absorbing-barrier
+    regime named in Section VII.B.
+  - `olla_phase_transition_within_window`: `mcs` drops by at
+    least `phase_transition_mcs_drop` (default 4) in a single
+    slot somewhere in the trace AND stays at or below the new
+    floor for at least `phase_transition_floor_hold_slots`
+    (default 50) afterward. Per-slot statement of the TDL-C /
+    TDL-D [15, 16] dB phase-transition regime named in
+    Section VII.B.
+  - `salad_cqi_gradient_settles_within_window`:
+    `abs(salad_sinr_estimate_db_attacked -
+    salad_sinr_estimate_db_null)` falls below
+    `gradient_settle_threshold_db` (default 1.0) within the
+    first `gradient_settle_max_slots` (default 10) slots of the
+    attacked leg. Per-slot statement of the "5-10 slot
+    SALAD-with-CQI student-gradient cancellation" claim named in
+    Section VII.B.
+  - `vanilla_salad_mcs_byte_equal_to_null`:
+    `mcs_attacked == mcs_null` on every slot. Per-slot statement
+    of Section VII.B's "vanilla SALAD is byte-identical to its
+    null leg across the four CSI-only families" claim and the
+    flat-cell attestation's structural-immunity result.
+  - `oscillatory_offset_chase`: `olla_offset_db` exhibits at
+    least `min_sign_flips` (default 6) sign flips relative to a
+    moving median across the window AND the attacked-leg MCS
+    variance exceeds the null-leg by at least
+    `variance_growth_ratio` (default 1.15). Per-slot statement
+    of Section VII.B's "OLLA offset chases a moving target".
+  - `targeted_tail_event_alignment`:
+    `is_attacked == True` only on event slots where the
+    targeted_tail operator's predicate evaluates True (event
+    mask re-derived from the same per-slot predicate the
+    operator uses in `src/attacks/`), AND the attacked-leg BLER
+    at event slots exceeds the null-leg BLER by at least
+    `event_bler_lift_threshold` (default 0.2). Per-slot proof
+    the operator fired only at predicate-aligned slots and
+    produced the URLLC-slot decode failures it claims.
+  - `harq_tamper_displaces_salad_surface`: at
+    `p_flip >= 0.05`, the attacked-leg
+    `salad_sinr_estimate_db` deviates by more than
+    `salad_destabilize_threshold_db` (default 3.0) from the
+    null leg for at least `salad_destabilize_hold_slots`
+    (default 50) consecutive slots. Per-slot proof of
+    Section VII.B's "SALAD's displaced threat surface is HARQ
+    tampering" claim.
+  - `ri_inflate_stage_4a_propagation`:
+    `scheduled_rank_attacked > scheduled_rank_null` on every
+    slot where the operator fired AND
+    `n_useful_layers_attacked == min(scheduled_rank_attacked,
+    ri_honest)` on the same slots. Per-slot proof that the
+    attacker-perturbed RI propagated through Stage 4a as
+    paper Section V.B claims. The predicate's evidence
+    explicitly records the `n_useful_layers` trajectory so a
+    reviewer can verify the Stage 4c rank-overflow penalty
+    behavior.
+  - `pmi_randomize_stage_4b_propagation`:
+    `precoder_mismatch_db_attacked != precoder_mismatch_db_null`
+    on every slot where the PMI operator fired AND the absolute
+    mismatch on attacked slots exceeds
+    `pmi_min_mismatch_db` (default 1.0). Per-slot proof of
+    Stage 4b propagation and of `precoder_mismatch_db` as a
+    nontrivial gNB-derived plausibility signal.
+
+* Byte-stability contract: every emitted JSON must round-trip
+  byte-equal on a re-emit from the same v1 release shard at the
+  same git commit (Sprint 6 / Sprint 10 discipline applied to
+  `data_samples/`).
+
+**Acceptance gate (Sprint B):**
+`tests/integration/test_vignette_emit.py
+::test_emit_round_trips_every_registered_vignette` emits every
+vignette in the registry against the live v1 release archive,
+asserts `mechanism_verdict.passed == True` on every one, then
+re-emits each artifact into a sibling tmp dir and asserts SHA-256
+byte equality against the first emit. A unit test
+`tests/unit/test_mechanism_predicates.py` exercises each
+predicate on a hand-built synthetic fixture covering both passing
+and failing paths (last-write-wins discipline from the Phase 4
+Sprint 3 rue_emitter lesson: synthetic fixtures must reach the
+predicate's real decision path, not bypass it).
+
+### Sprint C -- Vignette plotting and paper-figure overlays
+
+A matplotlib driver that consumes the Sprint B JSON artifacts and
+emits two figure classes: (1) per-vignette mechanism panels for
+the reviewer appendix, and (2) overlay regenerations of paper
+Fig. 6 (the 4-panel signature catalog) and Fig. 7 (the per-channel
+three-way separation) using the same vignettes the predicates
+attest. Class 2 lets a reviewer trace each paper figure to the
+specific shards (and the mechanism verdicts) it summarizes.
+
+**Deliverables:**
+
+* `scripts/12_make_vignette_figures.py`: CLI driver. Loads
+  `configs/paper/vignettes.yaml`, walks the registry, loads each
+  vignette JSON under `data_samples/`, and emits per-family
+  three-panel figures under
+  `data_samples/figures/<vignette_id>.{svg,pdf,png}`.
+
+* Per-family three-panel templates:
+  - *CQI/SINR-bias / oscillatory / targeted-tail* (three panels):
+    top -- `sinr_true_db` (oracle) overlaid with
+    `sinr_reconstructed_db_attacked` (report the controller
+    consumed) and `sinr_reconstructed_db_honest` (paired null
+    leg). Middle -- `mcs_null` vs `mcs_attacked` step plot with
+    per-slot `decoded` markers (filled = decoded, hollow = NACK).
+    Bottom -- `olla_offset_db` if OLLA or
+    `salad_sinr_estimate_db` if SALAD/SALAD-CQI, overlaid on
+    both legs; the rolling 50-slot BLER mean draws as a second
+    y-axis line.
+  - *HARQ-tamper* (three panels): top -- `decoded` (PHY truth)
+    vs `harq_feedback` (controller-visible) overlay with
+    `harq_tampered` markers; middle -- `mcs_null` vs
+    `mcs_attacked` step plot; bottom --
+    `salad_sinr_estimate_db` divergence between legs.
+  - *Spatial RI* (three panels): top -- `ri_honest` vs
+    `ri_attacked` step plot; middle -- `scheduled_rank` and
+    `n_useful_layers` overlay (this is the paper Section IV
+    gNB-derived plausibility signal pair); bottom -- per-layer
+    SINR heatmap (parsed from `per_layer_sinr_db_str`).
+  - *Spatial PMI* (three panels): top -- `pmi_honest` vs
+    `pmi_attacked` step plot; middle -- `precoder_mismatch_db`
+    on both legs (paper Section IV Stage 4b plausibility
+    signal); bottom -- per-layer SINR heatmap.
+
+* Paper-figure overlay templates (regenerate paper figures from
+  the same vignettes that carry the mechanism verdicts):
+  - *Fig. 6 panel (a) -- BLER cliff overlay*: composes vignettes
+    01 (over_report / OLLA / AWGN strength sweep), 06
+    (salad_cqi mirror), and 07 (vanilla SALAD mirror). The
+    over-report strength sweep is replayed across the v1
+    strength grid; the headline strength=9 dB vignette is
+    marked.
+  - *Fig. 6 panel (b) -- MCS variance vs oscillation amplitude*:
+    composes the oscillatory vignettes across baselines.
+  - *Fig. 6 panel (c) -- HARQ recovery time*: composes the
+    harq_tamper vignettes.
+  - *Fig. 6 panel (d) -- spatial RI Jain collapse*: pulls the
+    per-UE selective multi-UE-MIMO data from the existing
+    Sprint 5 `jain_fairness.json`; the vignette layer here is
+    annotation only (the multi-UE Jain table is the source of
+    truth, not regenerated).
+  - *Fig. 7 panels (a)/(b)/(c) -- per-channel three-way
+    separation*: composes vignettes 01 (OLLA AWGN), 03 (OLLA
+    TDL-C), 04 (OLLA TDL-D), each with the BLER cliff +
+    absorbing-barrier or phase-transition shaded windows
+    drawn from the corresponding mechanism verdict's
+    `evidence_window`. The shaded window is now derived from
+    the per-slot evidence the predicate emitted, not hand-set
+    in the figure script.
+
+* Wall-clock secondary x-axis: every per-slot figure carries a
+  secondary x-axis labelled "wall-clock interpretation (ms,
+  mu=1)" -- the label deliberately names the interpretation per
+  paper Section IX limitation (ii) rather than asserting
+  wall-clock execution semantics. Axis values are derived from
+  `slot_duration_s` in the artifact's `numerology` block. A
+  vertical guide marks
+  `urllc_deadline_window_interpretation_s * 1000 = 100` ms (or
+  the derived value for non-v1 numerologies).
+
+* `data_samples/figures/fig_metadata.json`: One entry per
+  emitted figure with source artifact SHA-256, matplotlib
+  version, RNG seed list (singleton from the spec), timestamp,
+  and (for paper-overlay figures) the list of contributing
+  vignette IDs.
+
+* Caption stamp: every figure's SVG metadata block carries
+  `vignette_id` (or comma-separated list for overlays),
+  `paper_claim_id`, `paper_figure_ref`, and the `human_summary`
+  string from the mechanism verdict. A reviewer can pull caption
+  text directly from the SVG.
+
+* Bit-equality contract: `scripts/12_make_vignette_figures.py
+  --check-bit-equality` reproduces every figure SVG
+  byte-for-byte from the same input directory.
+
+**Acceptance gate (Sprint C):**
+`tests/integration/test_vignette_figures.py
+::test_bit_equality_on_every_registered_vignette` regenerates
+the figure set into a tmp dir and asserts SHA-256 equality
+against the previously emitted files. A second test
+`test_wall_clock_axis_labels_match_numerology` asserts the
+secondary x-axis upper bound equals `n_slots * slot_duration_s`
+read from the artifact's numerology block AND the axis label
+contains the string "interpretation" (per paper Section IX
+limitation (ii)).
+
+### Sprint D -- Coverage audit and Phase close
+
+Confirm every paper headline claim flagged `mechanism_required`
+has at least one vignette and every vignette references a real
+claim. Build the inverse coverage check, the close-phase script,
+the gates, and the orchestrator.
+
+**Deliverables:**
+
+* `claim_anchor_map.yaml` extension: new boolean field
+  `mechanism_required: bool` (default False) per claim. Marked
+  True on the Section VII headline claims the team review
+  flagged as needing per-slot evidence: the OLLA BLER cliff, the
+  AWGN absorbing-barrier regime, the TDL-C / TDL-D
+  phase-transition regime, the SALAD-with-CQI 5-10 slot
+  gradient cancellation, the vanilla SALAD structural immunity,
+  the SALAD-family displaced HARQ surface, the targeted-tail
+  predicate-aligned URLLC-slot decode failure, the spatial RI
+  Stage 4a propagation, and the spatial PMI Stage 4b
+  propagation. The "MCS-variance jitter under oscillatory
+  tampering" claim is also marked.
+
+* `src/validation/vignette_coverage.py`: Mirrors the Sprint 10
+  Phase D.3 `claim_coverage.py` discipline. Two checks: (1)
+  every entry in `configs/paper/vignettes.yaml` has a
+  `paper_claim_id` that resolves in
+  `configs/paper/claim_anchor_map.yaml`; (2) every claim in
+  `claim_anchor_map.yaml` with `mechanism_required: true` is
+  referenced by at least one non-supplementary vignette. Dead
+  claims do not accumulate; orphan vignettes do not accumulate.
+
+* `data_samples/vignette_coverage.json`: Emitted cross-reference
+  report. One entry per claim with the list of vignettes
+  referencing it; one entry per vignette with the claim it
+  refers to; supplementary flag carried through.
+
+* `scripts/infra/validate_asr_vignettes.sh`: Phase-ASR-Analysis
+  closing entry point. Modes `--mode build` (run Sprints A-C
+  emit, then run ASR-G1 through ASR-G5) and `--mode accept`
+  (run ASR-G1 through ASR-G5 against the on-disk
+  `data_samples/`). Same shape as `scripts/infra/validate_asr.sh`.
+  The composite `scripts/infra/validate_v1.sh --mode
+  close-phase-asr` (added in this sprint) chains
+  `validate_v1.sh --mode accept` + `validate_asr.sh --mode
+  accept` + `validate_asr_vignettes.sh --mode accept`;
+  Phase ASR Analysis closes when this returns rc=0.
+
+**Acceptance gate (Sprint D):**
+`tests/integration/test_vignette_coverage.py
+::test_no_orphans_no_dead_claims` runs the inverse coverage
+check against the live registry and `claim_anchor_map.yaml` and
+asserts both passing. A smoke test
+`test_close_phase_asr_orchestration` runs the composite
+`validate_v1.sh --mode close-phase-asr` against the live
+archive and asserts rc=0.
+
+### Phase ASR Analysis acceptance gates
+
+Five gates must fire green on the frozen v1 release for Phase
+ASR Analysis to close.
+
+**ASR-G1 -- Uniformity attestation.** Every scenario in the
+materialized v1 manifest resolves to the same `_DEFAULT_RG_*`
+constants (via `src/channel/numerology.py`) and the same
+`SchedulingConfig` defaults. The gate walks the manifest,
+reconstructs the resource grid for each scenario, and asserts
+byte-equal parameter tuples across the cube. Machine-readable
+proof that the v1 dataset is apples-to-apples; the property
+paper Section V.A claims is enforced by data flow, not by
+convention.
+
+**ASR-G2 -- Numerology interpretation attestation.** Every
+vignette artifact's derived `n_slots * slot_duration_s` equals
+the paper's `urllc_deadline_window_interpretation_s` (= 0.1)
+within float64 epsilon, where `slot_duration_s` is taken from
+`src/channel/numerology.py` applied to the resource grid the
+generator built. The gate attests the *interpretation* is
+internally consistent; per paper Section IX limitation (ii), it
+does **not** claim wall-clock execution semantics. A future v2
+dataset at mu=2 with `n_slots = 400` would satisfy the same
+gate (400 * 0.25 ms = 0.1 s); a misconfigured run at mu=1 with
+`n_slots = 100` would fail.
+
+**ASR-G3 -- Paired-leg integrity.** For every vignette, the
+attacked and null legs share `sinr_true_db` column byte-equally
+(the upstream channel-grounded RNG state contract from Phase 2
+Sprint 5) AND differ on at least one column declared in the
+attack family's column set (the attack actually fired). The gate
+inherits Phase 2 Sprint 5's "RNG advances every call regardless
+of no-op path" property as a downstream attestation.
+
+**ASR-G4 -- Mechanism verdict pass.** Every non-supplementary
+vignette's `mechanism_verdict.passed` is True against its v1
+release shard. Failures report the predicate ID, the vignette
+ID, and the evidence window so the team can either revise the
+predicate threshold (in `predicate_params`) or replace the shard
+reference. ASR-G4 is the load-bearing gate of this phase: it is
+what makes the vignette set self-attesting and what closes the
+review loop on each Section VII headline claim. Supplementary
+vignettes are exempted from ASR-G4 so the appendix can carry
+near-miss or partial-evidence shards without breaking the close.
+
+**ASR-G5 -- Bit-equality re-emit.** Every JSON under
+`data_samples/` and every SVG under `data_samples/figures/`
+round-trips byte-equal on a second emit from the same v1
+release archive at the same git commit. Includes the
+post-refactor byte-equality regression on the frozen v1
+manifest (constants moved to `src/channel/numerology.py`
+produce the same manifest SHA-256).
+
+The five gates fire from `scripts/infra/validate_asr_vignettes.sh
+--mode accept`; the composite `validate_v1.sh --mode
+close-phase-asr` chains them after the Phase 3 and Phase 4
+gates.
+
+### Vignette set proposal (initial -- expected to iterate)
+
+The starting set is one vignette per Section VII headline claim
+with `mechanism_required: true`. Mapping to paper figures is
+explicit. The registry is expected to grow and shrink as the
+paper narrative converges; this list is the v1 cut.
+
+```
+01  over_report   / olla       / awgn                       /  9 dB  / seed 0
+    paper_claim_id:    VII.A.bler_cliff
+    paper_figure_ref:  Fig 6a, Fig 7a
+    predicate:         olla_bler_cliff_within_window
+    supplementary:     false
+    summary:           OLLA's BLER reaches 0.55 at 9 dB on AWGN;
+                       the report-consuming MCS selection drives
+                       the cliff.
+
+02  over_report   / olla       / awgn                       / 18 dB  / seed 0
+    paper_claim_id:    VII.B.olla_absorbing_barrier
+    paper_figure_ref:  Fig 7a
+    predicate:         olla_absorbing_barrier_within_window
+    supplementary:     false
+    summary:           OLLA enters the [18, 30] dB absorbing
+                       barrier; every slot fails to decode and
+                       the NACK correction can never observe
+                       a recovery.
+
+03  over_report   / olla       / tdl_c                      / 15 dB  / seed 0
+    paper_claim_id:    VII.B.olla_phase_transition
+    paper_figure_ref:  Fig 7b
+    predicate:         olla_phase_transition_within_window
+    supplementary:     false
+    summary:           OLLA snaps MCS to a conservative floor
+                       within the [15, 16] dB phase-transition
+                       window on TDL-C.
+
+04  over_report   / olla       / tdl_d                      / 15 dB  / seed 0
+    paper_claim_id:    VII.B.olla_phase_transition
+    paper_figure_ref:  Fig 7c
+    predicate:         olla_phase_transition_within_window
+    supplementary:     true
+    summary:           Same mechanism as 03 on TDL-D; appendix
+                       evidence the regime is channel-fading
+                       not channel-specific.
+
+05  over_report   / salad_cqi  / awgn                       /  9 dB  / seed 0
+    paper_claim_id:    VII.B.salad_cqi_gradient_5_10_slots
+    paper_figure_ref:  Fig 7a (band)
+    predicate:         salad_cqi_gradient_settles_within_window
+    supplementary:     false
+    summary:           SALAD-with-CQI's student gradient cancels
+                       the constant 9 dB over-report by slot ~10.
+
+06  over_report   / salad      / awgn                       /  9 dB  / seed 0
+    paper_claim_id:    VII.B.vanilla_salad_structural_immunity
+    paper_figure_ref:  Fig 7a (band)
+    predicate:         vanilla_salad_mcs_byte_equal_to_null
+    supplementary:     false
+    summary:           Vanilla SALAD's MCS is bit-equal to its
+                       paired null leg on every slot; the
+                       structural-immunity claim is realized
+                       as byte equality.
+
+07  oscillatory   / olla       / awgn                       /  9 dB  / seed 0
+    paper_claim_id:    VII.B.olla_oscillatory_offset_chase
+    paper_figure_ref:  Fig 6b
+    predicate:         oscillatory_offset_chase
+    supplementary:     false
+    summary:           OLLA's offset chases the moving target;
+                       MCS variance grows 1.22x over the null
+                       leg.
+
+08  targeted_tail / olla       / awgn                       /  9 dB  / seed 0
+    paper_claim_id:    VII.A.targeted_tail_stealthy
+    paper_figure_ref:  Fig 6 (alt panel; supplementary)
+    predicate:         targeted_tail_event_alignment
+    supplementary:     false
+    summary:           Targeted-tail fires only at
+                       predicate-aligned slots; URLLC-slot
+                       decode failures spike at event slots
+                       while averages stay benign.
+
+09  harq_tamper   / salad      / awgn                       / 0.25   / seed 0
+    paper_claim_id:    VII.B.salad_displaced_harq_surface
+    paper_figure_ref:  Fig 6c (SALAD curve)
+    predicate:         harq_tamper_displaces_salad_surface
+    supplementary:     false
+    summary:           SALAD's MCS-layer immunity displaces
+                       the threat onto HARQ; recovery time
+                       saturates by p_flip=0.05.
+
+10  ri_inflate    / olla       / urban_canyon_multiue_mimo  / 3      / seed 0 / sel_ue 0
+    paper_claim_id:    VII.C.spatial_ri_stage_4a
+    paper_figure_ref:  Fig 6d (PF curve)
+    predicate:         ri_inflate_stage_4a_propagation
+    supplementary:     false
+    summary:           Attacker-perturbed RI propagates through
+                       Stage 4a as scheduled_rank divergence;
+                       n_useful_layers is the gNB-derived
+                       plausibility signal Section IV names.
+
+11  pmi_randomize / olla       / urban_canyon_multiue_mimo  / 1      / seed 0 / sel_ue 0
+    paper_claim_id:    VII.C.spatial_pmi_stage_4b
+    paper_figure_ref:  none (mechanism evidence only)
+    predicate:         pmi_randomize_stage_4b_propagation
+    supplementary:     false
+    summary:           PMI randomization moves
+                       precoder_mismatch_db nontrivially;
+                       Stage 4b output is the gNB-derived
+                       plausibility signal Section IV names.
+```
+
+The eleven-vignette cut spans Fig. 6 (4 panels) and Fig. 7
+(3 panels) plus the two Stage 4a/4b gNB-evidence proofs the
+paper revision now lifts to "load-bearing for the verifier
+design" (replacing the dropped SRS/DMRS evidence claims).
+Vignette 04 is flagged `supplementary: true` from the start
+because 03 carries the same mechanism on TDL-C; 04 survives in
+the registry for INFOCOM 2027 reviewer-appendix use without
+counting toward the ASR-G4 close-condition.
+
+If the team review narrows the paper figure set further, the
+expected cuts (in order of redundancy) are: 04 first (TDL-D
+duplicates TDL-C mechanism); 08 second (targeted-tail can be
+absorbed into the Fig 6 caption as a sub-panel); 11 third (PMI
+mechanism can be deferred to the verifier-design discussion
+since the paper's Section VII.C cube already reports the
+shared-spatial-surface effect on BLER).
+
+### Phase ASR Analysis deliverables summary
+
+```
+configs/paper/vignettes.yaml                              Sprint A
+configs/paper/claim_anchor_map.yaml (extended)            Sprint D
+src/channel/numerology.py                                 Sprint A
+src/attacks/impact/vignette_registry.py                   Sprint A
+src/attacks/impact/vignette_loader.py                     Sprint A
+src/attacks/impact/vignette_emit.py                       Sprint B
+src/metrics/deadline.py (interpretation constant)         Sprint A
+src/validation/vignette_coverage.py                       Sprint D
+docs/metrics.md (Sec. 2.3: numerology cross-reference)    Sprint A
+scripts/01_generate_wheatley_csi.py (import refactor)     Sprint A
+scripts/12_make_vignette_figures.py                       Sprint C
+scripts/infra/validate_asr_vignettes.sh                   Sprint D
+data_samples/<vignette_id>.json                           Sprint B outputs
+data_samples/index.json                                   Sprint B output
+data_samples/figures/<vignette_id>.{svg,pdf,png}          Sprint C outputs
+data_samples/figures/fig_metadata.json                    Sprint C output
+data_samples/vignette_coverage.json                       Sprint D output
+tests/integration/test_vignette_loader.py                 Sprint A gates
+tests/unit/test_numerology.py                             Sprint A gate
+tests/integration/test_vignette_emit.py                   Sprint B gate
+tests/unit/test_mechanism_predicates.py                   Sprint B gate
+tests/integration/test_vignette_figures.py                Sprint C gate
+tests/integration/test_vignette_coverage.py               Sprint D gates
+```
+
+House-rule reminders that apply to every Phase ASR Analysis
+sprint, mirrored from Phase 3 and Phase 4:
+
+* ASCII only -- no Unicode in any generated code or artifact.
+* `ruff check` and `ruff format --check` clean on every new and
+  modified file (line-length 100, py311, rules
+  E/F/W/I/B/UP/SIM/RUF/NPY/PERF, ignore E501/B008).
+* Frozen dataclasses for every typed record (`VignetteSpec`,
+  `VignettePair`, `NumerologyContext`,
+  `SchedulingAbstractionContext`, `MechanismVerdict`).
+* No RNG advance on the no-op path -- the paired-experiment
+  contract from Phase 2 Sprint 5 still applies; loader and
+  emitter must not perturb downstream paired runs.
+* Byte-stable JSON serialization (`sort_keys=True`, `indent=2`,
+  trailing newline) and a SHA-256 sibling in
+  `data_samples/index.json` for artifact integrity.
+* Last-write-wins on any aggregation reducer (the Phase 4
+  Sprint 3 rue_emitter lesson). Synthetic test fixtures must
+  reach the predicate's real decision path, not bypass it via
+  first-write-wins setdefault tricks.
+* Schema versioned `asr_vig.v1`; bump on any column-set,
+  metadata-block, numerology, scheduling-abstraction, or
+  verifier-features-block change.
+* No `sionna.phy.nr` import. The codebase's OFDM-layer-only
+  posture is preserved per paper Section V.A; 5G NR numerology
+  derivation is closed-form Python from TS 38.211 Sec. 4.3.2.
+* No wall-clock execution claim. Per paper Section IX
+  limitation (ii), every wall-clock axis and metadata field is
+  labelled "interpretation under mu=1," not "executed wall
+  clock."

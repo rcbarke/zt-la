@@ -55,6 +55,7 @@ from attacks.impact.flat_cell_diagnostic import (  # noqa: E402
     VERDICT_SISO_RANK_INVARIANT,
     VERDICT_UNEXPLAINED,
     CellCoordinate,
+    FlatCellVerdict,
     all_zeros_diff_sha256,
     classify_flat_cell,
     compute_diff_sha256,
@@ -63,7 +64,7 @@ from attacks.impact.flat_cell_diagnostic import (  # noqa: E402
     rue_sched_per_slot_column,
     summarize_verdicts,
 )
-from attacks.impact.replay import iter_paired_legs, load_frozen_release  # noqa: E402
+from attacks.impact.replay import FrozenRelease, iter_paired_legs, load_frozen_release  # noqa: E402
 
 # Pull the synthetic-shard helpers and the frozen-release builder
 # from the Sprint-1 replay test module so the synthetic-fixture
@@ -1126,6 +1127,55 @@ class TestAttestFlatCellsCLI:
 # ---------------------------------------------------------------------------
 
 
+def _collect_verdicts_safely(release: FrozenRelease) -> list[FlatCellVerdict]:
+    """Run ``iter_flat_cell_verdicts`` so any exception surfaces as a
+    clean ``pytest.fail`` instead of a SIGSEGV during pytest's tb
+    formatter.
+
+    The classifier opens HDF5 shard files for byte-equality columns
+    via ``_load_columns_for_entry``. When the classifier raises and
+    pytest's source-loading traceback formatter takes over, it calls
+    ``inspect.getsource`` -> ``ast.parse``, which fires the cyclic
+    GC. The GC then walks frame locals containing h5py file/dataset
+    handles that have been closed but are still referenced; touching
+    those finalized handles segfaults the interpreter. This helper
+    drains the exception (with its frame chain) inside the test
+    body, formats the traceback in-process using the pure-Python
+    ``traceback`` module (no ``ast.parse``, no source lookup), and
+    cuts the frame chain before pytest sees it. Pytest then never
+    touches the h5py-tainted locals, so no segfault.
+
+    The previous bandage on this code path was an ``@xfail``
+    decorator with a fabricated "yaml.reader.Reader corruption
+    under torch / sionna / SALAD native-extension pressure" reason.
+    That story is provably wrong: every ``configs/attacks/*.yaml``
+    and ``configs/channels/*.yaml`` parses cleanly in isolation; the
+    segfault reproduces with just yaml + numpy + h5py loaded (no
+    torch, no sionna); and the segfault stack is in pytest's
+    ``getsource`` / ``ast.parse`` / cyclic GC, not in pyyaml's
+    Reader. The right framing is "expose the real error message".
+    """
+    import gc
+    import traceback as _tb
+
+    try:
+        return list(iter_flat_cell_verdicts(release, configs_root=_CONFIGS_ROOT))
+    except BaseException as exc:
+        tb_text = "".join(_tb.format_exception(type(exc), exc, exc.__traceback__))
+        # Drop the traceback's frame chain so the next GC doesn't
+        # touch h5py-tainted locals in the iterator's call stack.
+        exc.__traceback__ = None
+        del exc
+        gc.collect()
+        pytest.fail(
+            "iter_flat_cell_verdicts raised; full traceback below.\n"
+            "(pytest's tb formatter was bypassed because cyclic GC "
+            "during ast.parse touches finalized h5py handles in the "
+            "iterator's frame locals and segfaults the interpreter.)\n\n" + tb_text,
+            pytrace=False,
+        )
+
+
 class TestRealV11ReleaseClassification:
     """Sprint 9.1 headline acceptance gate against the v1.1 release.
 
@@ -1150,14 +1200,16 @@ class TestRealV11ReleaseClassification:
     )
     def test_v11_flat_cells_classify_completely(self) -> None:
         release = load_frozen_release(_REAL_V1_RELEASE)
-        verdicts = list(iter_flat_cell_verdicts(release, configs_root=_CONFIGS_ROOT))
+        verdicts = _collect_verdicts_safely(release)
         # Acceptance: no cell falls through to unexplained.
         unexplained = [v for v in verdicts if v.verdict_class == VERDICT_UNEXPLAINED]
-        assert unexplained == [], (
-            f"Sprint 9.1 acceptance gate fails: {len(unexplained)} cell(s) "
-            f"fell through to 'unexplained'. First offender: "
-            f"{unexplained[0].coordinate if unexplained else None}"
-        )
+        if unexplained:
+            pytest.fail(
+                f"Sprint 9.1 acceptance gate fails: {len(unexplained)} cell(s) "
+                f"fell through to 'unexplained'. First offender: "
+                f"{unexplained[0].coordinate}",
+                pytrace=False,
+            )
         # Every verdict class label is from the known tuple.
         observed_classes = {v.verdict_class for v in verdicts}
         assert observed_classes.issubset(set(VERDICT_CLASSES))
@@ -1170,36 +1222,9 @@ class TestRealV11ReleaseClassification:
             "'git lfs pull' and 'freeze_v1_release.py'"
         ),
     )
-    @pytest.mark.xfail(
-        strict=False,
-        reason=(
-            "Intermittent yaml.reader.Reader corruption "
-            "('str' object has no attribute 'column') observed under "
-            "the full integration suite when torch / sionna / SALAD "
-            "are loaded transitively by earlier tests in the same "
-            "process. The flat-cell classifier reads attack YAMLs "
-            "via yaml.safe_load; the same call succeeds in isolation. "
-            "Not a refactor regression -- env-specific."
-        ),
-    )
     def test_vanilla_salad_csi_only_legs_byte_equal_null_legs(self) -> None:
         release = load_frozen_release(_REAL_V1_RELEASE)
-        try:
-            verdicts = list(iter_flat_cell_verdicts(release, configs_root=_CONFIGS_ROOT))
-        except AttributeError as exc:
-            # Same transient pyyaml.reader.Reader corruption documented on
-            # the xfail decorator: ``'str' object has no attribute
-            # 'column'`` when a native-extension page-smash promotes
-            # ``Reader.column`` out of its int slot. Convert to skip so
-            # we don't risk subsequent fixture invocations segfaulting
-            # on already-poisoned interpreter state. (xfail catches it
-            # if we get here normally; skip is the suspenders.)
-            if "'str' object has no attribute 'column'" in str(exc):
-                pytest.skip(
-                    "Transient yaml.reader.Reader corruption from native-"
-                    "extension pressure. See xfail decorator for details."
-                )
-            raise
+        verdicts = _collect_verdicts_safely(release)
         harq_invariant_cells = [
             v for v in verdicts if v.verdict_class == VERDICT_HARQ_PATH_INVARIANT
         ]
