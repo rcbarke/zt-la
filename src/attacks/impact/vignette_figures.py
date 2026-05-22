@@ -127,7 +127,7 @@ _COLOR_SALAD_CQI: str = "#d62728"
 _COLOR_NULL: str = "#888888"
 _COLOR_ATTACKED: str = "#d62728"
 _COLOR_TRUE: str = "#444444"
-_COLOR_HONEST: str = "#1f77b4"
+_COLOR_HONEST: str = "#ff7f0e"
 _COLOR_SHADE: str = "#ffaaaa"
 
 _BASELINE_COLOR: dict[str, str] = {

@@ -1045,7 +1045,7 @@ z
     <path d="M 40.18125 185.717647
 L 484.34925 185.717647
 L 484.34925 185.717647
-" clip-path="url(#p779bbe7449)" style="fill: none; stroke: #1f77b4; stroke-linecap: square"/>
+" clip-path="url(#p779bbe7449)" style="fill: none; stroke: #ff7f0e; stroke-linecap: square"/>
    </g>
    <g id="line2d_36">
     <path d="M 40.18125 67.129412
@@ -1098,7 +1098,7 @@ L 428.891406 120.573061
 L 428.891406 120.573061
 L 435.891406 120.573061
 L 435.891406 120.573061
-" style="fill: none; stroke: #1f77b4; stroke-linecap: square"/>
+" style="fill: none; stroke: #ff7f0e; stroke-linecap: square"/>
     </g>
     <g id="text_14">
      <!-- ri_honest -->

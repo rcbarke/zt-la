@@ -892,6 +892,49 @@ The retrospective generalises to two future-sprint disciplines.
 
 ### Sprint C -- Vignette plotting and paper-figure overlays
 
+**Status: IMPLEMENTED AND VERIFIED (2026-05-22).** All deliverable
+files are present and green on the wheatley-csi env. The figure
+builder at `src/attacks/impact/vignette_figures.py` and the CLI
+driver at `scripts/12_make_vignette_figures.py` together emit the
+per-vignette mechanism panels and the seven paper-figure overlays
+described below; schema version `asr_fig.v1` is stamped into every
+SVG metadata block and into `data_samples/figures/fig_metadata.json`.
+The CLI was expanded mid-sprint to subsume the Sprint B emit step
+as an opt-in `--emit-data-samples` flag (with companion
+`--data-samples-only`, `--release`, `--registry`, `--claim-map`)
+so a clean-clone build collapses to a single command:
+`python3 scripts/12_make_vignette_figures.py --emit-data-samples`
+materializes the eleven Sprint B JSON artifacts under `data_samples/`
+and then emits 11 per-vignette + 7 paper-figure overlay figures (x
+svg/pdf/png) plus `fig_metadata.json` under `data_samples/figures/`.
+Sprint C acceptance tests pass green on the live v1 release
+archive: `tests/integration/test_vignette_figures.py` (15 tests,
+including the load-bearing
+`test_bit_equality_on_every_registered_vignette` that runs both
+the synthetic-fixture arm and the live 11-vignette real-data arm,
+`test_wall_clock_axis_labels_match_numerology` for the paper
+Section IX limitation (ii) attestation, four CLI smoke tests
+covering the `--emit-data-samples` chaining and the
+`--data-samples-only` short-circuit, and the helper-coverage class
+asserting caption-stamp idempotency, fig_metadata byte-stability,
+and the discovery filter that excludes the Sprint B `index.json`).
+Combined Sprint A + Sprint B + Sprint C suite: **93 of 93 green**.
+
+The descriptive spec below is preserved as the design record with
+one CLI surface divergence explicitly stamped: the original
+deliverable list named only the figure-emit flags; the chaining
+flags (`--emit-data-samples`, `--data-samples-only`, `--release`,
+`--registry`, `--claim-map`) were added mid-sprint after the
+first real-data run surfaced the missing Sprint B CLI driver (see
+the **Sprint C retrospective** subsection at the end of this
+sprint for the Round 1-3 diff matrix and rationale). The
+per-family panel templates, paper-figure overlay templates,
+wall-clock secondary x-axis discipline, caption-stamp contract,
+and bit-equality acceptance gate below all hold as built; one
+fontTools floor pin was added to `requirements.txt` to keep the
+PDF emission path reproducible across clean-clone builds (see
+Round 4 of the retrospective).
+
 A matplotlib driver that consumes the Sprint B JSON artifacts and
 emits two figure classes: (1) per-vignette mechanism panels for
 the reviewer appendix, and (2) overlay regenerations of paper
@@ -1002,6 +1045,149 @@ secondary x-axis upper bound equals `n_slots * slot_duration_s`
 read from the artifact's numerology block AND the axis label
 contains the string "interpretation" (per paper Section IX
 limitation (ii)).
+
+**Sprint C retrospective.** Four rounds of fixes landed on top
+of the initial Sprint C implementation as the figure builder ran
+end-to-end against the live v1 release archive on Ryan's host.
+Three of the four were surface-level issues that the synthetic-
+fixture acceptance test did not exercise; the fourth was a
+transient-dependency floor break that the test suite caught
+intermittently but the persistent disk path surfaced
+deterministically. Each round is recorded here because the
+generalisation echoes Sprint B's "real-data validation as
+acceptance gate" lesson: synthetic fixtures cover the contract
+shape, real-data emits cover the contract content.
+
+* **Round 1 -- Matplotlib secondary x-axis array semantics.**
+  The initial `_add_wall_clock_secondary_axis` helper defined
+  the `slot_to_ms` / `ms_to_slot` transform functions with
+  `float`-typed signatures (`def slot_to_ms(slot: float) ->
+  float`). Matplotlib's `secondary_xaxis(functions=...)`
+  machinery invokes these with numpy arrays during tick-limit
+  recomputation, and the `float(slot)` cast raised
+  `TypeError: only 0-dimensional arrays can be converted to
+  Python scalars` on the first PDF emission attempt. Fix:
+  rewrote the transforms with array-aware bodies
+  (`np.asarray(slot, dtype=np.float64) * slot_ms`) and a
+  `slot_ms == 0.0` guard returning `np.zeros_like(...)`. Test
+  surface:
+  `test_bit_equality_on_every_registered_vignette_synthetic`
+  (the synthetic-arm regenerator). The acceptance test failed
+  on the first call to `save_figure_canonically`, so the
+  failure mode was visible inside the test loop rather than
+  only at CLI invocation.
+
+* **Round 2 -- Secondary-axis discovery via the wrong
+  attribute.** The wall-clock-axis test originally walked
+  `ax.figure.axes` to find the matplotlib-added secondary
+  axis, but `secondary_xaxis` registers the child on
+  `ax.child_axes` instead. The walk returned an empty list
+  and the test's `assert secondaries` raised. Fix: switched
+  the walk to `list(ax.child_axes)`. Additionally, the test
+  read `sec.get_xlim()` before any figure draw had triggered
+  the secondary axis's limit recomputation, so the returned
+  bounds were the matplotlib default `(0, 1)` rather than the
+  numerology-derived `(0, n_slots * slot_duration_s * 1000)`.
+  Fix: added `fig.canvas.draw()` after the secondary-axis
+  attach and before the bound assertion. Test surface:
+  `test_wall_clock_axis_labels_match_numerology` -- the
+  acceptance gate now triggers a draw so the numerology
+  contract is asserted against the actually-computed limits.
+
+* **Round 3 -- Missing Sprint B CLI driver.** The first
+  real-data CLI invocation of
+  `scripts/12_make_vignette_figures.py` returned
+  `[12_make_vignette_figures] emit failed: no vignette
+  artifacts found under /home/ryan/closing-the-loop/data_samples`
+  -- because no script wrote Sprint B JSON to a persistent
+  location. The Sprint B integration tests invoked
+  `emit_all_vignettes(...)` against pytest's `tmp_path`, which
+  was cleaned up at session end; the Sprint C CLI assumed
+  `data_samples/` was already populated. Fix: expanded the
+  Sprint C CLI in place rather than creating a parallel
+  Sprint B driver. Added `--emit-data-samples` (opt-in:
+  invokes the Sprint B emit before the figure pass),
+  `--data-samples-only` (with `--emit-data-samples`: stop
+  after Sprint B and skip the figure pass), and three
+  override flags for the Sprint B inputs (`--release`,
+  `--registry`, `--claim-map`) defaulting to the canonical
+  repo paths. Auto-detection of the v1 release archive globs
+  `dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__*.json`
+  and requires the singleton; any other count returns a
+  directed error pointing the user at `--release`. Test
+  surface: three new CLI tests --
+  `test_cli_emit_data_samples_chains_into_figures` (end-to-end
+  subprocess on the synthetic release; asserts the JSON
+  artifacts land under data-samples-dir AND the figures land
+  under output-dir),
+  `test_cli_data_samples_only_skips_figures` (asserts the
+  Sprint C pass is correctly short-circuited), and
+  `test_cli_data_samples_only_without_emit_errors` (usage-
+  error guard).
+
+* **Round 4 -- fontTools 4.62.x closure-cell bug on PDF
+  font subsetting.** The second real-data CLI invocation
+  (Sprint B step green, Sprint C step entered) failed inside
+  matplotlib's Type-42 font subsetter with
+  `TypeError: unsupported operand type(s) for +: 'cell' and
+  'cell'` at `fontTools/ttLib/tables/otConverters.read_item`
+  line 166: the lazy-evaluation machinery was returning
+  Python closure-cell objects in place of integers during
+  PDF glyph subsetting. The fault is data-dependent on the
+  figure's glyph set -- the synthetic-fixture
+  acceptance arm (single vignette, simpler titles) does not
+  trigger it; the live 11-vignette emit (richer titles with
+  per-channel / per-strength / per-baseline labels) does.
+  Confirmed reproducibility: `fonttools-4.62.1` triggers the
+  bug deterministically on the v1 vignette set; `4.63.0`
+  clears it. Sprint C SVG emission is unaffected (the
+  subsetter is PDF-only), so the byte-equality acceptance
+  gate -- anchored on SVG -- remained green throughout.
+  Fix: added a `fonttools>=4.63.0` floor to
+  `requirements.txt` (under "Misc utilities", with an
+  in-line comment naming the bug and the affected
+  embedTTFType42 / get_glyphs_subset path) so a fresh
+  `bash scripts/00_build_environment.sh --rebuild` resolves
+  to a working fontTools version. No Sprint C source code
+  change. The Python 3.11.4+ patch-floor mechanism in
+  `00_build_environment.sh` was left untouched; this is a
+  pip-dep floor, not an interpreter floor.
+
+The retrospective generalises to three future-sprint
+disciplines.
+
+* **Matplotlib transform functions accept arrays, not scalars
+  (load-bearing for future figure builders).** Any
+  `secondary_xaxis(functions=(f, g))` pair must accept and
+  return numpy arrays; the matplotlib limit-recomputation
+  pass invokes them on `ndarray` inputs. The pattern is:
+  `def f(x: Any) -> Any: return np.asarray(x, dtype=np.float64) * scale`,
+  with a `scale == 0.0` guard returning `np.zeros_like(...)`.
+  This generalises to any custom transform used by
+  matplotlib's projection / scale machinery.
+
+* **Tests that read matplotlib-derived state must trigger a
+  draw first.** Secondary-axis limits, layout-engine output,
+  collection bounding boxes, and similar matplotlib state
+  are computed lazily during `fig.canvas.draw()` (or
+  `fig.savefig()`). Tests that assert against this state must
+  call `fig.canvas.draw()` before the assertion, otherwise the
+  values returned are matplotlib defaults rather than the
+  contract-derived values the test intends to check. This
+  generalises to any future test that inspects matplotlib
+  state without going through a save.
+
+* **Transient-dep floors belong in `requirements.txt`, not
+  in the env builder.** The build script
+  `00_build_environment.sh` enforces interpreter-version
+  floors (`MIN_PY_PATCH=4` to dodge the Ubuntu 22.04 rc1
+  AST/dataclasses crashes) because pip cannot pin
+  interpreters. Transient-dep floors -- fontTools here, any
+  future matplotlib / numpy / fonttools floor that surfaces
+  during real-data emit -- belong in `requirements.txt` as a
+  documented pin with the failure mode named inline. A
+  `--rebuild` run propagates the floor without any script
+  change.
 
 ### Sprint D -- Coverage audit and Phase close
 
@@ -1256,6 +1442,7 @@ src/channel/numerology.py                                 Sprint A
 src/attacks/impact/vignette_registry.py                   Sprint A
 src/attacks/impact/vignette_loader.py                     Sprint A
 src/attacks/impact/vignette_emit.py                       Sprint B
+src/attacks/impact/vignette_figures.py                    Sprint C
 src/metrics/deadline.py (interpretation constant)         Sprint A
 src/validation/vignette_coverage.py                       Sprint D
 docs/metrics.md (Sec. 2.3: numerology cross-reference)    Sprint A
@@ -1361,3 +1548,41 @@ sprint, mirrored from Phase 3 and Phase 4:
   during Sprint B; real-data arms catch them. Future Sprint C
   / Sprint D / ASR-expansion integration tests inherit this
   constraint.
+* **Matplotlib state semantics for figure tests (added
+  2026-05-22 from Sprint C retrospective).** Any
+  `secondary_xaxis(functions=(f, g))` transform pair must
+  accept and return numpy arrays, not scalars -- matplotlib's
+  limit-recomputation pass invokes them on `ndarray` inputs
+  during tick resolution. The pattern is
+  `def f(x: Any) -> Any: return np.asarray(x, dtype=np.float64)
+  * scale`, with a `scale == 0.0` guard returning
+  `np.zeros_like(...)`. Additionally, tests that read
+  matplotlib-derived state (secondary-axis limits, layout
+  bounds, collection bboxes) must call `fig.canvas.draw()`
+  before the assertion; matplotlib computes that state lazily
+  on draw or save, and reading it pre-draw returns the
+  defaults rather than the contract-derived values the test
+  intends to assert. The wall-clock-axis acceptance gate in
+  Sprint C
+  (`test_wall_clock_axis_labels_match_numerology`) carries
+  this discipline.
+* **Transient-dependency floors live in `requirements.txt`,
+  not in the env builder (added 2026-05-22 from Sprint C
+  retrospective).** `scripts/00_build_environment.sh` enforces
+  interpreter-version floors (`MIN_PY_PATCH=4` to dodge the
+  Ubuntu 22.04 rc1 AST/dataclasses crashes) because pip
+  cannot pin interpreters. Transient-dep floors -- the
+  `fonttools>=4.63.0` pin that dodges the 4.62.x
+  embedTTFType42 closure-cell bug during matplotlib PDF
+  emission, plus any future matplotlib / fontTools / numpy
+  floor that surfaces during real-data emit -- belong in
+  `requirements.txt` as a documented pin with the failure
+  mode named inline. A
+  `bash scripts/00_build_environment.sh --rebuild` run
+  propagates the floor without any script change. Conversely,
+  do not add transient-dep version assertions to the
+  Step-10 environment summary block in
+  `00_build_environment.sh` or to
+  `scripts/infra/verify_environment.py` unless a single floor
+  pin has demonstrably failed to hold (belt-and-suspenders is
+  yet-unjustified scope creep).

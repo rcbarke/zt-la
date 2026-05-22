@@ -1092,7 +1092,7 @@ L 463.112216 122.776766
     <path d="M 57.294034 126.423529
 L 463.112216 126.423529
 L 463.112216 126.423529
-" clip-path="url(#p8e56f9c06d)" style="fill: none; stroke-dasharray: 2.96,1.28; stroke-dashoffset: 0; stroke: #1f77b4; stroke-width: 0.8"/>
+" clip-path="url(#p8e56f9c06d)" style="fill: none; stroke-dasharray: 2.96,1.28; stroke-dashoffset: 0; stroke: #ff7f0e; stroke-width: 0.8"/>
    </g>
    <g id="line2d_35">
     <path d="M 57.294034 126.423529
@@ -1280,7 +1280,7 @@ z
      <path d="M 43.303125 171.16659
 L 50.303125 171.16659
 L 57.303125 171.16659
-" style="fill: none; stroke-dasharray: 2.96,1.28; stroke-dashoffset: 0; stroke: #1f77b4; stroke-width: 0.8"/>
+" style="fill: none; stroke-dasharray: 2.96,1.28; stroke-dashoffset: 0; stroke: #ff7f0e; stroke-width: 0.8"/>
     </g>
     <g id="text_14">
      <!-- reported (null) -->

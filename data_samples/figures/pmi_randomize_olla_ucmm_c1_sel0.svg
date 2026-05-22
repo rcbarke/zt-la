@@ -1073,7 +1073,7 @@ z
     <path d="M 53.413281 185.717647
 L 497.581281 185.717647
 L 497.581281 185.717647
-" clip-path="url(#p1ca7132aaa)" style="fill: none; stroke: #1f77b4; stroke-linecap: square"/>
+" clip-path="url(#p1ca7132aaa)" style="fill: none; stroke: #ff7f0e; stroke-linecap: square"/>
    </g>
    <g id="line2d_34">
     <path d="M 53.413281 67.129412
@@ -1411,7 +1411,7 @@ L 433.73875 120.573061
 L 433.73875 120.573061
 L 440.73875 120.573061
 L 440.73875 120.573061
-" style="fill: none; stroke: #1f77b4; stroke-linecap: square"/>
+" style="fill: none; stroke: #ff7f0e; stroke-linecap: square"/>
     </g>
     <g id="text_13">
      <!-- pmi_honest -->
