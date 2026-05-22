@@ -459,26 +459,43 @@ def sha256_of_file(path: Path) -> str:
 
 
 def load_per_attack_metrics_dir(per_attack_dir: Path) -> dict[str, Any]:
-    """Load every ``per_attack_metrics__*.json`` under ``per_attack_dir``.
+    """Load every per-triple per_attack_metrics JSON under ``per_attack_dir``.
 
     Returns a dict::
 
         {
-            "index":      <parsed index.json>,
             "files":      [{"filename": ..., "sha256": ...,
                             "payload": <parsed file>}, ...],
             "by_triple":  {(channel, family, baseline): <payload>},
             "by_cell":    {(channel, attack, baseline, strength_field,
                            strength_value, allocator | None): <cell>},
-            "source_sha256": <sha256 of index.json on disk>,
+            "source_sha256": <fingerprint over sorted per-file SHAs>,
         }
 
     The ``files`` list is sorted by filename so iteration order is
     stable across runs. The ``by_triple`` map keys on the
     ``(channel, attack_family, baseline)`` triple Sprint 2 emits
-    one file per. SHA-256s are recomputed from the on-disk bytes
-    (not trusted from the index) so the loader fails fast if the
-    files have drifted from the index.
+    one file per. SHA-256s are recomputed from the on-disk bytes.
+
+    Sprint 11 cleanup
+    -----------------
+    The pre-Sprint-11 ``index.json`` sidecar (which stamped a
+    SHA-256 over every emitted per-triple file) is no longer
+    written by :func:`attacks.impact.per_attack_metrics.emit`.
+    This loader now discovers files by globbing the directory and
+    synthesizes ``source_sha256`` as the SHA-256 of the sorted
+    ``filename SP sha256`` lines so callers that stamp the value
+    into figure-provenance metadata continue to get a stable
+    bundle-level fingerprint.
+
+    The loader is naming-agnostic: a file is treated as a per-triple
+    payload iff its JSON object carries the ``channel``,
+    ``attack_family``, and ``baseline`` keys. This admits both the
+    production filename grammar
+    (``per_attack_metrics__ch_<channel>__fam_<family>__bl_<baseline>.json``)
+    and the shorter ``{channel}_{family}_{baseline}.json`` shape used
+    in test fixtures and pre-Sprint-11 archives. A legacy ``index.json``
+    sidecar, if present, is silently skipped.
 
     Sprint 10 Phase D.1.a -- ``by_cell`` map
     ----------------------------------------
@@ -495,38 +512,42 @@ def load_per_attack_metrics_dir(per_attack_dir: Path) -> dict[str, Any]:
     Raises
     ------
     FileNotFoundError
-        If ``per_attack_dir`` does not exist or does not contain an
-        ``index.json``.
-    ValueError
-        If the index claims a file that is missing on disk or whose
-        on-disk SHA-256 does not match the index.
+        If ``per_attack_dir`` does not exist, contains no JSON files
+        (excluding ``index.json``), or none of the JSON files match
+        the per-triple payload shape.
     """
     per_attack_dir = Path(per_attack_dir).resolve()
     if not per_attack_dir.is_dir():
         raise FileNotFoundError(f"per_attack_metrics directory does not exist: {per_attack_dir}")
-    index_path = per_attack_dir / "index.json"
-    if not index_path.is_file():
-        raise FileNotFoundError(f"per_attack_metrics index.json missing: {index_path}")
 
-    index_payload = json.loads(index_path.read_text(encoding="utf-8"))
-    index_sha = sha256_of_file(index_path)
+    # Glob every JSON file in the directory except a legacy ``index.json``
+    # sidecar if present. The loader is naming-agnostic by payload shape:
+    # any file whose JSON object carries ``channel`` + ``attack_family`` +
+    # ``baseline`` is treated as a per-triple table. This restores the
+    # naming-agnostic contract the pre-Sprint-11 ``index.json``-driven
+    # loader had, and admits both the production filename grammar
+    # (``per_attack_metrics__ch_*__fam_*__bl_*.json``) and the shorter
+    # legacy ``{channel}_{family}_{baseline}.json`` shape used in test
+    # fixtures and earlier archives.
+    candidates = [p for p in sorted(per_attack_dir.glob("*.json")) if p.name != "index.json"]
+    if not candidates:
+        raise FileNotFoundError(
+            f"per_attack_metrics directory contains no per-triple JSON files: {per_attack_dir}"
+        )
 
     files: list[dict[str, Any]] = []
     by_triple: dict[tuple[str, str, str], dict[str, Any]] = {}
     by_cell: dict[tuple[str, str, str, str, float, str | None], dict[str, Any]] = {}
-    for record in sorted(index_payload.get("files", []), key=lambda r: r["filename"]):
-        filename = record["filename"]
-        path = per_attack_dir / filename
-        if not path.is_file():
-            raise ValueError(f"per_attack_metrics index lists missing file: {filename}")
+    for path in candidates:
+        filename = path.name
         on_disk_sha = sha256_of_file(path)
-        recorded_sha = record.get("sha256", "")
-        if recorded_sha and on_disk_sha != recorded_sha:
-            raise ValueError(
-                f"per_attack_metrics SHA-256 mismatch on {filename}: "
-                f"index claims {recorded_sha}, on-disk is {on_disk_sha}"
-            )
         payload = json.loads(path.read_text(encoding="utf-8"))
+        # Skip anything that does not look like a per-triple payload (e.g.
+        # a stray summary file). The three required keys define the
+        # contract; anything else is silently ignored so the loader is
+        # robust to extra files appearing in the directory.
+        if not all(k in payload for k in ("channel", "attack_family", "baseline")):
+            continue
         files.append(
             {
                 "filename": filename,
@@ -556,12 +577,24 @@ def load_per_attack_metrics_dir(per_attack_dir: Path) -> dict[str, Any]:
             )
             by_cell[key] = cell
 
+    if not files:
+        raise FileNotFoundError(
+            f"per_attack_metrics directory contains no per-triple JSON files "
+            f"with the (channel, attack_family, baseline) key set: {per_attack_dir}"
+        )
+
+    # Synthesize a bundle-level fingerprint over the sorted
+    # (filename, sha256) tuples so downstream provenance metadata
+    # has a stable, reproducible identifier without depending on a
+    # sidecar that is no longer emitted.
+    fingerprint_lines = "\n".join(f"{f['filename']} {f['sha256']}" for f in files)
+    source_sha256 = hashlib.sha256(fingerprint_lines.encode("utf-8")).hexdigest()
+
     return {
-        "index": index_payload,
         "files": files,
         "by_triple": by_triple,
         "by_cell": by_cell,
-        "source_sha256": index_sha,
+        "source_sha256": source_sha256,
     }
 
 
