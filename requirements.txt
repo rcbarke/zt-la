@@ -59,6 +59,15 @@ tensorboard>=2.16
 # --- Misc utilities ----------------------------------------------------------
 joblib>=1.3
 typing_extensions>=4.10
+# Pin a floor to avoid the 4.62.x fontTools closure-cell bug in
+# embedTTFType42 / get_glyphs_subset that surfaces during matplotlib
+# PDF emission of the Phase ASR vignette figures. The leak presents
+# as ``TypeError: unsupported operand type(s) for +: 'cell' and 'cell'``
+# inside ttLib/tables/otConverters.read_item and is data-dependent on
+# the figure's glyph subset; the synthetic-fixture test arm does not
+# trigger it, but the live 11-vignette emit on real data does. 4.63.0
+# clears it; bump higher if a later 4.x bug surfaces against this stack.
+fonttools>=4.63.0
 
 # --- Notebooks (channel visualization, attack traces, calibration plots) ----
 ipython>=8.20
