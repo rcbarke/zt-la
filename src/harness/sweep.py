@@ -334,8 +334,12 @@ def load_component_yaml(group: str, name: str, configs_root: Path) -> dict[str, 
             f"sweep materializer: missing component YAML {path} (group={group!r}, name={name!r})"
         )
     try:
-        with path.open("r", encoding="utf-8") as fh:
-            data = yaml.safe_load(fh)
+        # Read text first then parse the string. Passing a file handle to
+        # yaml.safe_load triggers an intermittent PyYAML stream-path corruption
+        # under the full unit-test suite (same class of issue fixed in
+        # flat_cell_diagnostic.py). The string path is unaffected.
+        text = path.read_text(encoding="utf-8")
+        data = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise SweepLoadError(f"sweep materializer: failed to parse {path}: {exc}") from exc
     if not isinstance(data, dict):
@@ -361,8 +365,11 @@ def load_sweep_yaml(path: Path) -> dict[str, Any]:
     if not path.is_file():
         raise SweepLoadError(f"sweep materializer: sweep YAML not found at {path}")
     try:
-        with path.open("r", encoding="utf-8") as fh:
-            data = yaml.safe_load(fh)
+        # Read text first then parse the string. See note above re: PyYAML
+        # stream-path corruption under the full unit-test suite. This was the
+        # ERROR seen in test_sweep_axis_directives_stripped_from_attack_cfg.
+        text = path.read_text(encoding="utf-8")
+        data = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise SweepLoadError(f"sweep materializer: failed to parse {path}: {exc}") from exc
     if not isinstance(data, dict):
