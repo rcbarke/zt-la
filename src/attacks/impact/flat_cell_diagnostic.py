@@ -412,8 +412,12 @@ class FlatCellVerdict:
 def _strict_load_yaml(path: Path) -> dict[str, Any]:
     if not path.is_file():
         raise FileNotFoundError(f"flat-cell diagnostic: YAML not found at {path}")
-    with path.open("r", encoding="utf-8") as fh:
-        data = yaml.safe_load(fh)
+    # Read the file as text and parse the resulting string. PyYAML's
+    # stream/file-handle path can interact badly with other plugins that
+    # patch SafeLoader internals (e.g. omegaconf via hydra-core under
+    # pytest); parsing a string avoids that surface entirely.
+    text = path.read_text(encoding="utf-8")
+    data = yaml.safe_load(text)
     if not isinstance(data, dict):
         raise ValueError(
             f"flat-cell diagnostic: {path} must parse to a dict, got {type(data).__name__}"
