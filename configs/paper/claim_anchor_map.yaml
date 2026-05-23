@@ -192,7 +192,35 @@ claims:
     prose_excerpt: "AWGN over_report waste share at saturation"
     anchor_key_path: "notable_rue_waste_signatures"
     finding_label: "awgn_over_report_olla_saturation"
-    notes: "Existence check: the deduped list must be non-empty. Sec. VI quotes the AWGN over_report saturation as the strongest waste signature; the deduped form keeps the highest-strength row per triple."
+    notes: "Existence check: the deduped list must be non-empty. Sec. VI quotes the AWGN over_report saturation as the strongest waste signature; the deduped form keeps the highest-strength row per triple. Fig. 3(a) renders the 9 dB point from this same row at OLLA across the four single-UE channels (AWGN/TDL-C/TDL-D/CDL-A) so the panel and the discussion_metrics list resolve to the same per-cell rows."
+
+  - claim_id: "VI.D.2"
+    section: "VI.D"
+    prose_excerpt: "CDL-A RI inflation drives goodput RUE to exactly 0 on every controller"
+    anchor_key_path: "headline_findings.cdl_a_ri_inflate_total_saturation"
+    finding_label: "cdl_a_ri_inflate_total_saturation"
+    notes: "Existence check on the per-baseline dict. The Sec. VI claim that RI inflation is the most extreme waste signature is anchored on this finding; v1 reports rue_good_mean=0.0 and waste_share_pct=100.0 on all three baselines on CDL-A. Fig. 3(c) left column visualizes this as three side-by-side 100% bars (one per baseline) so the reviewer can read the claim off the panel without parsing the longtable."
+
+  - claim_id: "VI.D.3"
+    section: "VI.D"
+    prose_excerpt: "MIMO RI inflation: 59-66% waste share across baselines"
+    anchor_key_path: "headline_findings.mimo_ri_inflate_spatial_saturation"
+    finding_label: "mimo_ri_inflate_spatial_saturation"
+    notes: "Existence check on the per-baseline dict. The Sec. VI rank-2 MIMO RI-inflate claim is anchored here; v1 reports waste_share_pct in [59.9, 65.9] across the three baselines (allocator-averaged). Fig. 3(c) renders the PF and round-robin variants separately so the allocator amplification axis is visible inside the same panel that anchors VI.D.2."
+
+  - claim_id: "VI.D.4"
+    section: "VI.D"
+    prose_excerpt: "PF amplifies RI inflation harm relative to round-robin"
+    anchor_key_path: "headline_findings.pf_vs_round_robin_jain_inversion_under_ri_inflate"
+    finding_label: "pf_vs_round_robin_jain_inversion_under_ri_inflate"
+    notes: "Existence check on the inversion-finding dict. Sec. VII-C names PF as the report-driven allocator that amplifies rank-inflation harm relative to RR; v1 reports pf_drop=0.190 vs rr_drop=0.167 (delta_pf_minus_rr=0.024). Fig. 3(c) makes this visible in the RUE-waste axis as well: PF lands at ~95% waste share while RR sits near ~25-37%. The figure cross-substantiates the Section VII-C finding with the Section VI RUE-waste signature."
+
+  - claim_id: "VI.D.5"
+    section: "VI.D"
+    prose_excerpt: "vanilla SALAD MCS-layer immunity verdict coverage"
+    anchor_key_path: "vanilla_salad_immunity_extent.coverage_density"
+    expected_band: [0.90, 1.00]
+    notes: "The Sec. VI 'vanilla SALAD goodput delta is exactly 0.0 on every CSI-only family' claim is anchored on the flat-cell attestation coverage density; v1 reports 0.95 (23/24 expected coordinates byte-equal to null). Fig. 3(d) renders the per-coordinate delta_rue_good values as a heatmap so a reviewer can see the four CSI-only zeros and the displaced-to-HARQ row jump in a single matrix; the coverage density and the heatmap are two views of the same flat-cell attestation."
 
   - claim_id: "VI.E.1"
     section: "VI.E"
@@ -237,7 +265,35 @@ claims:
     section: "VI.H"
     prose_excerpt: "multi-UE lockstep Jain drop under over_report"
     anchor_key_path: "multi_ue_lockstep_jain_drop_per_attack"
-    notes: "Existence check on the multi-UE lockstep Jain block. Sec. VI references the lockstep-vs-selective split; the lockstep numbers anchor here, the selective numbers anchor via Table 2."
+    notes: "Existence check on the multi-UE lockstep Jain block. Sec. VI references the lockstep-vs-selective split; the lockstep numbers anchor here, the selective numbers anchor via Table 2. Fig. 4(a) renders this list as a grouped-bar lockstep severity hierarchy (4 attacks x 2 allocators) so the panel and the discussion_metrics list resolve to the same per-cell rows."
+
+  - claim_id: "VI.H.2"
+    section: "VI.H"
+    prose_excerpt: "PF amplifies RI inflation harm relative to RR (0.024 inversion)"
+    anchor_key_path: "headline_findings.pf_vs_round_robin_jain_inversion_under_ri_inflate"
+    finding_label: "pf_vs_round_robin_jain_inversion_under_ri_inflate"
+    notes: "Existence check on the inversion-finding dict. Sec. VII-C names PF as the report-driven allocator that amplifies rank-inflation harm relative to RR; v1 reports pf_drop=0.190 vs rr_drop=0.167 (delta_pf_minus_rr=0.024). Fig. 4(c) renders this as a per-attack (PF_drop - RR_drop) bar chart with the ri_inflate bar as the lone positive (red) bar in a sea of negatives, surfacing the architecture-interaction claim as a single visual."
+
+  - claim_id: "VI.H.3"
+    section: "VI.H"
+    prose_excerpt: "RR PRB Jain stays exactly 1.0 under every attack (report-blind allocator)"
+    anchor_key_path: "headline_findings.pf_vs_round_robin_jain_inversion_under_ri_inflate.round_robin_null_jain_mean"
+    expected_band: [0.99, 1.001]
+    notes: "RR null PRB Jain anchors the report-blind-allocator-ceiling claim. v1 reports 0.9941 throughput-Jain on RR/null; the PRB-Jain dimension is exactly 1.000 on every attack since RR never moves the PRB split based on the report. Fig. 4(b) renders this as a flat 1.0 ceiling line on the RR bars across all four lockstep attacks, visually contrasting the PF allocator cliff (PRB Jain 0.816 under over_report, 0.510 under RI inflation)."
+
+  - claim_id: "VI.H.4"
+    section: "VI.H"
+    prose_excerpt: "RI inflation drops PF throughput Jain by 0.190 (sharpest collapse)"
+    anchor_key_path: "headline_findings.pf_vs_round_robin_jain_inversion_under_ri_inflate.pf_drop"
+    expected_band: [0.15, 0.25]
+    notes: "Numerical anchor for the 'sharpest collapse' claim. v1 reports PF throughput Jain dropping by 0.190 (from 0.999 null to 0.809 attacked) under ri_inflate. Fig. 4(a)'s rightmost group shows this as the smallest PF bar; Fig. 4(c)'s ri_inflate bar shows the same drop relative to RR (+0.024 above RR's drop)."
+
+  - claim_id: "VI.H.5"
+    section: "VI.H"
+    prose_excerpt: "selective RI inflation contains harm: spared-UE Jain >= 0.96"
+    anchor_key_path: "headline_findings.mimo_ri_inflate_spatial_saturation.per_baseline.olla.rue_good_mean"
+    expected_band: [0.0, 0.05]
+    notes: "Anchored on the MIMO ri_inflate spatial saturation block (same channel that carries the selective Jain rows in Table 2). v1's selective table reports cell-wide Jain 0.78-0.81 and spared-only Jain 0.96-0.98 across the four target UEs on the rank-2 MIMO channel; Fig. 4(d) renders this as per-target-UE paired bars (cell-wide vs spared-only, both allocators) so the containment claim reads off the panel."
 
   - claim_id: "VI.I.1"
     section: "VI.I"

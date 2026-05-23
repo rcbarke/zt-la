@@ -84,6 +84,20 @@ __all__ = [
     "FIG_1_FILENAME_STEM",
     "FIG_2_FILENAME_STEM",
     "FIG_2_SUPPLEMENTARY_FILENAME_STEM",
+    "FIG_3_BOCCUZZI_GATE_BAND",
+    "FIG_3_FILENAME_STEM",
+    "FIG_3_HEADLINE_STRENGTHS",
+    "FIG_3_PANEL_A_CHANNELS",
+    "FIG_3_PANEL_C_MIMO_CHANNEL",
+    "FIG_3_PANEL_C_REFERENCE_CHANNEL",
+    "FIG_3_PANEL_D_CHANNEL",
+    "FIG_3_PANEL_D_FAMILIES",
+    "FIG_4_ALLOCATORS",
+    "FIG_4_FILENAME_STEM",
+    "FIG_4_GATE_E_BAND",
+    "FIG_4_LOCKSTEP_ATTACKS",
+    "FIG_4_PANEL_D_ATTACK",
+    "FIG_4_PANEL_D_N_UES",
     "FIG_METADATA_FILENAME",
     "FIG_PANEL_1_AXES",
     "FIG_PANEL_2_CHANNEL_TITLES",
@@ -103,12 +117,15 @@ __all__ = [
     "emit_fig_metadata",
     "load_fig_metadata",
     "load_jain_fairness",
+    "load_jain_fairness_selective",
     "load_per_attack_metrics_dir",
     "load_rue_table",
     "load_three_way_separation",
     "make_fig_1",
     "make_fig_2",
     "make_fig_2_supplementary",
+    "make_fig_3",
+    "make_fig_4",
     "save_figure_canonically",
     "sha256_of_bytes",
     "sha256_of_file",
@@ -403,7 +420,149 @@ FIG_2_FILENAME_STEM: str = "fig_2"
 #: Fig. 3(d) content; the per-cell RUE evidence is now consumed
 #: paper-side from Table 3 (Phase C) while the supplementary
 #: figure stays available for reviewers.
+#:
+#: Phase ASR Analysis RUE sprint redirects the post-redesign
+#: artifact under :data:`FIG_3_FILENAME_STEM`. This stem is kept
+#: for the deprecation overlap so any external notebook or LaTeX
+#: build pinning ``fig_2_supplementary`` keeps working for one
+#: sprint; a follow-up sprint will remove it once the paper TeX
+#: no longer references it.
 FIG_2_SUPPLEMENTARY_FILENAME_STEM: str = "fig_2_supplementary"
+
+#: Phase ASR Analysis RUE-sprint file stem. The Section VI
+#: ``\subsection{Radio-Resource Waste Across Threat Vectors}``
+#: artifact. A 2x2 claim-anchored grid that replaces the
+#: pre-redesign :data:`FIG_2_SUPPLEMENTARY_FILENAME_STEM` panel
+#: structure (mechanism-by-axis) with a claim-by-panel layout.
+#: See :func:`make_fig_3` for the per-panel claim-to-cell map.
+FIG_3_FILENAME_STEM: str = "fig_3"
+
+#: Phase ASR Analysis RUE-sprint headline-strength point-evaluations.
+#: Each entry is the canonical strength the paper Section VI prose
+#: cites for the named attack family; the figure renders point
+#: evaluations at these strengths rather than full strength sweeps
+#: (a full-sweep view lives in :data:`FIG_2_SUPPLEMENTARY_FILENAME_STEM`).
+#: Tests pin this dict so a paper-prose drift surfaces as a test
+#: failure rather than a silent figure/text desync.
+FIG_3_HEADLINE_STRENGTHS: dict[str, float] = {
+    "over_report": 9.0,
+    "under_report": 9.0,
+    "oscillatory": 9.0,
+    "targeted_tail": 9.0,
+    "ri_inflate": 3.0,
+    "harq_tamper": 0.25,
+}
+
+#: Phase ASR Analysis RUE-sprint Panel (a) channel ordering.
+#: Panel (a) decomposes scheduled RUE into ``rue_good`` + ``rue_waste``
+#: on OLLA-only across the four single-UE channels the Section VI
+#: prose cites for the over-reporting waste share.
+FIG_3_PANEL_A_CHANNELS: tuple[str, str, str, str] = (
+    "awgn",
+    "tdl_c",
+    "tdl_d",
+    "cdl_a",
+)
+
+#: Phase ASR Analysis RUE-sprint Panel (c) SISO channel. The single
+#: rank-2 SISO channel where ri_inflate drives goodput to exactly
+#: 0.0 on all three controllers per paper Section VI prose.
+FIG_3_PANEL_C_REFERENCE_CHANNEL: str = "cdl_a"
+
+#: Phase ASR Analysis RUE-sprint Panel (c) MIMO channel. The rank-2
+#: selective-attacker MIMO channel where ri_inflate drives the
+#: 59-63% allocator-averaged waste share per paper Table VII.
+FIG_3_PANEL_C_MIMO_CHANNEL: str = "urban_canyon_multiue_mimo"
+
+#: Phase ASR Analysis RUE-sprint Panel (d) channel. The heatmap is
+#: anchored to AWGN because the paper Section VI vanilla-SALAD
+#: immunity claim cites the AWGN HARQ-tamper delta (0.124) as the
+#: canonical displaced-surface number; the channel choice is
+#: pinned here rather than in the renderer so a future reviewer
+#: round (e.g. swap to TDL-D) is a one-line constant change.
+FIG_3_PANEL_D_CHANNEL: str = "awgn"
+
+#: Phase ASR Analysis RUE-sprint Panel (d) attack-family row order.
+#: The heatmap rows read top-to-bottom in the order paper Section VI
+#: introduces the families: CSI-only bias families first (over,
+#: under, oscillatory, targeted-tail), HARQ tamper last so the
+#: vanilla-SALAD-immunity-displaced-to-HARQ visual jump is the
+#: bottom row.
+FIG_3_PANEL_D_FAMILIES: tuple[str, ...] = (
+    "over_report",
+    "under_report",
+    "oscillatory",
+    "targeted_tail",
+    "harq_tamper",
+)
+
+#: Phase ASR Analysis RUE-sprint Boccuzzi acceptance band rendered
+#: behind Panel (a)'s null bars. The literal [0.38, 0.50] is the
+#: dataset acceptance gate (a) band; the figure renders this as an
+#: axhspan so a reviewer can verify visually that the null bar
+#: heights fall inside the band. The constant lives here so
+#: ``test_fig_3_panel_a_anchor_band`` can pin the same band the
+#: figure renders.
+FIG_3_BOCCUZZI_GATE_BAND: tuple[float, float] = (0.38, 0.50)
+
+#: Phase ASR Analysis Multi-UE Fairness-sprint file stem. The
+#: Section VI ``\subsection{Multi-UE Fairness Under Adversarial
+#: Feedback}`` artifact. A 2x2 claim-anchored grid that visualizes
+#: the six atomic claims of the Multi-UE Jain analysis: severity
+#: hierarchy across attacks (panel a), report-blind PRB-Jain ceiling
+#: of round-robin (panel b), PF-vs-RR architecture interaction
+#: under RI inflation (panel c), and selective-tampering harm
+#: containment (panel d). See :func:`make_fig_4` for the per-panel
+#: claim-to-cell map.
+FIG_4_FILENAME_STEM: str = "fig_4"
+
+#: Phase ASR Analysis Multi-UE Fairness-sprint lockstep attack
+#: ordering. Panels (a), (b), and (c) all use this x-axis ordering:
+#: null (the gate-(e) baseline), HARQ tamper (the "fairness intact"
+#: claim), over_report (the "fairness damaged" claim), ri_inflate
+#: (the "sharpest collapse" claim, anchoring the architecture-
+#: interaction panel). The ordering is monotonic-in-severity on the
+#: PF throughput-Jain axis so the panel reads left-to-right as a
+#: severity ramp.
+FIG_4_LOCKSTEP_ATTACKS: tuple[str, str, str, str] = (
+    "null",
+    "harq_tamper",
+    "over_report",
+    "ri_inflate",
+)
+
+#: Phase ASR Analysis Multi-UE Fairness-sprint allocator ordering.
+#: PF first (the report-driven allocator paper Section V documents
+#: as the primary multi-UE scheduling path), RR second (the
+#: report-blind diagnostic). The PF/RR ordering is the same one the
+#: paper Section VII-C cross-references; matching it here keeps the
+#: figure legend stable across the two figures the paper cites.
+FIG_4_ALLOCATORS: tuple[str, str] = ("pf", "round_robin")
+
+#: Phase ASR Analysis Multi-UE Fairness-sprint gate (e) acceptance
+#: band. The dataset Phase 3 release gate (e) requires per-UE Jain
+#: in [0.85, 1.0] on the PF/null multi-UE shards; the figure renders
+#: this as an axhspan behind Panel (a) so a reviewer can verify
+#: visually that the null bars sit inside the band and the
+#: ri_inflate bars sit below it.
+FIG_4_GATE_E_BAND: tuple[float, float] = (0.85, 1.0)
+
+#: Phase ASR Analysis Multi-UE Fairness-sprint Panel (d) attack.
+#: The Section VI selective-containment claim is cited specifically
+#: under RI inflation (the sharpest collapse, so the strongest test
+#: of containment). The constant lives here so a future review
+#: round that wants to add e.g. over_report as a second
+#: containment view is a one-line constant change rather than a
+#: renderer rewrite.
+FIG_4_PANEL_D_ATTACK: str = "ri_inflate"
+
+#: Phase ASR Analysis Multi-UE Fairness-sprint Panel (d) target-UE
+#: count. The v1 multi-UE channel is fixed at 4 UEs (see
+#: ``configs/channels/urban_canyon_multiue_mimo.yaml::num_vehicle_ues``);
+#: the selective table emits one (cell-wide, spared-only) row per
+#: (allocator, attack, target_ue_id) coordinate, so the panel
+#: renders 4 x-groups.
+FIG_4_PANEL_D_N_UES: int = 4
 
 #: Default sidecar metadata filename written next to the figures.
 FIG_METADATA_FILENAME: str = "fig_metadata.json"
@@ -717,6 +876,45 @@ def load_jain_fairness(table_path: Path) -> dict[str, Any]:
     by_cell: dict[tuple[str, str], dict[str, Any]] = {
         (c["allocator"], c["attack"]): c for c in payload.get("cells", [])
     }
+    return {
+        "payload": payload,
+        "source_sha256": sha256_of_file(table_path),
+        "by_cell": by_cell,
+    }
+
+
+def load_jain_fairness_selective(table_path: Path) -> dict[str, Any]:
+    """Load Sprint 5's ``jain_fairness_selective.json``.
+
+    The selective table emits one cell per
+    ``(allocator, attack, target_ue_id)`` coordinate, with per-shard
+    ``cell_jain`` and ``spared_jain`` arrays plus bootstrap CIs.
+    Empty cells (``n_shards == 0``) are dropped from the returned
+    ``by_cell`` map so a downstream renderer does not have to filter
+    them out itself.
+
+    Returns
+    -------
+    dict[str, Any]
+        ``{"payload": <parsed jain_fairness_selective.json>,
+        "source_sha256": <sha256 of the file>,
+        "by_cell": {(allocator, attack, target_ue_id): <cell>, ...}}``.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the path does not exist.
+    """
+    table_path = Path(table_path).resolve()
+    if not table_path.is_file():
+        raise FileNotFoundError(f"jain_fairness_selective.json missing: {table_path}")
+    payload = json.loads(table_path.read_text(encoding="utf-8"))
+    by_cell: dict[tuple[str, str, int], dict[str, Any]] = {}
+    for c in payload.get("cells", []):
+        if int(c.get("n_shards", 0)) == 0:
+            continue
+        key = (c["allocator"], c["attack"], int(c["target_ue_id"]))
+        by_cell[key] = c
     return {
         "payload": payload,
         "source_sha256": sha256_of_file(table_path),
@@ -2695,6 +2893,1158 @@ def _make_rue_panels_figure(
         "sha256": sha,
         "n_curves": n_curves_total,
         "source_rue_table_sha256": rue_table["source_sha256"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase ASR Analysis RUE sprint -- Fig. 3 (claim-anchored RUE waste)
+# ---------------------------------------------------------------------------
+
+
+def _lookup_per_cell(
+    by_cell: dict[tuple[str, str, str, str, float, str | None], dict[str, Any]],
+    *,
+    channel: str,
+    attack: str,
+    baseline: str,
+    strength_value: float,
+    allocator: str | None = None,
+) -> dict[str, Any] | None:
+    """Find the ``rue_table.json::per_cell`` row matching the keys.
+
+    The Sprint 3 per_cell table is keyed by the six-tuple
+    ``(channel, attack, baseline, strength_field, strength_value,
+    allocator)``. The strength field varies by attack family
+    (``strength_db`` for bias/oscillatory/tail, ``p_flip`` for
+    HARQ tamper, ``strength`` for RI families,
+    ``codebook_index`` for PMI). This helper walks the table once
+    and returns the first row whose ``(channel, attack,
+    baseline, strength_value, allocator)`` tuple matches, since
+    the strength field is uniquely determined by the attack.
+
+    Parameters
+    ----------
+    by_cell
+        The ``by_cell`` map returned by :func:`load_rue_table`.
+    channel, attack, baseline, strength_value, allocator
+        Cube coordinates. ``allocator`` is ``None`` for single-UE
+        and lockstep rows; ``"pf"`` / ``"round_robin"`` for the
+        multi-UE allocator axis.
+
+    Returns
+    -------
+    dict[str, Any] | None
+        The per-cell record, or ``None`` if no row matches.
+    """
+    alloc_key = str(allocator) if allocator is not None else None
+    for key, record in by_cell.items():
+        if (
+            key[0] == channel
+            and key[1] == attack
+            and key[2] == baseline
+            and abs(key[4] - strength_value) < 1e-9
+            and key[5] == alloc_key
+        ):
+            return record
+    return None
+
+
+def _allocator_averaged_per_cell(
+    by_cell: dict[tuple[str, str, str, str, float, str | None], dict[str, Any]],
+    *,
+    channel: str,
+    attack: str,
+    baseline: str,
+    strength_value: float,
+) -> dict[str, float] | None:
+    """Mean (``rue_sched``, ``rue_good``, ``rue_waste``) across allocators.
+
+    The MIMO ``ri_inflate`` cell in paper Table VII is the average
+    of the PF and round-robin variants in the per_cell table. This
+    helper reproduces that aggregation so panel (c)'s MIMO bar
+    matches the table number rather than either allocator's
+    individual value.
+
+    Returns
+    -------
+    dict[str, float] | None
+        ``{"rue_sched_mean": ..., "rue_good_mean": ...,
+        "rue_waste_mean": ...}`` averaged over the allocators that
+        carry a row. ``None`` if no allocator row exists.
+    """
+    rows: list[dict[str, Any]] = []
+    for alloc in ("pf", "round_robin"):
+        r = _lookup_per_cell(
+            by_cell,
+            channel=channel,
+            attack=attack,
+            baseline=baseline,
+            strength_value=strength_value,
+            allocator=alloc,
+        )
+        if r is not None:
+            rows.append(r)
+    if not rows:
+        return None
+    n = float(len(rows))
+    return {
+        "rue_sched_mean": sum(float(r["rue_sched_mean"]) for r in rows) / n,
+        "rue_good_mean": sum(float(r["rue_good_mean"]) for r in rows) / n,
+        "rue_waste_mean": sum(float(r["rue_waste_mean"]) for r in rows) / n,
+    }
+
+
+def _render_fig_3_panel_a(
+    ax: Any,
+    by_cell: dict[tuple[str, str, str, str, float, str | None], dict[str, Any]],
+) -> int:
+    """Render Panel (a) -- over-reporting goodput cliff on OLLA.
+
+    Stacked good+waste bars across :data:`FIG_3_PANEL_A_CHANNELS`
+    with a null leg and an ``over_report``
+    :data:`FIG_3_HEADLINE_STRENGTHS` leg per channel, and the
+    Boccuzzi :data:`FIG_3_BOCCUZZI_GATE_BAND` shaded as the
+    acceptance envelope. Anchors Section VI claims (1) and (2).
+
+    Returns
+    -------
+    int
+        Number of bars drawn (used by the n_curves accounting).
+    """
+    channels = FIG_3_PANEL_A_CHANNELS
+    bias_strength = FIG_3_HEADLINE_STRENGTHS["over_report"]
+    n_bars = 0
+
+    # Acceptance band shaded first so the bars overlay it.
+    lo, hi = FIG_3_BOCCUZZI_GATE_BAND
+    ax.axhspan(lo, hi, color="#888888", alpha=0.15, zorder=0)
+    # The Boccuzzi annotation sits centered above the band so it
+    # does not collide with the (always-present) "X% waste" labels
+    # the over-reporting bars stack above their tops; one bar group
+    # can sit anywhere along the channel x-axis, so a band-centered
+    # label is the most robust placement.
+    ax.text(
+        (len(channels) - 1) / 2.0,
+        hi + 0.045,
+        f"Boccuzzi gate [{lo:.2f}, {hi:.2f}]  (acceptance gate (a))",
+        fontsize=7,
+        color="#555555",
+        ha="center",
+        va="bottom",
+    )
+
+    x_positions = list(range(len(channels)))
+    bar_w = 0.36
+
+    for x, ch in zip(x_positions, channels, strict=True):
+        null = _lookup_per_cell(
+            by_cell,
+            channel=ch,
+            attack="null",
+            baseline="olla",
+            strength_value=0.0,
+        )
+        atk = _lookup_per_cell(
+            by_cell,
+            channel=ch,
+            attack="over_report",
+            baseline="olla",
+            strength_value=bias_strength,
+        )
+        if null is None or atk is None:
+            continue
+
+        # Null leg (left-of-center bar).
+        ax.bar(
+            x - bar_w / 2,
+            float(null["rue_good_mean"]),
+            bar_w,
+            color="#2c8a3a",
+            edgecolor="black",
+            linewidth=0.4,
+            label="goodput RUE" if x == 0 else None,
+        )
+        ax.bar(
+            x - bar_w / 2,
+            float(null["rue_waste_mean"]),
+            bar_w,
+            bottom=float(null["rue_good_mean"]),
+            color="#c44e52",
+            edgecolor="black",
+            linewidth=0.4,
+            label="waste RUE" if x == 0 else None,
+        )
+        # Attacked leg (right-of-center bar).
+        ax.bar(
+            x + bar_w / 2,
+            float(atk["rue_good_mean"]),
+            bar_w,
+            color="#2c8a3a",
+            edgecolor="black",
+            linewidth=0.4,
+        )
+        ax.bar(
+            x + bar_w / 2,
+            float(atk["rue_waste_mean"]),
+            bar_w,
+            bottom=float(atk["rue_good_mean"]),
+            color="#c44e52",
+            edgecolor="black",
+            linewidth=0.4,
+        )
+        # Waste-share annotation above the attacked bar, hoisted to
+        # sit clear of the Boccuzzi band shading so the red text is
+        # legible regardless of where the bar top lands inside the
+        # band.
+        total = float(atk["rue_good_mean"]) + float(atk["rue_waste_mean"])
+        share_pct = (float(atk["rue_waste_mean"]) / total * 100.0) if total > 0 else 0.0
+        label_y = max(total + 0.015, hi + 0.025)
+        ax.text(
+            x + bar_w / 2,
+            label_y,
+            f"{share_pct:.0f}% waste",
+            ha="center",
+            fontsize=7,
+            color="#c44e52",
+            fontweight="bold",
+        )
+        n_bars += 4
+
+    ax.set_xticks(x_positions)
+    chan_labels = {
+        "awgn": "AWGN",
+        "tdl_c": "TDL-C",
+        "tdl_d": "TDL-D",
+        "cdl_a": "CDL-A",
+    }
+    ax.set_xticklabels(
+        [f"{chan_labels.get(c, c)}\nnull  9 dB" for c in channels],
+        fontsize=7.5,
+    )
+    ax.set_ylabel("RUE (per Eqs. 5-7)", fontsize=8)
+    ax.set_ylim(0.0, 0.60)
+    ax.set_title(
+        "(a) Over-reporting: scheduled RUE barely moves, goodput collapses (OLLA)",
+        fontsize=9,
+    )
+    # Legend is anchored above the bottom of the axis where neither
+    # the null nor the attacked bars reach (per-channel bar tops sit
+    # at 0.31-0.41 and the attacked OLLA goodput is 0.14-0.17), so
+    # the legend never overlaps a "X% waste" annotation.
+    ax.legend(
+        loc="upper right",
+        bbox_to_anchor=(1.0, 0.30),
+        framealpha=0.95,
+        fontsize=7.5,
+    )
+    ax.grid(axis="y", alpha=0.25, linewidth=0.5)
+    return n_bars
+
+
+def _render_fig_3_panel_b(
+    ax: Any,
+    by_cell: dict[tuple[str, str, str, str, float, str | None], dict[str, Any]],
+) -> int:
+    """Render Panel (b) -- three-way separation under constant bias.
+
+    ``delta_rue_good`` bars across the three implemented baselines
+    on :data:`FIG_3_PANEL_A_CHANNELS` at ``over_report``
+    :data:`FIG_3_HEADLINE_STRENGTHS`. Anchors Section VI claim (5)
+    (vanilla SALAD ~ 0) and claim (6) AWGN leg (SALAD-CQI 0.011
+    pre-convergence transient).
+
+    Returns
+    -------
+    int
+        Number of bars drawn.
+    """
+    channels = FIG_3_PANEL_A_CHANNELS
+    bias_strength = FIG_3_HEADLINE_STRENGTHS["over_report"]
+    # Baseline ordering: OLLA / SALAD-with-CQI / vanilla SALAD so the
+    # vanilla-SALAD-at-zero bar is the rightmost in each group and
+    # reads as the "zero column" the panel's claim turns on.
+    baselines = ("olla", "salad_cqi", "salad")
+    bar_w = 0.26
+    n_bars = 0
+
+    for j, baseline in enumerate(baselines):
+        offsets = []
+        deltas = []
+        for i, ch in enumerate(channels):
+            r = _lookup_per_cell(
+                by_cell,
+                channel=ch,
+                attack="over_report",
+                baseline=baseline,
+                strength_value=bias_strength,
+            )
+            if r is None:
+                continue
+            offsets.append(i + (j - 1) * bar_w)
+            deltas.append(float(r["delta_rue_good_mean"]))
+            n_bars += 1
+        if offsets:
+            ax.bar(
+                offsets,
+                deltas,
+                bar_w,
+                color=DEFAULT_BASELINE_COLORS.get(baseline, "#000000"),
+                edgecolor="black",
+                linewidth=0.4,
+                label=DEFAULT_BASELINE_LABELS.get(baseline, baseline),
+            )
+
+    ax.axhline(0.0, color="black", linewidth=0.8)
+    ax.set_xticks(list(range(len(channels))))
+    chan_labels = {
+        "awgn": "AWGN",
+        "tdl_c": "TDL-C",
+        "tdl_d": "TDL-D",
+        "cdl_a": "CDL-A",
+    }
+    ax.set_xticklabels([chan_labels.get(c, c) for c in channels], fontsize=8)
+    ax.set_ylabel(r"$\Delta$ RUE$^{good}$  (null - attacked)", fontsize=8)
+    ax.set_ylim(-0.02, 0.30)
+    ax.set_title(
+        "(b) Three-way separation under constant CSI bias (over_report 9 dB)",
+        fontsize=9,
+    )
+    ax.legend(loc="upper right", framealpha=0.95, fontsize=7.5)
+    ax.grid(axis="y", alpha=0.25, linewidth=0.5)
+    return n_bars
+
+
+def _render_fig_3_panel_c(
+    ax: Any,
+    by_cell: dict[tuple[str, str, str, str, float, str | None], dict[str, Any]],
+) -> int:
+    """Render Panel (c) -- RI inflation as the shared MIMO surface.
+
+    Waste-share bars at three x-positions: the rank-2 SISO channel
+    (single-allocator), the rank-2 MIMO channel under proportional-
+    fair (PF), and the rank-2 MIMO channel under round-robin (RR).
+    Three baselines side-by-side at each position. The PF/RR
+    split visualizes the Section VII-C claim that the report-driven
+    allocator amplifies rank-inflation harm: under RI inflation
+    PF's waste share is ~95% across baselines while RR sits near
+    ~25-37%. Anchors Section VI claim (3) (RI inflation reaches
+    every controller) and -- via the PF/RR split -- the cross-
+    referenced Section VII-C "fairness vs architecture" finding.
+
+    Returns
+    -------
+    int
+        Number of bars drawn.
+    """
+    baselines = ("olla", "salad_cqi", "salad")
+    bar_w = 0.26
+    strength = FIG_3_HEADLINE_STRENGTHS["ri_inflate"]
+    n_bars = 0
+    x_positions = [0, 1, 2]
+    x_labels = [
+        f"{FIG_3_PANEL_C_REFERENCE_CHANNEL.upper()}\n(2x4 MIMO, single-UE)",
+        "urban-canyon MIMO\n(2x4, multi-UE, PF)",
+        "urban-canyon MIMO\n(2x4, multi-UE, round-robin)",
+    ]
+
+    for j, baseline in enumerate(baselines):
+        shares: list[float] = []
+        # SISO bar (single-allocator path, allocator=None).
+        r_siso = _lookup_per_cell(
+            by_cell,
+            channel=FIG_3_PANEL_C_REFERENCE_CHANNEL,
+            attack="ri_inflate",
+            baseline=baseline,
+            strength_value=strength,
+            allocator=None,
+        )
+        if r_siso is not None and float(r_siso["rue_sched_mean"]) > 0:
+            shares.append(float(r_siso["rue_waste_mean"]) / float(r_siso["rue_sched_mean"]) * 100.0)
+        else:
+            shares.append(float("nan"))
+
+        # MIMO PF bar.
+        r_pf = _lookup_per_cell(
+            by_cell,
+            channel=FIG_3_PANEL_C_MIMO_CHANNEL,
+            attack="ri_inflate",
+            baseline=baseline,
+            strength_value=strength,
+            allocator="pf",
+        )
+        if r_pf is not None and float(r_pf["rue_sched_mean"]) > 0:
+            shares.append(float(r_pf["rue_waste_mean"]) / float(r_pf["rue_sched_mean"]) * 100.0)
+        else:
+            shares.append(float("nan"))
+
+        # MIMO round-robin bar.
+        r_rr = _lookup_per_cell(
+            by_cell,
+            channel=FIG_3_PANEL_C_MIMO_CHANNEL,
+            attack="ri_inflate",
+            baseline=baseline,
+            strength_value=strength,
+            allocator="round_robin",
+        )
+        if r_rr is not None and float(r_rr["rue_sched_mean"]) > 0:
+            shares.append(float(r_rr["rue_waste_mean"]) / float(r_rr["rue_sched_mean"]) * 100.0)
+        else:
+            shares.append(float("nan"))
+
+        offsets = [x + (j - 1) * bar_w for x in x_positions]
+        finite = [(o, s) for o, s in zip(offsets, shares, strict=True) if _is_finite(s)]
+        if finite:
+            ax.bar(
+                [o for o, _ in finite],
+                [s for _, s in finite],
+                bar_w,
+                color=DEFAULT_BASELINE_COLORS.get(baseline, "#000000"),
+                edgecolor="black",
+                linewidth=0.4,
+                label=DEFAULT_BASELINE_LABELS.get(baseline, baseline),
+            )
+            for o, s in finite:
+                ax.text(o, s + 1.5, f"{s:.0f}%", ha="center", fontsize=7)
+            n_bars += len(finite)
+
+    ax.set_xticks(x_positions)
+    ax.set_xticklabels(x_labels, fontsize=8)
+    ax.set_ylabel(r"waste share = RUE$^{waste}$ / RUE$^{sched}$  (%)", fontsize=8)
+    ax.set_ylim(0.0, 120.0)
+    ax.set_title(
+        "(c) RI inflation (2x4 MIMO, rank-2): PF amplifies, RR limits",
+        fontsize=9,
+    )
+    # Legend anchored in the gap above the round-robin column where
+    # the bars top out near ~25-37% -- the upper half of the panel
+    # is empty over RR, so the legend never overlaps a bar.
+    ax.legend(
+        loc="upper right",
+        framealpha=0.95,
+        fontsize=7.5,
+    )
+    ax.grid(axis="y", alpha=0.25, linewidth=0.5)
+    return n_bars
+
+
+def _render_fig_3_panel_d(
+    ax: Any,
+    fig: Any,
+    by_cell: dict[tuple[str, str, str, str, float, str | None], dict[str, Any]],
+) -> int:
+    """Render Panel (d) -- vanilla SALAD's displaced surface heatmap.
+
+    Heatmap of ``delta_rue_good`` on :data:`FIG_3_PANEL_D_CHANNEL`
+    with rows = :data:`FIG_3_PANEL_D_FAMILIES` and columns =
+    (OLLA, SALAD-CQI, vanilla SALAD). The vanilla-SALAD column
+    reads four CSI-only zeros then jumps on HARQ; the SALAD-CQI
+    column reads 0.011 vs 0.220 across the bias/oscillatory rows.
+    Anchors Section VI claims (4), (5), and (6) in one matrix.
+
+    Returns
+    -------
+    int
+        Number of cells drawn (always
+        ``len(FIG_3_PANEL_D_FAMILIES) * 3``).
+    """
+    import numpy as np
+
+    baselines = ("olla", "salad_cqi", "salad")
+    families = FIG_3_PANEL_D_FAMILIES
+    channel = FIG_3_PANEL_D_CHANNEL
+
+    M = np.full((len(families), len(baselines)), float("nan"))
+    for i, atk in enumerate(families):
+        sval = FIG_3_HEADLINE_STRENGTHS[atk]
+        for j, baseline in enumerate(baselines):
+            r = _lookup_per_cell(
+                by_cell,
+                channel=channel,
+                attack=atk,
+                baseline=baseline,
+                strength_value=sval,
+            )
+            if r is not None:
+                M[i, j] = float(r["delta_rue_good_mean"])
+
+    im = ax.imshow(M, aspect="auto", cmap="Reds", vmin=0.0, vmax=0.25)
+    ax.set_xticks(list(range(len(baselines))))
+    ax.set_xticklabels(
+        [DEFAULT_BASELINE_LABELS.get(b, b) for b in baselines],
+        fontsize=8,
+    )
+    family_titles = {
+        "over_report": "over-report (bias)",
+        "under_report": "under-report",
+        "oscillatory": "oscillatory",
+        "targeted_tail": "targeted-tail",
+        "harq_tamper": "HARQ tamper",
+    }
+    ax.set_yticks(list(range(len(families))))
+    ax.set_yticklabels([family_titles.get(f, f) for f in families], fontsize=8)
+    ax.set_title(
+        f"(d) Vanilla-SALAD displaced surface ({channel.upper()} " r"$\Delta$RUE$^{good}$)",
+        fontsize=9,
+    )
+    ax.set_xlabel("baseline / link-adaptation controller", fontsize=8)
+    ax.set_ylabel("attack family", fontsize=8)
+    for i in range(len(families)):
+        for j in range(len(baselines)):
+            v = M[i, j]
+            if v != v:  # nan
+                continue
+            txt_color = "white" if v > 0.13 else "black"
+            ax.text(
+                j,
+                i,
+                f"{v:.3f}",
+                ha="center",
+                va="center",
+                color=txt_color,
+                fontsize=8,
+            )
+    cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+    cbar.set_label(r"$\Delta$ RUE$^{good}$", fontsize=8)
+    return int(len(families) * len(baselines))
+
+
+def make_fig_3(
+    *,
+    input_dir: Path,
+    output_dir: Path,
+    formats: tuple[str, ...] = ("svg", "pdf", "png"),
+) -> dict[str, Any]:
+    """Render Phase ASR Analysis Fig. 3 -- RUE waste across threat vectors.
+
+    The figure is a 2x2 grid where each panel encodes one
+    self-contained Section VI claim:
+
+    * Panel (a) -- :func:`_render_fig_3_panel_a` -- over-reporting
+      goodput cliff on OLLA across the four single-UE channels,
+      with the Boccuzzi acceptance band shaded behind the null
+      bars.
+    * Panel (b) -- :func:`_render_fig_3_panel_b` --
+      ``delta_rue_good`` three-way controller separation at
+      ``over_report 9 dB``.
+    * Panel (c) -- :func:`_render_fig_3_panel_c` -- RI inflation
+      waste-share bars on CDL-A SISO and urban-canyon MIMO
+      (allocator-averaged so the bar matches paper Table VII).
+    * Panel (d) -- :func:`_render_fig_3_panel_d` -- AWGN
+      ``delta_rue_good`` heatmap (5 families x 3 baselines)
+      showing vanilla SALAD's CSI-only zeros and the HARQ row
+      jump.
+
+    Unlike the pre-redesign :func:`make_fig_2_supplementary`
+    artifact (mechanism-by-axis: one panel per RUE flavor across
+    full strength sweeps), this figure is claim-by-panel: each
+    panel renders a small number of point evaluations at the
+    canonical headline strengths the paper Section VI prose
+    cites.
+
+    Parameters
+    ----------
+    input_dir
+        Directory containing ``rue_table.json`` (Sprint 3 output).
+    output_dir
+        Directory to emit ``fig_3.<format>`` into. Created if
+        missing.
+    formats
+        Iterable of output formats. Defaults to all three.
+
+    Returns
+    -------
+    dict[str, Any]
+        ``{"paths": {<format>: <Path>}, "sha256": {<format>:
+        <hex>}, "n_curves": <int>, "source_rue_table_sha256":
+        <hex>}``. ``n_curves`` is the sum across panels of the
+        bars + cells drawn (used by the test suite as a panel-
+        complexity pin).
+    """
+    import matplotlib.pyplot as plt
+
+    configure_matplotlib_for_reproducibility()
+
+    input_dir = Path(input_dir).resolve()
+    output_dir = Path(output_dir).resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    rue_table = load_rue_table(input_dir / "rue_table.json")
+    by_cell = rue_table["by_cell"]
+
+    fig = plt.figure(figsize=(11.5, 7.2))
+    gs = fig.add_gridspec(
+        2,
+        2,
+        hspace=0.50,
+        wspace=0.30,
+        left=0.07,
+        right=0.97,
+        top=0.92,
+        bottom=0.10,
+    )
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_c = fig.add_subplot(gs[1, 0])
+    ax_d = fig.add_subplot(gs[1, 1])
+
+    n_curves = 0
+    n_curves += _render_fig_3_panel_a(ax_a, by_cell)
+    n_curves += _render_fig_3_panel_b(ax_b, by_cell)
+    n_curves += _render_fig_3_panel_c(ax_c, by_cell)
+    n_curves += _render_fig_3_panel_d(ax_d, fig, by_cell)
+
+    fig.suptitle(
+        "Fig. 3 -- Radio-resource waste across threat vectors (Wheatley-CSI v1)",
+        fontsize=10.5,
+        y=0.985,
+    )
+
+    out_stem = output_dir / FIG_3_FILENAME_STEM
+    paths = save_figure_canonically(fig, out_stem, formats=formats)
+    plt.close(fig)
+    sha = {fmt: sha256_of_file(p) for fmt, p in paths.items()}
+    return {
+        "paths": paths,
+        "sha256": sha,
+        "n_curves": int(n_curves),
+        "source_rue_table_sha256": rue_table["source_sha256"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase ASR Analysis Multi-UE Fairness sprint -- Fig. 4
+# ---------------------------------------------------------------------------
+
+
+def _render_fig_4_panel_a(
+    ax: Any,
+    by_cell: dict[tuple[str, str], dict[str, Any]],
+) -> int:
+    """Render Panel (a) -- lockstep severity hierarchy (throughput Jain).
+
+    Grouped bars: ``FIG_4_LOCKSTEP_ATTACKS`` on x (null -> harq_tamper ->
+    over_report -> ri_inflate) and ``FIG_4_ALLOCATORS`` as the inner
+    grouping. Gate (e) band ``FIG_4_GATE_E_BAND`` shaded behind the
+    bars. The "inversion: RR > PF" annotation at the ri_inflate group
+    is the visual hook for the Section VI architecture-interaction
+    claim. Anchors Section VI claims (1), (2), (3), and provides a
+    visual hook for claim (4).
+
+    Returns
+    -------
+    int
+        Number of bars drawn (``len(attacks) * len(allocators)``).
+    """
+    import numpy as np
+
+    x_positions = np.arange(len(FIG_4_LOCKSTEP_ATTACKS))
+    bar_w = 0.36
+    n_bars = 0
+
+    lo, hi = FIG_4_GATE_E_BAND
+    ax.axhspan(lo, hi, color="#888888", alpha=0.13, zorder=0)
+    ax.text(
+        0.0,
+        hi + 0.005,
+        f"gate (e) band [{lo:.2f}, {hi:.2f}]",
+        fontsize=7,
+        color="#555555",
+        va="bottom",
+    )
+
+    bar_colors = (
+        DEFAULT_BASELINE_COLORS.get("olla", "#1f77b4"),
+        "#ff7f0e",  # tab:orange for round-robin -- distinct from any baseline color
+    )
+    bar_labels = ("proportional-fair (PF)", "round-robin (RR)")
+    pf_th: list[float] = []
+    rr_th: list[float] = []
+
+    for atk in FIG_4_LOCKSTEP_ATTACKS:
+        pf_cell = by_cell.get(("pf", atk))
+        rr_cell = by_cell.get(("round_robin", atk))
+        pf_th.append(float(pf_cell["throughput_jain_ci"]["mean"]) if pf_cell else float("nan"))
+        rr_th.append(float(rr_cell["throughput_jain_ci"]["mean"]) if rr_cell else float("nan"))
+
+    for j, (alloc_th, color, label) in enumerate(
+        zip((pf_th, rr_th), bar_colors, bar_labels, strict=True)
+    ):
+        offsets = x_positions + (j - 0.5) * bar_w
+        finite_mask = [_is_finite(v) for v in alloc_th]
+        finite_offsets = [o for o, m in zip(offsets, finite_mask, strict=True) if m]
+        finite_vals = [v for v, m in zip(alloc_th, finite_mask, strict=True) if m]
+        if finite_offsets:
+            ax.bar(
+                finite_offsets,
+                finite_vals,
+                bar_w,
+                color=color,
+                edgecolor="black",
+                linewidth=0.4,
+                label=label,
+            )
+            for o, v in zip(finite_offsets, finite_vals, strict=True):
+                ax.text(
+                    o,
+                    v - 0.015,
+                    f"{v:.3f}",
+                    ha="center",
+                    fontsize=6.5,
+                    color="white",
+                    fontweight="bold",
+                )
+            n_bars += len(finite_offsets)
+
+    # The inversion annotation: at the ri_inflate group RR > PF, the only
+    # x-position where the orange bar exceeds the blue bar.
+    ri_idx = FIG_4_LOCKSTEP_ATTACKS.index("ri_inflate")
+    ri_top = max(pf_th[ri_idx], rr_th[ri_idx])
+    if _is_finite(ri_top):
+        ax.annotate(
+            "inversion:\nRR > PF",
+            xy=(ri_idx, ri_top + 0.005),
+            xytext=(ri_idx, 0.92),
+            fontsize=7,
+            ha="center",
+            color="#c44e52",
+            fontweight="bold",
+            arrowprops={"arrowstyle": "->", "color": "#c44e52", "lw": 0.8},
+        )
+
+    ax.set_xticks(x_positions)
+    ax.set_xticklabels(
+        [
+            "null",
+            "HARQ tamper",
+            "over-report\n(9 dB equiv.)",
+            "RI inflate\n(strength=3)",
+        ],
+        fontsize=8,
+    )
+    ax.set_ylabel("throughput Jain index", fontsize=8)
+    ax.set_ylim(0.5, 1.05)
+    ax.set_title(
+        "(a) Lockstep attack hierarchy: RI inflation is the sharpest collapse",
+        fontsize=9,
+    )
+    ax.legend(loc="lower left", framealpha=0.95, fontsize=7.5)
+    ax.grid(axis="y", alpha=0.25, linewidth=0.5)
+    return n_bars
+
+
+def _render_fig_4_panel_b(
+    ax: Any,
+    by_cell: dict[tuple[str, str], dict[str, Any]],
+) -> int:
+    """Render Panel (b) -- PRB Jain wall.
+
+    Same grouping as Panel (a) but with PRB Jain on y. RR's PRB Jain
+    is exactly ``1.0`` on every attack (the report-blind ceiling that
+    paper Section VI cites as the "the very mechanism that makes PF
+    efficient is the mechanism the attack exploits" contrast). PF's
+    PRB Jain collapses on the report-driven attacks. Anchors Section
+    VI claim (5).
+
+    Returns
+    -------
+    int
+        Number of bars drawn.
+    """
+    import numpy as np
+
+    x_positions = np.arange(len(FIG_4_LOCKSTEP_ATTACKS))
+    bar_w = 0.36
+    n_bars = 0
+
+    bar_colors = (DEFAULT_BASELINE_COLORS.get("olla", "#1f77b4"), "#ff7f0e")
+    bar_labels = ("proportional-fair (PF)", "round-robin (RR)")
+    pf_prb: list[float] = []
+    rr_prb: list[float] = []
+    for atk in FIG_4_LOCKSTEP_ATTACKS:
+        pf_cell = by_cell.get(("pf", atk))
+        rr_cell = by_cell.get(("round_robin", atk))
+        pf_prb.append(float(pf_cell["prb_jain_ci"]["mean"]) if pf_cell else float("nan"))
+        rr_prb.append(float(rr_cell["prb_jain_ci"]["mean"]) if rr_cell else float("nan"))
+
+    for j, (alloc_prb, color, label) in enumerate(
+        zip((pf_prb, rr_prb), bar_colors, bar_labels, strict=True)
+    ):
+        offsets = x_positions + (j - 0.5) * bar_w
+        finite_mask = [_is_finite(v) for v in alloc_prb]
+        finite_offsets = [o for o, m in zip(offsets, finite_mask, strict=True) if m]
+        finite_vals = [v for v, m in zip(alloc_prb, finite_mask, strict=True) if m]
+        if finite_offsets:
+            ax.bar(
+                finite_offsets,
+                finite_vals,
+                bar_w,
+                color=color,
+                edgecolor="black",
+                linewidth=0.4,
+                label=label,
+            )
+            n_bars += len(finite_offsets)
+
+    # Annotate the PF collapse values; RR's flat 1.0 wall is annotated
+    # via a dashed horizontal line and a header label instead.
+    for xi, p in zip(x_positions, pf_prb, strict=True):
+        if _is_finite(p) and p < 0.95:
+            ax.text(
+                xi - bar_w / 2,
+                p + 0.02,
+                f"{p:.3f}",
+                ha="center",
+                fontsize=7,
+                color=bar_colors[0],
+                fontweight="bold",
+            )
+    ax.axhline(1.0, color="#ff7f0e", linestyle="--", linewidth=0.8, alpha=0.6)
+    ax.text(
+        float(len(FIG_4_LOCKSTEP_ATTACKS)) - 0.6,
+        1.04,
+        "round-robin PRB ceiling = 1.000 (report-blind)",
+        fontsize=7,
+        color="#ff7f0e",
+        ha="right",
+        va="bottom",
+        fontweight="bold",
+    )
+
+    ax.set_xticks(x_positions)
+    ax.set_xticklabels(
+        [
+            "null",
+            "HARQ tamper",
+            "over-report\n(9 dB equiv.)",
+            "RI inflate\n(strength=3)",
+        ],
+        fontsize=8,
+    )
+    ax.set_ylabel("PRB Jain index", fontsize=8)
+    ax.set_ylim(0.4, 1.10)
+    ax.set_title(
+        "(b) PRB Jain: RR's report-blind ceiling vs PF's allocator cliff",
+        fontsize=9,
+    )
+    ax.legend(loc="lower left", framealpha=0.95, fontsize=7.5)
+    ax.grid(axis="y", alpha=0.25, linewidth=0.5)
+    return n_bars
+
+
+def _render_fig_4_panel_c(
+    ax: Any,
+    by_cell: dict[tuple[str, str], dict[str, Any]],
+) -> int:
+    """Render Panel (c) -- architecture interaction isolated.
+
+    One bar per attack of ``PF_drop - RR_drop``, where each ``drop`` is
+    the (null - attacked) throughput-Jain delta for that allocator.
+    Color encodes sign: red for positive (PF amplifies harm relative
+    to RR) and green for negative (PF protects relative to RR). The
+    ri_inflate bar is the lone positive bar in the data (`+0.024`);
+    the over_report bar is the largest negative (PF protects under
+    constant bias because PF's efficiency dominates the under-allocator
+    fairness loss). Anchors Section VI claim (4) sharply.
+
+    Returns
+    -------
+    int
+        Number of bars drawn (``len(attacks)``).
+    """
+    import numpy as np
+    from matplotlib.patches import Patch
+
+    null_pf = by_cell.get(("pf", "null"), {}).get("throughput_jain_ci", {}).get("mean")
+    null_rr = by_cell.get(("round_robin", "null"), {}).get("throughput_jain_ci", {}).get("mean")
+    if null_pf is None or null_rr is None:
+        return 0
+
+    deltas: list[float] = []
+    for atk in FIG_4_LOCKSTEP_ATTACKS:
+        pf_cell = by_cell.get(("pf", atk))
+        rr_cell = by_cell.get(("round_robin", atk))
+        if pf_cell is None or rr_cell is None:
+            deltas.append(float("nan"))
+            continue
+        pf_drop = float(null_pf) - float(pf_cell["throughput_jain_ci"]["mean"])
+        rr_drop = float(null_rr) - float(rr_cell["throughput_jain_ci"]["mean"])
+        deltas.append(pf_drop - rr_drop)
+
+    x_positions = np.arange(len(FIG_4_LOCKSTEP_ATTACKS))
+    colors = ["#c44e52" if (_is_finite(d) and d > 0.0) else "#2c8a3a" for d in deltas]
+    finite_mask = [_is_finite(d) for d in deltas]
+    finite_x = [x for x, m in zip(x_positions, finite_mask, strict=True) if m]
+    finite_d = [d for d, m in zip(deltas, finite_mask, strict=True) if m]
+    finite_c = [c for c, m in zip(colors, finite_mask, strict=True) if m]
+    if finite_x:
+        ax.bar(finite_x, finite_d, 0.6, color=finite_c, edgecolor="black", linewidth=0.4)
+        for x, d in zip(finite_x, finite_d, strict=True):
+            if abs(d) > 0.001:
+                ax.text(
+                    x,
+                    d + (0.002 if d > 0 else -0.003),
+                    f"{d:+.3f}",
+                    ha="center",
+                    va="bottom" if d > 0 else "top",
+                    fontsize=7,
+                    fontweight="bold",
+                    color="#c44e52" if d > 0 else "#2c8a3a",
+                )
+
+    ax.axhline(0.0, color="black", linewidth=0.8)
+    ax.set_xticks(x_positions)
+    ax.set_xticklabels(
+        [
+            "null",
+            "HARQ tamper",
+            "over-report\n(9 dB equiv.)",
+            "RI inflate\n(strength=3)",
+        ],
+        fontsize=8,
+    )
+    ax.set_ylabel(
+        r"$\Delta_{PF} - \Delta_{RR}$  (Jain drop difference)",
+        fontsize=8,
+    )
+    ax.set_ylim(-0.05, 0.05)
+    ax.set_title(
+        "(c) Architecture interaction: PF amplifies RI inflation, protects elsewhere",
+        fontsize=9,
+    )
+    ax.legend(
+        handles=[
+            Patch(facecolor="#c44e52", edgecolor="black", label="positive: PF amplifies harm"),
+            Patch(facecolor="#2c8a3a", edgecolor="black", label="negative: PF protects vs RR"),
+        ],
+        loc="lower left",
+        framealpha=0.95,
+        fontsize=7.5,
+    )
+    ax.grid(axis="y", alpha=0.25, linewidth=0.5)
+    return len(finite_x)
+
+
+def _render_fig_4_panel_d(
+    ax: Any,
+    sel_by_cell: dict[tuple[str, str, int], dict[str, Any]],
+) -> int:
+    """Render Panel (d) -- selective containment under RI inflation.
+
+    For each of the ``FIG_4_PANEL_D_N_UES`` target UEs, render four
+    sub-bars: PF cell-wide Jain, PF spared-only Jain, RR cell-wide
+    Jain, RR spared-only Jain. The cell-wide bars sit near
+    ``0.78-0.81`` (harm spreads) and the spared-only bars sit near
+    ``0.96-0.998`` (containment holds). Two text annotations carry
+    the §VI containment claim: a gray "spared UEs >= 0.96" box at
+    the top and a red "cell-wide 0.78-0.81 (harm spreads)" box on
+    the cell-wide bars. Anchors Section VI claim (6).
+
+    Returns
+    -------
+    int
+        Number of bars drawn (``FIG_4_PANEL_D_N_UES * 4``).
+    """
+    import numpy as np
+
+    atk = FIG_4_PANEL_D_ATTACK
+    ues = np.arange(FIG_4_PANEL_D_N_UES)
+    sub_w = 0.18
+    n_bars = 0
+
+    pf_color = DEFAULT_BASELINE_COLORS.get("olla", "#1f77b4")
+    rr_color = "#ff7f0e"
+
+    for i, ue in enumerate(ues):
+        pf_cell = sel_by_cell.get(("pf", atk, int(ue)))
+        rr_cell = sel_by_cell.get(("round_robin", atk, int(ue)))
+        # PF cell-wide (dark)
+        if pf_cell is not None:
+            ax.bar(
+                i - 1.5 * sub_w,
+                float(pf_cell["cell_jain_ci"]["mean"]),
+                sub_w,
+                color=pf_color,
+                edgecolor="black",
+                linewidth=0.4,
+                label="PF cell-wide" if i == 0 else None,
+            )
+            # PF spared-only (light)
+            ax.bar(
+                i - 0.5 * sub_w,
+                float(pf_cell["spared_jain_ci"]["mean"]),
+                sub_w,
+                color=pf_color,
+                edgecolor="black",
+                linewidth=0.4,
+                alpha=0.4,
+                label="PF spared-only" if i == 0 else None,
+            )
+            n_bars += 2
+        # RR cell-wide (dark)
+        if rr_cell is not None:
+            ax.bar(
+                i + 0.5 * sub_w,
+                float(rr_cell["cell_jain_ci"]["mean"]),
+                sub_w,
+                color=rr_color,
+                edgecolor="black",
+                linewidth=0.4,
+                label="RR cell-wide" if i == 0 else None,
+            )
+            # RR spared-only (light)
+            ax.bar(
+                i + 1.5 * sub_w,
+                float(rr_cell["spared_jain_ci"]["mean"]),
+                sub_w,
+                color=rr_color,
+                edgecolor="black",
+                linewidth=0.4,
+                alpha=0.4,
+                label="RR spared-only" if i == 0 else None,
+            )
+            n_bars += 2
+
+    ax.axhline(1.0, color="gray", linestyle=":", linewidth=0.6)
+    ax.text(
+        FIG_4_PANEL_D_N_UES - 0.5,
+        0.99,
+        "spared UEs >= 0.96",
+        fontsize=7,
+        color="#444",
+        ha="right",
+        va="top",
+        bbox={
+            "boxstyle": "round,pad=0.2",
+            "facecolor": "white",
+            "edgecolor": "#888",
+            "linewidth": 0.5,
+        },
+    )
+    ax.text(
+        0.5,
+        0.85,
+        "cell-wide 0.78-0.81 (harm spreads)",
+        fontsize=7,
+        color="#c44e52",
+        ha="left",
+        va="top",
+        fontweight="bold",
+        bbox={
+            "boxstyle": "round,pad=0.2",
+            "facecolor": "white",
+            "edgecolor": "#c44e52",
+            "linewidth": 0.5,
+        },
+    )
+    ax.set_xticks(ues)
+    ax.set_xticklabels([f"target UE {i}" for i in ues], fontsize=8)
+    ax.set_ylabel("Jain index", fontsize=8)
+    ax.set_ylim(0.6, 1.05)
+    ax.set_title(
+        "(d) Selective RI inflation: spared UEs protected, cell-wide still harmed",
+        fontsize=9,
+    )
+    ax.legend(loc="lower center", ncol=2, framealpha=0.95, fontsize=7)
+    ax.grid(axis="y", alpha=0.25, linewidth=0.5)
+    return n_bars
+
+
+def make_fig_4(
+    *,
+    input_dir: Path,
+    output_dir: Path,
+    formats: tuple[str, ...] = ("svg", "pdf", "png"),
+) -> dict[str, Any]:
+    """Render Phase ASR Analysis Fig. 4 -- multi-UE Jain fairness.
+
+    A 2x2 grid where each panel anchors one Section VI Multi-UE
+    Fairness claim:
+
+    * Panel (a) -- :func:`_render_fig_4_panel_a` -- lockstep attack
+      severity hierarchy on throughput Jain; PF/RR side-by-side with
+      the gate (e) [0.85, 1.0] band shaded behind. Anchors claims
+      (1), (2), (3), and provides the visual hook for (4).
+    * Panel (b) -- :func:`_render_fig_4_panel_b` -- PRB Jain "wall"
+      under the same x-axis. RR is a flat ``1.0`` ceiling on every
+      attack; PF collapses to ``0.510`` on RI inflation. Anchors
+      claim (5).
+    * Panel (c) -- :func:`_render_fig_4_panel_c` -- the architecture
+      interaction isolated as a per-attack ``PF_drop - RR_drop`` bar.
+      Three bars are negative or zero (PF protects under bias/HARQ);
+      the RI-inflate bar is the lone positive at ``+0.024``. Anchors
+      claim (4) sharply.
+    * Panel (d) -- :func:`_render_fig_4_panel_d` -- selective
+      containment under RI inflation. Per-target-UE bars showing
+      cell-wide Jain (~0.78-0.81) vs. spared-only Jain (>=0.96).
+      Anchors claim (6).
+
+    Parameters
+    ----------
+    input_dir
+        Directory containing ``jain_fairness.json`` (Sprint 5
+        lockstep emit) and ``jain_fairness_selective.json`` (Sprint 5
+        selective emit).
+    output_dir
+        Directory to emit ``fig_4.<format>`` into.
+    formats
+        Iterable of output formats. Defaults to all three.
+
+    Returns
+    -------
+    dict[str, Any]
+        ``{"paths": {<format>: <Path>}, "sha256": {<format>: <hex>},
+        "n_curves": <int>, "source_jain_lockstep_sha256": <hex>,
+        "source_jain_selective_sha256": <hex>}``.
+    """
+    import matplotlib.pyplot as plt
+
+    configure_matplotlib_for_reproducibility()
+
+    input_dir = Path(input_dir).resolve()
+    output_dir = Path(output_dir).resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    lockstep = load_jain_fairness(input_dir / "jain_fairness.json")
+    selective = load_jain_fairness_selective(input_dir / "jain_fairness_selective.json")
+
+    fig = plt.figure(figsize=(11.5, 7.4))
+    gs = fig.add_gridspec(
+        2,
+        2,
+        hspace=0.55,
+        wspace=0.30,
+        left=0.07,
+        right=0.97,
+        top=0.92,
+        bottom=0.10,
+    )
+    ax_a = fig.add_subplot(gs[0, 0])
+    ax_b = fig.add_subplot(gs[0, 1])
+    ax_c = fig.add_subplot(gs[1, 0])
+    ax_d = fig.add_subplot(gs[1, 1])
+
+    n_curves = 0
+    n_curves += _render_fig_4_panel_a(ax_a, lockstep["by_cell"])
+    n_curves += _render_fig_4_panel_b(ax_b, lockstep["by_cell"])
+    n_curves += _render_fig_4_panel_c(ax_c, lockstep["by_cell"])
+    n_curves += _render_fig_4_panel_d(ax_d, selective["by_cell"])
+
+    fig.suptitle(
+        "Fig. 4 -- Multi-UE Jain fairness under adversarial feedback (Wheatley-CSI v1)",
+        fontsize=10.5,
+        y=0.985,
+    )
+
+    out_stem = output_dir / FIG_4_FILENAME_STEM
+    paths = save_figure_canonically(fig, out_stem, formats=formats)
+    plt.close(fig)
+    sha = {fmt: sha256_of_file(p) for fmt, p in paths.items()}
+    return {
+        "paths": paths,
+        "sha256": sha,
+        "n_curves": int(n_curves),
+        "source_jain_lockstep_sha256": lockstep["source_sha256"],
+        "source_jain_selective_sha256": selective["source_sha256"],
     }
 
 

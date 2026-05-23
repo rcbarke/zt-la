@@ -9,16 +9,32 @@ CLI entry point that loads the Sprint 1-5 result tables under
 * Fig. 2 (Sprint 10 Phase B): per-Tier-B-channel three-way
   controller separation under constant CSI bias, with a bounded
   labeled saturation-knee window per channel.
-* Fig. 2 supplementary (Sprint 10 Phase B): RUE family
-  (``rue_sched``, ``rue_good``, ``rue_waste``, ``delta_rue_good``)
-  across attack and defense. Available for reviewers; the paper Sec.
-  VI body cites Table 3 for per-cell RUE evidence.
+* Fig. 2 supplementary (Sprint 10 Phase B, deprecated by Fig. 3):
+  RUE family (``rue_sched``, ``rue_good``, ``rue_waste``,
+  ``delta_rue_good``) across attack and defense. Available for
+  reviewers; kept for one-sprint deprecation overlap. The
+  post-redesign artifact lives under :func:`make_fig_3`.
+* Fig. 3 (Phase ASR Analysis RUE sprint): claim-anchored
+  ``\\subsection{Radio-Resource Waste Across Threat Vectors}``
+  panel grid -- over-reporting goodput cliff (a), three-way
+  separation under constant bias (b), RI inflation as shared
+  MIMO surface (c), vanilla-SALAD displaced HARQ surface (d).
+* Fig. 4 (Phase ASR Analysis Multi-UE Fairness sprint):
+  claim-anchored ``\\subsection{Multi-UE Fairness Under
+  Adversarial Feedback}`` panel grid -- lockstep attack
+  hierarchy on throughput Jain (a), report-blind PRB-Jain wall
+  of round-robin (b), PF-vs-RR architecture interaction under
+  RI inflation (c), per-target-UE selective-tampering
+  containment (d).
 
 Fig. 3(b) (throughput-BLER tradeoff under defenses) and Fig. 3(c)
 (MCS / rank stability under oscillatory tampering) are Phase 8
 deliverables (PPO-ZT-LA controller dependency). The ``make_fig_3b``
 and ``make_fig_3c`` entry points are kept as ``NotImplementedError``
-stubs so the CLI surface is stable across phases.
+stubs so the CLI surface is stable across phases. These are
+distinct from :func:`make_fig_3` -- Fig. 3 (the RUE sprint
+deliverable) is the Section VI figure; the ``make_fig_3b`` /
+``make_fig_3c`` stubs cover Section VIII/IX defenses figures.
 
 Provenance
 ----------
@@ -52,7 +68,10 @@ CLI options
     --quiet                     Suppress info logging.
     --skip-fig-1                Skip Fig. 1 emit.
     --skip-fig-2                Skip Fig. 2 emit.
-    --skip-fig-2-sup            Skip the Fig. 2 supplementary emit.
+    --skip-fig-2-sup            Skip the Fig. 2 supplementary emit
+                                (deprecated; superseded by Fig. 3).
+    --skip-fig-3                Skip Fig. 3 emit.
+    --skip-fig-4                Skip Fig. 4 emit.
 """
 
 from __future__ import annotations
@@ -85,9 +104,10 @@ _DEFAULT_FORMATS: tuple[str, ...] = ("svg", "pdf", "png")
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Phase 4 paper-figure driver. Renders Fig. 1, Fig. 2, and "
-            "Fig. 2 supplementary from the Sprint 1-5 result tables. "
-            "Fig. 3(b) and Fig. 3(c) are Phase 8 deliverables."
+            "Phase 4 paper-figure driver. Renders Fig. 1, Fig. 2, "
+            "Fig. 2 supplementary, and the Phase ASR Analysis Fig. 3 "
+            "from the Sprint 1-5 result tables. Fig. 3(b) and "
+            "Fig. 3(c) are Phase 8 deliverables."
         )
     )
     parser.add_argument(
@@ -146,7 +166,25 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--skip-fig-2-sup",
         action="store_true",
-        help="Do not emit the Fig. 2 supplementary.",
+        help=("Do not emit the Fig. 2 supplementary (deprecated; superseded by Fig. 3)."),
+    )
+    parser.add_argument(
+        "--skip-fig-3",
+        action="store_true",
+        help=(
+            "Do not emit Fig. 3. The Phase ASR Analysis RUE-sprint "
+            "deliverable that anchors Section VI Radio-Resource "
+            "Waste subsection."
+        ),
+    )
+    parser.add_argument(
+        "--skip-fig-4",
+        action="store_true",
+        help=(
+            "Do not emit Fig. 4. The Phase ASR Analysis Multi-UE "
+            "Fairness sprint deliverable that anchors Section VI "
+            "Multi-UE Fairness subsection."
+        ),
     )
     return parser.parse_args(argv)
 
@@ -224,6 +262,40 @@ def make_fig_2_supplementary(
     )
 
 
+def make_fig_3(
+    *,
+    input_dir: Path,
+    output_dir: Path,
+    formats: tuple[str, ...] = _DEFAULT_FORMATS,
+) -> dict[str, Any]:
+    """Emit Fig. 3 (Phase ASR Analysis RUE sprint) into ``output_dir``."""
+    from attacks.impact.figures import make_fig_3 as _make_fig_3
+
+    return _make_fig_3(
+        input_dir=input_dir,
+        output_dir=output_dir,
+        formats=formats,
+    )
+
+
+def make_fig_4(
+    *,
+    input_dir: Path,
+    output_dir: Path,
+    formats: tuple[str, ...] = _DEFAULT_FORMATS,
+) -> dict[str, Any]:
+    """Emit Fig. 4 (Phase ASR Analysis Multi-UE Fairness sprint)
+    into ``output_dir``.
+    """
+    from attacks.impact.figures import make_fig_4 as _make_fig_4
+
+    return _make_fig_4(
+        input_dir=input_dir,
+        output_dir=output_dir,
+        formats=formats,
+    )
+
+
 def make_fig_3b(*, input_dir: Path, output_dir: Path, **kwargs: Any) -> dict[str, Any]:
     """Stub for Fig. 3(b) (Phase 8 deliverable)."""
     raise NotImplementedError("Phase 8 deliverable")
@@ -284,6 +356,8 @@ def main(argv: list[str] | None = None) -> int:
     skip_fig_1 = bool(args.skip_fig_1)
     skip_fig_2 = bool(args.skip_fig_2)
     skip_fig_2_sup = bool(args.skip_fig_2_sup)
+    skip_fig_3 = bool(args.skip_fig_3)
+    skip_fig_4 = bool(args.skip_fig_4)
 
     if not input_dir.is_dir():
         print(
@@ -369,6 +443,50 @@ def main(argv: list[str] | None = None) -> int:
                     f"[10_make_paper_figures] Fig 2 sup emitted "
                     f"({r2sup['n_curves']} curves) -> {output_dir}"
                 )
+        if not skip_fig_3:
+            try:
+                r3 = make_fig_3(
+                    input_dir=input_dir,
+                    output_dir=output_dir,
+                    formats=formats,
+                )
+            except FileNotFoundError as exc:
+                print(
+                    f"[10_make_paper_figures] missing input for Fig 3: {exc}",
+                    file=sys.stderr,
+                )
+                return 2
+            figures_record["fig_3"] = {
+                fmt: {"filename": r3["paths"][fmt].name} for fmt in r3["paths"]
+            }
+            n_curves_total += int(r3["n_curves"])
+            if not args.quiet:
+                print(
+                    f"[10_make_paper_figures] Fig 3 emitted "
+                    f"({r3['n_curves']} curves) -> {output_dir}"
+                )
+        if not skip_fig_4:
+            try:
+                r4 = make_fig_4(
+                    input_dir=input_dir,
+                    output_dir=output_dir,
+                    formats=formats,
+                )
+            except FileNotFoundError as exc:
+                print(
+                    f"[10_make_paper_figures] missing input for Fig 4: {exc}",
+                    file=sys.stderr,
+                )
+                return 2
+            figures_record["fig_4"] = {
+                fmt: {"filename": r4["paths"][fmt].name} for fmt in r4["paths"]
+            }
+            n_curves_total += int(r4["n_curves"])
+            if not args.quiet:
+                print(
+                    f"[10_make_paper_figures] Fig 4 emitted "
+                    f"({r4['n_curves']} curves) -> {output_dir}"
+                )
 
         # Emit a non-crypto provenance manifest next to the figures.
         from attacks.impact.figures import emit_fig_metadata
@@ -381,6 +499,10 @@ def main(argv: list[str] | None = None) -> int:
             notes.append("Fig 2 skipped via --skip-fig-2")
         if skip_fig_2_sup:
             notes.append("Fig 2 supplementary skipped via --skip-fig-2-sup")
+        if skip_fig_3:
+            notes.append("Fig 3 skipped via --skip-fig-3")
+        if skip_fig_4:
+            notes.append("Fig 4 skipped via --skip-fig-4")
         notes.append("Fig 3(b) reserved for Phase 8 (PPO-ZT-LA dependency)")
         notes.append("Fig 3(c) reserved for Phase 8 (PPO-ZT-LA dependency)")
         notes.append(
