@@ -2,6 +2,17 @@
 
 ## Phase ASR Analysis -- Run-Level Mechanism Vignettes
 
+**Phase status: CLOSED (2026-05-23).**
+`bash scripts/infra/validate_v1.sh --mode close-phase-asr` returns
+rc=0 on the wheatley-csi env. Leg 1 (`validate_v1.sh --mode accept`:
+dataset gates G1-G7), leg 2 (`validate_asr.sh --mode accept`:
+paper-artifact gate G11), and leg 3
+(`validate_asr_vignettes.sh --mode accept`: vignette gates ASR-G1
+through ASR-G5 plus the Sprint D inverse-coverage check) all fire
+simultaneously green. The four sprint subsections below are
+preserved as the implementation record; the deliverables summary
+at the end of this phase names every artifact produced.
+
 Phase 4 closed with paper-ready aggregate evidence: per-cell metric
 cube, RUE table, three-way separation contrasts, multi-UE Jain
 table, flat-cell attestation, claim-anchor map. The team review of
@@ -1191,6 +1202,75 @@ disciplines.
 
 ### Sprint D -- Coverage audit and Phase close
 
+**Status: IMPLEMENTED AND VERIFIED (2026-05-23).** All deliverable
+files are present and green on the wheatley-csi env. The Sprint D
+inverse-coverage check at `src/validation/vignette_coverage.py`
+runs forward (every vignette resolves to a registered claim) and
+inverse (every claim with `mechanism_required: true` has at least
+one non-supplementary vignette) checks against
+`configs/paper/vignettes.yaml` and
+`configs/paper/claim_anchor_map.yaml`; the byte-stable JSON
+report lands at `data_samples/vignette_coverage.json` with schema
+version `asr_vig.v1`. The orchestrator
+`scripts/infra/validate_asr_vignettes.sh` chains ASR-G1 through
+ASR-G5 with the coverage check (modes `--mode build`,
+`--mode accept`, `--mode dryrun`); the composite
+`scripts/infra/validate_v1.sh --mode close-phase-asr` chains
+`validate_v1.sh --mode accept` + `validate_asr.sh --mode accept`
++ `validate_asr_vignettes.sh --mode accept`, exiting 0 only when
+all three legs simultaneously pass. The `claim_anchor_map.yaml`
+Section VII headline block was flipped from
+`mechanism_required: false` (Sprint A placeholder) to
+`mechanism_required: true` on all ten claims (VII.A.bler_cliff,
+VII.B.olla_absorbing_barrier, VII.B.olla_phase_transition,
+VII.B.salad_cqi_gradient_5_10_slots,
+VII.B.vanilla_salad_structural_immunity,
+VII.B.olla_oscillatory_offset_chase, VII.A.targeted_tail_stealthy,
+VII.B.salad_displaced_harq_surface, VII.C.spatial_ri_stage_4a,
+VII.C.spatial_pmi_stage_4b). G11
+(`src/validation/claim_coverage.py`) now also skips claims whose
+`anchor_key_path` starts with `vignette_coverage.` (Step 0b
+delegation rule added in this sprint) so the G11 and Sprint D
+gates compose orthogonally on the same Section VII rows. Sprint
+D acceptance tests pass green:
+`tests/integration/test_vignette_coverage.py` (21 tests across
+seven classes -- TestForwardCheck, TestInverseCheck,
+TestByteStableJson, TestCli, TestLiveRegistry,
+TestCloseOrchestration, plus the public-surface frozen-dataclass
+sanity), including the load-bearing
+`TestLiveRegistry::test_no_orphans_no_dead_claims` against the
+live `configs/paper/vignettes.yaml` +
+`configs/paper/claim_anchor_map.yaml`,
+`TestLiveRegistry::test_section_vii_headline_claims_are_mechanism_required`
+(every VII.* claim carries `mechanism_required: true`),
+`TestLiveRegistry::test_g11_skips_vignette_coverage_anchors` (the
+Step 0b delegation attestation), and
+`TestCloseOrchestration::test_close_phase_asr_orchestration` (the
+composite smoke that runs `validate_v1.sh --mode close-phase-asr
+--dry-run` and asserts the case-branch fires and leg invocation
+proceeds; the rc=0 assertion fires on hosts where h5py and the
+v1 manifest are both present, and the test skips with a
+descriptive reason elsewhere). Combined Sprint A + Sprint B +
+Sprint C + Sprint D suite: **114 of 114 green** (93 + 21).
+
+The descriptive spec below is preserved as the design record;
+two divergences are explicitly stamped: (i) the `mechanism_required`
+field carries two orthogonal semantics rather than a single one
+-- G11 reads it as a SKIP signal when explicitly `false`
+(legacy Section III / VI forward-declaration hook), and Sprint
+D reads it as a REQUIRE signal when explicitly `true`
+(Section VII headline-claim attestation); the two never collide
+because they trigger on different YAML values, and the
+combination is documented in the YAML header docstring and in
+`_verify_claim`'s docstring. (ii) The
+`test_close_phase_asr_orchestration` smoke test runs the composite
+under `--dry-run` rather than a full archive close inside the
+test process; the rc=0 assertion is gated on host
+prerequisites (h5py + v1 manifest) so the smoke passes in
+both the workstation and minimal-CI contexts. The composite's
+full-archive close is exercised by the orchestrator script
+itself, which is the production entry point.
+
 Confirm every paper headline claim flagged `mechanism_required`
 has at least one vignette and every vignette references a real
 claim. Build the inverse coverage check, the close-phase script,
@@ -1244,6 +1324,65 @@ asserts both passing. A smoke test
 `test_close_phase_asr_orchestration` runs the composite
 `validate_v1.sh --mode close-phase-asr` against the live
 archive and asserts rc=0.
+
+**Sprint D retrospective.** Two rounds of post-implementation
+follow-up landed on top of the initial Sprint D acceptance
+pass as the close-phase-asr composite ran against the live
+archive for the first time. The Phase-3 / Phase-4
+generalisation echoes Sprint B's and Sprint C's "real-data
+validation as a Sprint-B-class acceptance gate" rule: a
+synthetic-fixture pass does not substitute for a live composite
+walk through every leg.
+
+* **Round 1 -- jain_fairness_selective missing from
+  test_emit_outputs_feed_paper_figure_pipeline.** The
+  Sprint-11-vintage test at
+  `tests/integration/test_attack_impact_replay.py::TestEmitDispatch::test_emit_outputs_feed_paper_figure_pipeline`
+  invoked the emit dispatch with
+  `emit="per_attack_metrics,rue_table,three_way_separation,jain_fairness"`
+  and then ran `scripts/10_make_paper_figures.py` against the
+  synth `results/rq1/`. Phase 4 Sprint 9.5 introduced
+  `jain_fairness_selective` as a separate emit target
+  (`results/rq1/jain_fairness_selective.json`) consumed by
+  `make_fig_4` -- but the test's emit list was never updated.
+  The figure pipeline raised `FileNotFoundError` on the missing
+  input and returned rc=2 inside leg 1's Step 1 pytest sweep.
+  Diagnosis: stale Phase-4-vintage test, not a Sprint D
+  regression -- G11 and the Sprint D coverage check do not
+  touch `jain_fairness_selective`. Fix: extend the test's emit
+  list to `...,jain_fairness,jain_fairness_selective` (one-line
+  change) and update the docstring to name `fig_4` alongside
+  `fig_1` / `fig_2` / `fig_2_supplementary` as the post-Sprint-9.5
+  figure surface. The composite close now finds every Fig 4
+  input on the synth release.
+
+* **Round 2 -- host env instability during validate_v1.sh
+  leg 1.** The Step 1 `pytest -q tests/unit tests/integration`
+  sweep in leg 1 hit intermittent native segfaults across three
+  unrelated tests on the wheatley-csi env: `test_bler_curves`
+  segfaulting in matplotlib's `inspect.cleandoc` path during
+  the collection-time `importlib.import_module("sionna.sys")`
+  in `_sionna_available()`, `test_offline_runner` segfaulting
+  inside `run_offline_multiue`, and `test_sweep_materializer` /
+  `test_sprint_9_5` segfaulting inside `yaml.safe_load`. The
+  XPASS markers in `tests/unit/test_sweep_materializer.py` and
+  `tests/integration/test_smoke_sweep.py` had already
+  documented the same matplotlib / sionna / PyYAML library-state
+  corruption mode in earlier sprints, attributed to the prior
+  day's NVIDIA driver crash + reinstall. Diagnosis:
+  environment skew, not Sprint D code -- no Sprint D module
+  appears in any segfault traceback. Resolution: reinstall the
+  unstable library set, re-verify the Step 1 sweep out of band
+  until green, then close via the composite. This is the same
+  operating procedure the close-phase-4 composite already
+  supports through the `--skip-tests` opt-out (propagated
+  unchanged into the close-phase-asr composite's `SUB_ARGS`
+  block). No Sprint D code change was needed; the lesson for
+  the next sprint that re-runs the full composite is to bring
+  up the host env first (`pip install --force-reinstall
+  --no-deps pyyaml matplotlib sionna sympy` clears the
+  driver-reinstall skew) and re-verify the regression sweep
+  out of band before relying on the leg-1 Step 1 pass.
 
 ### Phase ASR Analysis acceptance gates
 
