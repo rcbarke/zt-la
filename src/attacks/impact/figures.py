@@ -1061,7 +1061,17 @@ def build_rue_points_for_panels(
     dict[str, list[RUEPoint]]
         ``{baseline: [RUEPoint, ...]}`` sorted by (channel, strength).
     """
-    per_cell = rue_table.get("per_cell", []) or []
+    # ``load_rue_table`` wraps the parsed JSON in ``{"payload": <raw>,
+    # "source_sha256": ..., "by_cell": ..., "by_directional": ...}``,
+    # but earlier call sites and tests passed the raw payload (with a
+    # top-level ``per_cell`` key) directly. Accept both shapes so the
+    # figure pipeline reaches per-cell data regardless of caller.
+    per_cell = rue_table.get("per_cell")
+    if not per_cell:
+        payload = rue_table.get("payload")
+        if isinstance(payload, dict):
+            per_cell = payload.get("per_cell", []) or []
+    per_cell = per_cell or []
     out: dict[str, list[RUEPoint]] = {bl: [] for bl in baselines}
     for cell in per_cell:
         c_channel = cell.get("channel")
@@ -1080,6 +1090,9 @@ def build_rue_points_for_panels(
                 baseline=str(c_baseline),
                 strength_field=str(cell.get("strength_field", "")),
                 strength_value=_as_float(cell.get("strength_value")),
+                rue_sched_mean=_as_float(cell.get("rue_sched_mean")),
+                rue_sched_ci_lower=_as_float(cell.get("rue_sched_ci_lower")),
+                rue_sched_ci_upper=_as_float(cell.get("rue_sched_ci_upper")),
                 rue_good_mean=_as_float(cell.get("rue_good_mean")),
                 rue_good_ci_lower=_as_float(cell.get("rue_good_ci_lower")),
                 rue_good_ci_upper=_as_float(cell.get("rue_good_ci_upper")),

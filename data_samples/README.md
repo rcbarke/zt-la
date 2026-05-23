@@ -47,7 +47,7 @@ data_samples/
     paper_fig_6a.{svg,pdf,png}           # BLER cliff overlay
     paper_fig_6b.{svg,pdf,png}           # MCS variance / oscillatory
     paper_fig_6c.{svg,pdf,png}           # HARQ recovery / SALAD displacement
-    paper_fig_6d.{svg,pdf,png}           # Jain collapse (sourced from Sprint 5)
+    paper_fig_6d.{svg,pdf,png}           # Jain collapse vs RI strength (PF / RR)
     paper_fig_7a.{svg,pdf,png}           # AWGN three-way + absorbing barrier
     paper_fig_7b.{svg,pdf,png}           # TDL-C phase transition
     paper_fig_7c.{svg,pdf,png}           # TDL-D phase transition
@@ -237,10 +237,25 @@ predicates attest:
   null-leg envelope.
 * `paper_fig_6c` shows HARQ feedback (controller-visible) vs the
   PHY-truth `decoded` column on the harq_tamper vignette.
-* `paper_fig_6d` is annotation-only on top of the Sprint 5
-  `results/rq1/jain_fairness.json` table (the multi-UE Jain
-  collapse is the source of truth there; the vignette is the
-  per-slot anchor).
+* `paper_fig_6d` plots the throughput-Jain collapse vs RI-inflation
+  strength under both allocators -- PF (solid) and round-robin
+  (dashed) -- from the Sprint 5
+  `results/rq1/jain_fairness.json` table. The cells aggregate over
+  every (allocator, attack) shard, so the per-strength curve is
+  recovered by pairing each cell's `shard_ids` with its
+  `throughput_jain_per_shard` and parsing
+  `(channel, strength)` from the canonical scenario_id tokens
+  (`ch_<channel>`, `strength_<int>`, `__sel_ue_<int>`). The plot
+  restricts to `urban_canyon_multiue_mimo` selective shards
+  because that subset carries the spatial-scheduling evidence:
+  PF drops from **0.999 at strength 0 to a 0.72 plateau** for
+  strength >= 1, RR drops to **0.75** -- matching the paper text's
+  "0.72-0.75 plateau" claim. The rank-1 lockstep block stays at
+  ~0.999 on every strength because RI inflation on a rank-1
+  channel cannot move Stage 4a; averaging it in would mask the
+  collapse. The `ri_inflate_olla_ucmm_s3_sel0` vignette remains
+  the per-slot mechanism anchor for the Stage 4a propagation that
+  this overlay illustrates at the cube level.
 * `paper_fig_7a/b/c` show the per-channel BLER trajectory of the
   headline OLLA vignette with the predicate's `evidence_window`
   shaded ("absorbing barrier" on AWGN at 18 dB; "phase transition"

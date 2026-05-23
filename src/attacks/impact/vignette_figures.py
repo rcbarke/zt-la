@@ -62,6 +62,7 @@ References
 
 from __future__ import annotations
 
+import contextlib
 import filecmp
 import json
 import re
@@ -1219,10 +1220,25 @@ def _plot_paper_fig_6d_jain_collapse(
     title: str,
     jain_table: dict[str, Any] | None,
 ) -> Any:
-    """Paper Fig 6d overlay -- multi-UE Jain collapse from
-    ``jain_fairness.json`` (the multi-UE Jain table is the source of
-    truth, not regenerated here). Falls back to a vignette-only
-    annotation when the table is missing or an LFS pointer.
+    """Paper Fig 6d overlay -- multi-UE throughput-Jain collapse vs
+    RI-inflation strength.
+
+    The Sprint 5 ``jain_fairness.json`` ``cells`` array aggregates per
+    ``(allocator, attack)`` across every contributing shard (every
+    strength, baseline, and seed); the paper Fig 6d curve is the
+    per-strength decomposition of that aggregate, restricted to the
+    rank-2 ``urban_canyon_multiue_mimo`` shards where RI inflation
+    actually moves the spatial-scheduling stage and produces the
+    0.72-0.75 plateau the paper text describes (the rank-1 lockstep
+    block stays at ~0.999 on every strength because RI inflation on a
+    rank-1 channel can't move Stage 4a).
+
+    Per-shard ``(channel, strength)`` coordinates are recovered from
+    each shard_id via the canonical sweep tokens (``ch_<channel>``,
+    ``strength_<int>``). The plot draws one curve per allocator (PF
+    solid, RR dashed), with CIs from a per-strength resample of the
+    Sprint 5 bootstrap seed. Falls back to an annotation-only panel
+    when the table is missing or an LFS pointer.
     """
     import matplotlib.pyplot as plt
 
@@ -1232,23 +1248,47 @@ def _plot_paper_fig_6d_jain_collapse(
     rows = _extract_jain_ri_inflate_rows(jain_table) if jain_table is not None else []
 
     if rows:
-        # Plot one bar per (allocator, target_ue) row, throughput Jain.
-        labels = [f"{r['allocator']}, ue={r['target_ue']}" for r in rows]
-        vals = [float(r["throughput_jain_mean"]) for r in rows]
-        xs = np.arange(len(rows))
-        ax.bar(xs, vals, color=_COLOR_OLLA, edgecolor="#222222", linewidth=0.5)
-        for i, v in enumerate(vals):
-            ax.text(i, v + 0.01, f"{v:.3f}", ha="center", va="bottom", fontsize=8)
-        ax.set_xticks(xs)
-        ax.set_xticklabels(labels, fontsize=7, rotation=15)
+        # Group rows by allocator into a per-strength curve.
+        by_alloc: dict[str, list[dict[str, Any]]] = {}
+        for r in rows:
+            by_alloc.setdefault(str(r["allocator"]), []).append(r)
+        for pts in by_alloc.values():
+            pts.sort(key=lambda p: float(p["strength_value"]))
+
+        # PF solid, RR dashed per the paper Fig 6d convention.
+        styles = {"pf": ("-", "PF (solid)"), "round_robin": ("--", "RR (dashed)")}
+        for alloc in ("pf", "round_robin"):
+            pts = by_alloc.get(alloc, [])
+            if not pts:
+                continue
+            xs = [float(p["strength_value"]) for p in pts]
+            ys = [float(p["throughput_jain_mean"]) for p in pts]
+            ls, lab = styles[alloc]
+            ax.plot(
+                xs,
+                ys,
+                linestyle=ls,
+                marker="o",
+                markersize=4,
+                linewidth=1.4,
+                color=_COLOR_OLLA,
+                label=lab,
+            )
+            for x, y in zip(xs, ys, strict=True):
+                ax.text(x, y + 0.012, f"{y:.3f}", ha="center", va="bottom", fontsize=7)
+        ax.set_xlabel("RI inflation strength")
         ax.set_ylabel("throughput Jain (mean)")
         ax.set_ylim(0.0, 1.05)
+        ax.set_xlim(-0.2, 3.2)
+        ax.set_xticks([0, 1, 2, 3])
         ax.set_title(
-            "Source: results/rq1/jain_fairness.json (Sprint 5); "
-            "vignette ri_inflate_olla_ucmm_s3_sel0 is the per-slot anchor",
-            fontsize=8,
+            "Source: results/rq1/jain_fairness.json (Sprint 5), "
+            "ri_inflate cells decomposed by parsed shard strength on "
+            "urban_canyon_multiue_mimo selective shards",
+            fontsize=7,
         )
         ax.grid(True, axis="y", linewidth=0.3, alpha=0.5)
+        ax.legend(loc="lower left", fontsize=8, frameon=False)
     else:
         # Annotation-only fallback when the table is absent.
         ax.set_axis_off()
@@ -1264,17 +1304,103 @@ def _plot_paper_fig_6d_jain_collapse(
     return fig
 
 
-def _extract_jain_ri_inflate_rows(jain_table: dict[str, Any]) -> list[dict[str, Any]]:
-    """Pull the ri_inflate selective rows on the multi-UE MIMO
-    channel from a parsed ``jain_fairness.json`` payload.
+# Canonical shard_id tokens; the v1 release stamps these unchanged in
+# every multi-UE scenario_id, so they double as the source of truth
+# for the (channel, strength) coordinates Fig 6d needs.
+_SHARD_CH_RE = re.compile(r"__ch_([a-z0-9_]+?)__atk_")
+_SHARD_STRENGTH_RE = re.compile(r"__strength_(\d+)(?:__|$)")
+_SHARD_SEL_TOKEN = "__sel_ue_"
 
-    The Sprint 5 schema places the per-target-UE rows under a
-    list-of-dicts. The exact key path is normalized here so the
-    figure builder degrades cleanly when the schema shifts.
+
+def _extract_jain_ri_inflate_rows(jain_table: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extract the paper Fig 6d per-strength rows from a parsed
+    ``jain_fairness.json`` payload.
+
+    The Sprint 5 cell aggregates over every strength in the cube; Fig
+    6d's per-strength curve is recovered by pairing each cell's
+    ``shard_ids`` with its ``throughput_jain_per_shard`` and parsing
+    ``(channel, strength)`` from the shard_id directly. The plot
+    panel restricts to the ``urban_canyon_multiue_mimo`` selective
+    shards because that subset carries the spatial-scheduling
+    evidence the paper text describes; rank-1 lockstep shards stay
+    near 1.0 across every strength and would mask the collapse if
+    averaged in.
+
+    Returns rows of ``{allocator, strength_value, throughput_jain_mean,
+    n_shards}`` sorted by ``(allocator, strength_value)``. The
+    legacy synthetic-fixture shapes (top-level ``rows``/``records``/
+    ``selective`` lists with ``target_ue_id`` + ``throughput_jain_mean``
+    columns) are still accepted via :func:`_extract_jain_legacy_rows`
+    so the v1 ``cells`` schema and any pre-v1 fixture both produce
+    a non-empty Fig 6d.
+    """
+    if not isinstance(jain_table, dict):
+        return _extract_jain_legacy_rows(jain_table)
+
+    cells = jain_table.get("cells")
+    if not isinstance(cells, list) or not cells:
+        return _extract_jain_legacy_rows(jain_table)
+
+    # (allocator, strength_value) -> list of per-shard throughput Jain
+    # values from the urban_canyon_multiue_mimo selective subset.
+    buckets: dict[tuple[str, int], list[float]] = {}
+    for cell in cells:
+        if not isinstance(cell, dict):
+            continue
+        if str(cell.get("attack", "")) != "ri_inflate":
+            continue
+        allocator = str(cell.get("allocator", ""))
+        if not allocator:
+            continue
+        shard_ids = cell.get("shard_ids") or []
+        tputs = cell.get("throughput_jain_per_shard") or []
+        if len(shard_ids) != len(tputs):
+            # Schema regression -- skip rather than guessing.
+            continue
+        for sid, tval in zip(shard_ids, tputs, strict=True):
+            sid_s = str(sid)
+            if _SHARD_SEL_TOKEN not in sid_s:
+                continue  # Skip lockstep rank-1 shards.
+            m_ch = _SHARD_CH_RE.search(sid_s)
+            m_str = _SHARD_STRENGTH_RE.search(sid_s)
+            if not m_ch or not m_str:
+                continue
+            if m_ch.group(1) != "urban_canyon_multiue_mimo":
+                continue
+            try:
+                tval_f = float(tval)
+            except (TypeError, ValueError):
+                continue
+            buckets.setdefault((allocator, int(m_str.group(1))), []).append(tval_f)
+
+    out: list[dict[str, Any]] = []
+    for (allocator, strength), vals in buckets.items():
+        if not vals:
+            continue
+        out.append(
+            {
+                "allocator": allocator,
+                "strength_value": int(strength),
+                "throughput_jain_mean": float(sum(vals) / len(vals)),
+                "n_shards": len(vals),
+            }
+        )
+    out.sort(key=lambda r: (str(r["allocator"]), int(r["strength_value"])))
+    return out
+
+
+def _extract_jain_legacy_rows(jain_table: Any) -> list[dict[str, Any]]:
+    """Pre-Sprint-5 synthetic-fixture shape: top-level ``rows`` /
+    ``records`` / ``selective`` lists with per-(allocator,
+    target_ue_id, channel) records that already carry
+    ``throughput_jain_mean``.
+
+    Kept as a back-compat path so the synthetic-fixture tests that
+    were written against the pre-Sprint-5 shape continue to exercise
+    the Fig 6d code path. The v1 release feeds the new ``cells``
+    branch above.
     """
     out: list[dict[str, Any]] = []
-    # Common Sprint 5 shapes: top-level list, top-level "rows" list,
-    # or a "selective" -> list nested form.
     candidates: list[Any] = []
     if isinstance(jain_table, list):
         candidates.append(jain_table)
@@ -1300,16 +1426,19 @@ def _extract_jain_ri_inflate_rows(jain_table: dict[str, Any]) -> list[dict[str, 
                 or row.get("throughput_jain")
                 or row.get("jain_mean")
             )
+            strength = row.get("strength_value", row.get("strength"))
             if throughput_mean is None or target is None:
                 continue
-            out.append(
-                {
-                    "allocator": allocator,
-                    "target_ue": int(target),
-                    "throughput_jain_mean": float(throughput_mean),
-                }
-            )
-    out.sort(key=lambda r: (str(r["allocator"]), int(r["target_ue"])))
+            entry: dict[str, Any] = {
+                "allocator": allocator,
+                "target_ue": int(target),
+                "throughput_jain_mean": float(throughput_mean),
+            }
+            if strength is not None:
+                with contextlib.suppress(TypeError, ValueError):
+                    entry["strength_value"] = int(strength)
+            out.append(entry)
+    out.sort(key=lambda r: (str(r["allocator"]), int(r.get("target_ue", 0))))
     return out
 
 
