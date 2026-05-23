@@ -250,9 +250,17 @@ def _verify_claim(
 
     0. Skip gate. When the claim carries ``mechanism_required: false``,
        return a verdict with ``passed=True`` and ``skipped=True``
-       without consulting the anchor_key_path. Forward-declared
-       entries (Sprint A vignette_coverage placeholders, etc.)
-       belong here.
+       without consulting the anchor_key_path. Use for forward-
+       declared Section III / VI claims whose emitter has not yet
+       landed.
+    0b. Sprint D delegation. When the claim's anchor_key_path starts
+       with ``vignette_coverage.``, return a SKIP verdict. Those
+       claims are verified by :mod:`validation.vignette_coverage`
+       (Sprint D's inverse-coverage check), not by G11. The Sprint
+       VII headline-claim block in claim_anchor_map.yaml uses this
+       delegation: ``mechanism_required: true`` triggers Sprint D's
+       requirement, while the ``vignette_coverage.*`` anchor path
+       routes G11 around the claim so the two gates stay orthogonal.
     1. Path resolution. If the path does not resolve, the claim
        fails with ``unresolved_path``.
     2. Existence check on container values. When the resolved value
@@ -288,6 +296,27 @@ def _verify_claim(
             anchor_key_path=path,
             passed=True,
             failure_reason="",
+            skipped=True,
+        )
+
+    # Step 0b -- Sprint D delegation. Claims whose anchor lives in
+    # data_samples/vignette_coverage.json (the Sprint D inverse-
+    # coverage artifact) are not G11's territory; their verification
+    # flows through :mod:`validation.vignette_coverage` instead.
+    # G11 SKIPs them so the orchestrator's two-gate composition
+    # (G11 + Sprint D) stays orthogonal. After Sprint D lands, the
+    # Section VII headline claims in claim_anchor_map.yaml carry
+    # ``mechanism_required: true`` (Sprint D requires a vignette)
+    # together with an anchor_key_path starting with
+    # ``vignette_coverage.`` (G11 routes around). This branch makes
+    # that composition consistent.
+    if path.startswith("vignette_coverage."):
+        return ClaimVerdict(
+            claim_id=claim_id,
+            section=section,
+            anchor_key_path=path,
+            passed=True,
+            failure_reason="anchor delegated to Sprint D vignette_coverage check",
             skipped=True,
         )
 
@@ -540,9 +569,11 @@ def check_claim_coverage(
 def _format_verdict_line(v: ClaimVerdict) -> str:
     """One-line render for stderr diagnostics.
 
-    Status is one of PASS / FAIL / SKIP. SKIP corresponds to a
-    ``mechanism_required: false`` entry (forward-declared claim
-    whose emitter has not landed yet).
+    Status is one of PASS / FAIL / SKIP. SKIP corresponds to either
+    a ``mechanism_required: false`` entry (forward-declared claim
+    whose emitter has not landed yet) or a claim whose
+    ``anchor_key_path`` starts with ``vignette_coverage.`` (Sprint
+    D's territory).
     """
     if v.skipped:
         status = "SKIP"

@@ -44,6 +44,10 @@
 #   bash scripts/infra/validate_v1.sh --mode accept         # force accept
 #   bash scripts/infra/validate_v1.sh --mode close-phase-4  # composite:
 #                                                          # accept + asr accept
+#   bash scripts/infra/validate_v1.sh --mode close-phase-asr  # composite:
+#                                                          # accept + asr accept
+#                                                          # + asr-vignettes accept
+#                                                          # (Phase ASR Analysis)
 #   bash scripts/infra/validate_v1.sh --skip-tests          # skip Step 1
 #   bash scripts/infra/validate_v1.sh --skip-freeze         # gates only
 #   bash scripts/infra/validate_v1.sh --dry-run             # echo commands
@@ -131,9 +135,9 @@ else
 fi
 
 case "$MODE" in
-    build|accept|close-phase-4) ;;
+    build|accept|close-phase-4|close-phase-asr) ;;
     *)
-        echo "[validate_v1] FATAL: --mode must be 'build' | 'accept' | 'close-phase-4' (got: $MODE)" >&2
+        echo "[validate_v1] FATAL: --mode must be 'build' | 'accept' | 'close-phase-4' | 'close-phase-asr' (got: $MODE)" >&2
         exit 1
         ;;
 esac
@@ -221,6 +225,85 @@ if [[ "$MODE" == "close-phase-4" ]]; then
     log ""
     log "==============================================================="
     log "Phase 4 CLOSES: G1-G3 + G4-G7 + G8-G10 all simultaneously green"
+    log "==============================================================="
+    exit 0
+fi
+
+# =============================================================================
+# Phase ASR Analysis Sprint D -- close-phase-asr composite mode
+# =============================================================================
+# Chains validate_v1.sh --mode accept (dataset gates G1-G7) with
+# validate_asr.sh --mode accept (paper-artifact gate G11) and
+# validate_asr_vignettes.sh --mode accept (vignette gates ASR-G1..G5
+# plus the Sprint D inverse-coverage check). All three must return
+# rc=0 simultaneously for Phase ASR Analysis to close.
+#
+# The three sub-invocations run as separate bash processes (not 'exec';
+# not recursion of leg 1's recursion) so this block's logger captures
+# every transcript and the composite exit-code discipline is explicit.
+# Each leg's exit code is preserved as the composite's exit code when
+# that leg fails, so the operator can see which gate group blocked the
+# close.
+#
+# Why a separate composite rather than extending close-phase-4
+# ------------------------------------------------------------
+# Phase ASR Analysis is a strictly additive layer on top of Phase 4:
+# the v1 release archive is unchanged, the discussion_metrics.json /
+# paper artifacts are unchanged, only the per-slot vignette set is
+# new. Keeping close-phase-4 untouched preserves the Sprint 10 Phase D
+# semantic (a reviewer asking "did Phase 4 close?" gets the same
+# answer pre- and post-Sprint-D) and adds close-phase-asr as the
+# question "did the additional Sprint D layer close on top?".
+if [[ "$MODE" == "close-phase-asr" ]]; then
+    log "Phase ASR Analysis close: chaining validate_v1.sh --mode accept, validate_asr.sh --mode accept, and validate_asr_vignettes.sh --mode accept"
+
+    SUB_ARGS=()
+    if [[ "$SKIP_TESTS" -eq 1 ]]; then SUB_ARGS+=(--skip-tests); fi
+    if [[ "$SKIP_FREEZE" -eq 1 ]]; then SUB_ARGS+=(--skip-freeze); fi
+    if [[ "$ACCEPT_WITHOUT_G7" -eq 1 ]]; then SUB_ARGS+=(--accept-without-g7); fi
+    if [[ "$DRY_RUN" -eq 1 ]]; then SUB_ARGS+=(--dry-run); fi
+
+    # Leg 1 -- dataset acceptance. Re-enter this script with --mode accept.
+    log ""
+    log "===== Phase ASR Analysis close leg 1/3: validate_v1.sh --mode accept ====="
+    if bash "$0" --mode accept "${SUB_ARGS[@]}"; then
+        log "===== Leg 1 PASS ====="
+    else
+        rc=$?
+        log "===== Leg 1 FAILED (rc=${rc}); Phase ASR Analysis does NOT close ====="
+        exit 3
+    fi
+
+    # Leg 2 -- paper-artifact acceptance. Invoke the Phase 4 sister.
+    log ""
+    log "===== Phase ASR Analysis close leg 2/3: validate_asr.sh --mode accept ====="
+    ASR_ARGS=(--mode accept)
+    if [[ "$DRY_RUN" -eq 1 ]]; then ASR_ARGS+=(--dry-run); fi
+    if bash "$REPO_ROOT/scripts/infra/validate_asr.sh" "${ASR_ARGS[@]}"; then
+        log "===== Leg 2 PASS ====="
+    else
+        rc=$?
+        log "===== Leg 2 FAILED (rc=${rc}); Phase ASR Analysis does NOT close ====="
+        exit 2
+    fi
+
+    # Leg 3 -- vignette acceptance (ASR-G1..G5 + Sprint D coverage). Invoke
+    # the Sprint D orchestrator.
+    log ""
+    log "===== Phase ASR Analysis close leg 3/3: validate_asr_vignettes.sh --mode accept ====="
+    ASR_VIG_ARGS=(--mode accept)
+    if [[ "$DRY_RUN" -eq 1 ]]; then ASR_VIG_ARGS+=(--dry-run); fi
+    if bash "$REPO_ROOT/scripts/infra/validate_asr_vignettes.sh" "${ASR_VIG_ARGS[@]}"; then
+        log "===== Leg 3 PASS ====="
+    else
+        rc=$?
+        log "===== Leg 3 FAILED (rc=${rc}); Phase ASR Analysis does NOT close ====="
+        exit 2
+    fi
+
+    log ""
+    log "==============================================================="
+    log "Phase ASR Analysis CLOSES: G1-G7 + G11 + ASR-G1..G5 + Sprint D all simultaneously green"
     log "==============================================================="
     exit 0
 fi

@@ -34,16 +34,35 @@
 #       expected_band:      [low, high] (optional; numeric tolerance band)
 #       finding_label:      str         (optional; cross-ref to headline_findings)
 #       notes:              str         (optional; free-text rationale)
-#       mechanism_required: bool        (optional; default true)
-#                                       When false, G11 marks the
-#                                       claim as SKIPPED rather than
-#                                       evaluating its anchor_key_path.
-#                                       Use this for forward-declared
-#                                       claims whose emitter (e.g.
-#                                       Sprint B vignette_emit.py)
-#                                       has not landed yet. Sprint D
-#                                       flips these to true once the
-#                                       emitter writes the anchor.
+#       mechanism_required: bool        (optional) Carries two
+#                                       orthogonal semantics, one for
+#                                       G11 and one for Sprint D:
+#                                       (1) G11 (claim_coverage.py)
+#                                           SKIPS the claim when this
+#                                           is explicitly ``false``,
+#                                           preserved as a legacy
+#                                           forward-declaration hook
+#                                           for Section III / VI
+#                                           claims whose emitter has
+#                                           not landed yet.
+#                                       (2) Sprint D (vignette_
+#                                           coverage.py) REQUIRES at
+#                                           least one non-
+#                                           supplementary vignette in
+#                                           ``configs/paper/
+#                                           vignettes.yaml`` to
+#                                           reference the claim_id
+#                                           when this is explicitly
+#                                           ``true``. Section VII
+#                                           headline claims are
+#                                           marked ``true``; Section
+#                                           III / VI claims default
+#                                           to omitting the flag.
+#                                       G11 ALSO skips claims whose
+#                                       ``anchor_key_path`` starts
+#                                       with ``vignette_coverage.``
+#                                       (Sprint D's territory); see
+#                                       :func:`_verify_claim`.
 #
 # Updating this file
 # ------------------
@@ -302,24 +321,24 @@ claims:
     notes: "Existence check. The Sec. VI 'absence of harm' label set is anchored via the verdict histogram; the harq_path_invariant count is also reachable via vanilla_salad_immunity_extent.n_verdicts."
 
   # ---------------------------------------------------------------------------
-  # Section VII -- Attack-Success Rate Analysis (Phase ASR Analysis Sprint A)
+  # Section VII -- Attack-Success Rate Analysis (Phase ASR Analysis)
   #
   # The Section VII headline claims the team review flagged as
   # needing per-slot mechanism evidence. Each claim has at least
-  # one vignette in ``configs/paper/vignettes.yaml``. Every entry
-  # below carries ``mechanism_required: false`` so G11 marks them
-  # SKIPPED until the Sprint B / vignette_emit.py pipeline writes
-  # the ``discussion_metrics.vignette_coverage.*`` anchors; Sprint D
-  # flips the flag to ``true`` once the emitter lands, at which
-  # point G11 will require the anchors to dereference to finite
-  # scalars (the same contract as the Section III / VI claims).
+  # one non-supplementary vignette in ``configs/paper/vignettes.yaml``.
+  # Every entry below carries ``mechanism_required: true`` so the
+  # Sprint D inverse-coverage check
+  # (:mod:`validation.vignette_coverage`) requires at least one
+  # referencing vignette per claim; orphan claims do not accumulate.
   #
-  # The anchor_key_path values are placeholders for Sprint A.
-  # They are populated with anchors into
-  # ``data_samples/vignette_coverage.json`` (the Sprint D
-  # cross-reference artifact); Sprint D refines the per-claim
-  # path. Existence (claim_id resolution) is the only invariant
-  # Sprint A's vignette registry loader requires.
+  # G11 (:mod:`validation.claim_coverage`) delegates verification of
+  # these claims to Sprint D: anchor_key_path values starting with
+  # ``vignette_coverage.`` are SKIPPED by G11. Those values live in
+  # the Sprint D ``data_samples/vignette_coverage.json`` artifact,
+  # not in ``results/rq1/discussion_metrics.json``. The two checks
+  # are orthogonal: G11 verifies Section III / VI claims that
+  # anchor in discussion_metrics; Sprint D verifies Section VII
+  # claims that anchor in vignette_coverage.json.
   # ---------------------------------------------------------------------------
 
   - claim_id: "VII.A.bler_cliff"
@@ -327,67 +346,67 @@ claims:
     prose_excerpt: "OLLA's BLER cliff under constant CSI/SINR-bias tampering"
     anchor_key_path: "vignette_coverage.VII.A.bler_cliff"
     notes: "Section VII.A headline CQI/SINR-bias BLER cliff. Vignette evidence: over_report_olla_awgn_9db_s0. Predicate olla_bler_cliff_within_window."
-    mechanism_required: false
+    mechanism_required: true
 
   - claim_id: "VII.B.olla_absorbing_barrier"
     section: "VII.B"
     prose_excerpt: "OLLA AWGN absorbing-barrier saturation regime above 18 dB"
     anchor_key_path: "vignette_coverage.VII.B.olla_absorbing_barrier"
     notes: "Section VII.B AWGN [18, 30] dB absorbing-barrier regime. Vignette evidence: over_report_olla_awgn_18db_s0. Predicate olla_absorbing_barrier_within_window."
-    mechanism_required: false
+    mechanism_required: true
 
   - claim_id: "VII.B.olla_phase_transition"
     section: "VII.B"
     prose_excerpt: "OLLA TDL phase-transition saturation regime at 15-16 dB"
     anchor_key_path: "vignette_coverage.VII.B.olla_phase_transition"
     notes: "Section VII.B TDL-C / TDL-D [15, 16] dB phase-transition regime. Vignette evidence: over_report_olla_tdl_c_15db_s0 (primary), over_report_olla_tdl_d_15db_s0 (supplementary). Predicate olla_phase_transition_within_window."
-    mechanism_required: false
+    mechanism_required: true
 
   - claim_id: "VII.B.salad_cqi_gradient_5_10_slots"
     section: "VII.B"
     prose_excerpt: "SALAD-with-CQI student gradient cancels constant bias within 5-10 slots"
     anchor_key_path: "vignette_coverage.VII.B.salad_cqi_gradient_5_10_slots"
     notes: "Section VII.B SALAD-with-CQI gradient-settle claim. Vignette evidence: over_report_salad_cqi_awgn_9db_s0. Predicate salad_cqi_gradient_settles_within_window."
-    mechanism_required: false
+    mechanism_required: true
 
   - claim_id: "VII.B.vanilla_salad_structural_immunity"
     section: "VII.B"
     prose_excerpt: "vanilla SALAD MCS bit-equal to null leg under CSI-only tampering"
     anchor_key_path: "vignette_coverage.VII.B.vanilla_salad_structural_immunity"
     notes: "Section VII.B vanilla SALAD structural-immunity claim. Vignette evidence: over_report_salad_awgn_9db_s0. Predicate vanilla_salad_mcs_byte_equal_to_null."
-    mechanism_required: false
+    mechanism_required: true
 
   - claim_id: "VII.B.olla_oscillatory_offset_chase"
     section: "VII.B"
     prose_excerpt: "OLLA offset chases moving target under oscillatory tampering; MCS variance grows"
     anchor_key_path: "vignette_coverage.VII.B.olla_oscillatory_offset_chase"
     notes: "Section VII.B oscillatory MCS-variance jitter claim. Vignette evidence: oscillatory_olla_awgn_9db_s0. Predicate oscillatory_offset_chase."
-    mechanism_required: false
+    mechanism_required: true
 
   - claim_id: "VII.A.targeted_tail_stealthy"
     section: "VII.A"
     prose_excerpt: "targeted-tail fires only at predicate-aligned slots; URLLC spike with benign averages"
     anchor_key_path: "vignette_coverage.VII.A.targeted_tail_stealthy"
     notes: "Section VII.A targeted-tail stealth claim. Vignette evidence: targeted_tail_olla_awgn_9db_s0. Predicate targeted_tail_event_alignment."
-    mechanism_required: false
+    mechanism_required: true
 
   - claim_id: "VII.B.salad_displaced_harq_surface"
     section: "VII.B"
     prose_excerpt: "SALAD MCS-layer immunity displaces threat onto HARQ; recovery saturates by p_flip=0.05"
     anchor_key_path: "vignette_coverage.VII.B.salad_displaced_harq_surface"
     notes: "Section VII.B SALAD displaced-HARQ-surface claim. Vignette evidence: harq_tamper_salad_awgn_p025_s0. Predicate harq_tamper_displaces_salad_surface."
-    mechanism_required: false
+    mechanism_required: true
 
   - claim_id: "VII.C.spatial_ri_stage_4a"
     section: "VII.C"
     prose_excerpt: "RI inflate propagates through Stage 4a as scheduled_rank divergence"
     anchor_key_path: "vignette_coverage.VII.C.spatial_ri_stage_4a"
     notes: "Section VII.C spatial RI Stage 4a propagation claim. Vignette evidence: ri_inflate_olla_ucmm_s3_sel0. Predicate ri_inflate_stage_4a_propagation. The n_useful_layers field is the gNB-derived plausibility signal Section IV names."
-    mechanism_required: false
+    mechanism_required: true
 
   - claim_id: "VII.C.spatial_pmi_stage_4b"
     section: "VII.C"
     prose_excerpt: "PMI randomize moves precoder_mismatch_db nontrivially via Stage 4b"
     anchor_key_path: "vignette_coverage.VII.C.spatial_pmi_stage_4b"
     notes: "Section VII.C spatial PMI Stage 4b propagation claim. Vignette evidence: pmi_randomize_olla_ucmm_c1_sel0. Predicate pmi_randomize_stage_4b_propagation. The precoder_mismatch_db field is the gNB-derived plausibility signal Section IV names."
-    mechanism_required: false
+    mechanism_required: true

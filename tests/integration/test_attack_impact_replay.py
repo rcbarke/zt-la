@@ -1190,13 +1190,20 @@ class TestEmitDispatch:
         / ``fig_3d`` figures, and ``--check-bit-equality`` flag were
         all removed -- the only crypto-signed surface in the repo is
         now the v1 dataset manifest. This test pins the post-Sprint-11
-        figure surface: ``fig_1``, ``fig_2``, ``fig_2_supplementary``.
+        figure surface; Sprint 9.5 then re-introduced ``fig_4``, which
+        consumes ``jain_fairness_selective.json`` (separate from the
+        Sprint 5 ``jain_fairness.json``). The emit list below carries
+        ``jain_fairness_selective`` so 10_make_paper_figures.py has
+        every input it needs.
         """
         rq1 = tmp_path / "results" / "rq1"
         rc, _, _ = _run_emit_via_subprocess(
             manifest=emit_synth_release,
             output=rq1,
-            emit="per_attack_metrics,rue_table,three_way_separation,jain_fairness",
+            emit=(
+                "per_attack_metrics,rue_table,three_way_separation,"
+                "jain_fairness,jain_fairness_selective"
+            ),
         )
         assert rc == 0
         # Run the figure pipeline against the rq1 dir we just produced.
