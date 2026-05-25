@@ -47,15 +47,25 @@ _target_: link_adaptation.olla.OLLALinkAdapter
 # paper, and the salad_cqi.yaml default.
 bler_target: 0.1
 
-# Up-step on ACK. The textbook ratio
-#   delta_up = bler_target * delta_down / (1 - bler_target)
-# drives long-term BLER toward bler_target under asymptotic
-# stationarity. delta_down is fixed at 1.0 in OLLALinkAdapter.
-delta_up: 0.111
+# delta_up is the NACK increment (Delta_NACK) in Sionna's positive-
+# backoff form (sionna/sys/link_adaptation.py:309-312, paper Eq. 2).
+# delta_down (Delta_ACK) is read-only and derived by Sionna as
+#   delta_down = delta_up * tau / (1 - tau)
+# so the Sampath ratio Delta_ACK / Delta_NACK = tau / (1 - tau)
+# is enforced and cannot be violated through configuration. At
+# tau = 0.1 this gives delta_up = 1.0 dB -> delta_down = 0.111 dB,
+# matching the Sionna SYS default and the paper's stated operating
+# point. NOTE: the pre-fix value was 0.111, which Sionna interpreted
+# as Delta_NACK (not Delta_ACK as the prior comment claimed); both
+# steps ran 9x smaller than intended. See OLLA delta_up fix RCA.
+delta_up: 1.0
 
-# Initial effective SINR estimate (dB). Cold start; OLLA's offset
-# converges from arbitrary starts but a sub-6 GHz center of 10 dB
-# minimizes the run-start transient.
+# Initial effective SINR estimate, in LINEAR scale per Sionna's
+# convention (sionna/sys/link_adaptation.py:461; values <= 0 fall
+# back to sinr_eff_init_fill). 10.0 linear converts to 10.0 dB via
+# Sionna's lin_to_db, giving a sub-6 GHz cold-start anchor that
+# minimizes the run-start transient. OLLA's offset converges from
+# arbitrary starts regardless.
 sinr_eff_init: 10.0
 
 # ``phy_abstraction`` and ``num_ut`` are NOT specified here; the

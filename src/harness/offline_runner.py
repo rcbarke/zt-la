@@ -998,28 +998,63 @@ def step(
         singular_values_db=singular_values_db,
     )
 
-    # ---- Stage 4d: controller selects MCS from the per-layer SINR ----
-    # The controller still consumes a scalar reported SINR. For
-    # multi-layer paths we feed the mean over the useful layers,
-    # following the per-layer-independence approximation. For SISO
-    # this collapses to the v1.1 path (per_layer == [sinr_true_db],
-    # mean == sinr_true_db -- WHEN policy is ignore_report and
-    # codebook is siso).
-    if int(n_useful_layers) > 0 and int(scheduled_rank) >= int(n_useful_layers):
-        # Pass the controller the average per-useful-layer SINR
-        # under the "trust" policy. Under "ignore_report" with SISO
-        # codebook + matched PMI, this collapses to sinr_true_db
-        # exactly because per_layer_sinr_db == [sinr_true_db].
-        if str(rank_selection_policy) == "ignore_report" and str(codebook_name) == "siso":
-            # Strict v1.1 byte-equality path: route the attacker's
-            # reconstructed SINR (the v1.1 controller input) through
-            # without the per-layer aggregation.
-            sinr_for_controller = float(attacked.sinr_reconstructed_db)
-        elif int(n_useful_layers) == 1:
-            sinr_for_controller = float(per_layer_sinr_db[0])
-        else:
-            sinr_for_controller = float(np.mean(per_layer_sinr_db[: int(n_useful_layers)]))
+    # ---- Stage 4d: controller selects MCS from per-layer mean of the report ----
+    # The link-adaptation controller's contract is to consume the scalar
+    # per-layer-effective reported SINR. From the controller's perspective
+    # the attacker-perturbed report IS the truth, so its per-layer view
+    # is derived from ``attacked.sinr_reconstructed_db`` (the gNB-side
+    # inverse of the tampered CQI) split across ``scheduled_rank`` layers
+    # with NO rank-overflow penalty and NO codebook-mismatch penalty:
+    #
+    #   * No rank overflow: the controller assumes ``scheduled_rank`` is
+    #     the channel's true rank (because the report claims so).
+    #   * No codebook mismatch: the controller assumes the gNB's chosen
+    #     PMI matches the channel (because the report claims so).
+    #
+    # The truth-derived per-layer vector ``per_layer_sinr_db`` (Stage 4c,
+    # above) IS used for Stage 5 BLER outcome -- it models the actual
+    # decode physics with the rank-overflow penalty (when the attacker
+    # inflated RI past true_rank) and the codebook-mismatch penalty (when
+    # the attacker substituted a non-preferred PMI). Decoupling the
+    # controller-view per-layer SINR from the decode-view per-layer SINR
+    # is what lets CSI-bias attacks (over_report, under_report,
+    # oscillatory, targeted_tail) propagate to the controller while RI/PMI
+    # spatial attacks continue to express themselves at decode time.
+    #
+    # Two byte-equality properties this preserves:
+    #   1. SISO (scheduled_rank=1): ``per_layer_split(s, 1, 1, [0])`` = ``[s]``,
+    #      mean = ``s``, so ``sinr_for_controller == attacked.sinr_reconstructed_db``.
+    #      The v1.1 + ignore_report path is unchanged byte-for-byte.
+    #   2. Multi-rank null leg (no CSI bias): ``attacked.sinr_reconstructed_db``
+    #      collapses to the honest reconstructed SINR, which after the
+    #      per-layer split matches what the pre-fix Sprint 9.2 code was
+    #      computing from ``sinr_true_db``. The G7(3) milcom-fig7-case9
+    #      calibration is therefore unchanged on the null leg.
+    #
+    # Regression coverage:
+    #   * tests/unit/test_stage_4d_controller_sinr.py
+    #     (spy-controller property: paired-leg sinr_eff_db_reported deltas
+    #     track attacked.sinr_reconstructed_db deltas)
+    #   * tests/integration/test_csi_bias_reaches_controller_multirank.py
+    #     (end-to-end: over_report changes MCS on rank-2 channels)
+    #   * tests/integration/test_sprint_9_2_g7.py
+    #     (G7 conjunction: RI/PMI propagation + null-leg BLER calibration)
+    if int(scheduled_rank) > 0:
+        _zero_mismatch_for_reported_view = np.zeros(int(scheduled_rank), dtype=np.float64)
+        per_layer_sinr_db_reported, _ = compute_per_layer_sinr_db(
+            total_sinr_db=float(attacked.sinr_reconstructed_db),
+            scheduled_rank=int(scheduled_rank),
+            # The controller's view: scheduled_rank IS the true rank (no overflow).
+            true_rank=int(scheduled_rank),
+            # The controller's view: no codebook mismatch.
+            per_layer_mismatch_db=_zero_mismatch_for_reported_view,
+            singular_values_db=None,
+        )
+        sinr_for_controller = float(np.mean(per_layer_sinr_db_reported))
     else:
+        # Degenerate fallback (no scheduled layers this slot): the MCS
+        # is unused downstream because num_re == 0 makes the controller
+        # return mcs_min, but we still pass a well-defined scalar.
         sinr_for_controller = float(attacked.sinr_reconstructed_db)
 
     mcs_tensor = controller.select_mcs(
