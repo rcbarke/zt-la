@@ -488,10 +488,18 @@ class TestSweepMaterializerWiring:
         selective = [s for s in rank1 if s.selective_target_ue_id is not None]
         assert len(lockstep) > 0, "rank-1 lockstep block disappeared"
         assert len(selective) > 0, "rank-1 Phase B selective block disappeared"
-        # The rank-1 channel keeps its full v1 shard count.
-        assert len(rank1) == 5712, (
-            f"urban_canyon_multiue shard count changed from 5712 to "
-            f"{len(rank1)} -- the rank-2 channel addition must be additive"
+        # The rank-1 channel keeps its full v1 shard count. Sprint 9.6
+        # seed unification (lockstep seeds [0, 1] -> [0..4] for tier_a_multiue;
+        # see configs/sweep/v1.yaml header "Sprint 9.6 cardinality bookkeeping")
+        # bumped the rank-1 count from the v1.1 value of 5,712 to 6,180:
+        # tier_a_multiue 780 lockstep (was 312 at 2 seeds) + 5,400
+        # tier_a_multiue_selective_csi = 6,180. The selective_csi block
+        # was already at 5 seeds in v1.1, so only the lockstep block
+        # scaled.
+        assert len(rank1) == 6180, (
+            f"urban_canyon_multiue shard count changed from 6180 to "
+            f"{len(rank1)} -- the rank-2 channel addition and Sprint 9.6 "
+            f"seed unification expect 780 lockstep + 5,400 selective_csi"
         )
 
     def test_mimo_and_rank1_are_disjoint_channels(self, v1_specs: list[Any]) -> None:
@@ -502,6 +510,13 @@ class TestSweepMaterializerWiring:
         assert _RANK1_CHANNEL in names
 
     def test_total_cardinality_in_budget(self, v1_specs: list[Any]) -> None:
-        """The +720 Phase C scenarios keep v1 inside the documented
-        [5000, 16000] envelope that test_sweep_materializer.py pins."""
-        assert 5000 <= len(v1_specs) <= 16000
+        """v1 total stays inside the documented [20_000, 35_000]
+        envelope (post-Sprint-9.6 seed unification; was [5000, 16000]
+        pre-9.6) that ``test_sweep_materializer.py::TestV1Sweep::
+        test_v1_cardinality_in_budget`` pins. Sprint 9.6 bumped
+        tier_a single-UE seeds [0] -> [0..4] and tier_a_multiue
+        lockstep seeds [0, 1] -> [0..4] so every tier block satisfies
+        the universal 5-seed paired-bootstrap methodology stated in
+        paper Sec. VI / Sec. VII. Post-9.6 total annotated in
+        configs/sweep/v1.yaml: 28,695."""
+        assert 20000 <= len(v1_specs) <= 35000

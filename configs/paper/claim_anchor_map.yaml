@@ -350,9 +350,9 @@ claims:
 
   - claim_id: "VII.B.olla_absorbing_barrier"
     section: "VII.B"
-    prose_excerpt: "OLLA AWGN absorbing-barrier saturation regime above 18 dB"
+    prose_excerpt: "OLLA AWGN absorbing-barrier saturation regime above 24 dB"
     anchor_key_path: "vignette_coverage.VII.B.olla_absorbing_barrier"
-    notes: "Section VII.B AWGN [18, 30] dB absorbing-barrier regime. Vignette evidence: over_report_olla_awgn_18db_s0. Predicate olla_absorbing_barrier_within_window."
+    notes: "Section VII.B AWGN [24, 30] dB absorbing-barrier regime (v1.2; the v1.1 freeze had this knee at [18, 30] dB, shifted by HARNESS_BUGS.md Bug 1's OLLA delta_up correction). Vignette evidence: over_report_olla_awgn_24db_s0. Predicate olla_absorbing_barrier_within_window."
     mechanism_required: true
 
   - claim_id: "VII.B.olla_phase_transition"

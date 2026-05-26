@@ -66,6 +66,7 @@ echo "[$(ts)] Master log: ${MASTER_LOG}"
 echo "================================================================"
 
 # -- Phase 0: clear v1 -------------------------------------------------------
+# RB: Uncommenting these lines will wipe the v1 dataset. Be careful.
 
 #echo ""
 #echo "[$(ts)] Phase 0: clearing v1 dataset and manifests"

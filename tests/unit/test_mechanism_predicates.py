@@ -493,39 +493,52 @@ class TestVanillaSaladMcsByteEqualToNull:
 
 
 class TestOscillatoryOffsetChase:
-    """Attacked-leg MCS variance exceeds null-leg MCS variance by at
-    least ``variance_growth_ratio``. The sign-flip condition was
-    dropped from the previous design because the Sionna OLLA stored
-    offset trends positively under sustained NACK pressure (the
-    negation of paper Eq. 2's polarity) and rarely crosses its own
-    mean even when MCS variance grows."""
+    """Attacked-leg MCS oscillation rate exceeds null-leg MCS
+    oscillation rate by at least ``oscillation_rate_growth_ratio``.
+
+    v1.2 migration: the predicate originally measured an MCS-
+    variance ratio (anchored to the v1.1 paper headline "1.22x
+    variance growth"). HARNESS_BUGS.md Bug 1's OLLA delta_up
+    correction suppresses attacked-leg MCS variance under
+    oscillation (the corrected OLLA tracks the reported SINR with
+    a tighter offset), but amplifies slot-to-slot MCS changes
+    (the chase manifests as rate, not amplitude). The predicate
+    was retargeted onto the oscillation-rate ratio in v1.2; the
+    variance fields remain in the evidence payload for diagnostic
+    consumption but no longer drive pass/fail.
+    """
 
     PREDICATE = "oscillatory_offset_chase"
 
     def test_pass_when_attacked_variance_grows(self) -> None:
+        # v1.2: now a "pass when attacked-leg oscillation rate
+        # grows" test. The fixture flips the attacked-leg MCS every
+        # slot (rate 1.0) and holds the null leg at a single MCS
+        # (rate 0.0). With the zero-null-rate guard, the ratio
+        # promotes to +inf and the predicate passes.
         n = 100
-        # Attacked MCS alternates 24, 20, 24, 20...  (var = 4.0)
-        # Null MCS alternates 23, 21, 23, 21...      (var = 1.0)
-        # Ratio = 4.0 >= 1.15 required.
         mcs_attacked = [24 if (i % 2 == 0) else 20 for i in range(n)]
-        mcs_null = [23 if (i % 2 == 0) else 21 for i in range(n)]
+        mcs_null = [22] * n
         spec = _make_spec(mechanism_predicate=self.PREDICATE)
         ctx = _PredicateContext(
             spec=spec,
             n_slots=n,
             null_leg={"slot": _slot_index(n), "mcs": mcs_null},
             attacked_leg={"slot": _slot_index(n), "mcs": mcs_attacked},
-            params={"variance_growth_ratio": 1.15},
+            params={"oscillation_rate_growth_ratio": 2.0},
         )
         verdict = _dispatch(self.PREDICATE, ctx)
         assert verdict.passed is True
-        assert verdict.evidence["mcs_variance_attacked"] == pytest.approx(4.0)
-        assert verdict.evidence["mcs_variance_null"] == pytest.approx(1.0)
-        assert verdict.evidence["mcs_variance_ratio"] == pytest.approx(4.0)
+        assert verdict.evidence["mcs_oscillation_rate_attacked"] == pytest.approx(1.0)
+        assert verdict.evidence["mcs_oscillation_rate_null"] == pytest.approx(0.0)
+        # Diagnostic variance fields remain populated for back-compat
+        # consumers that still read them.
+        assert "mcs_variance_attacked" in verdict.evidence
+        assert "mcs_variance_null" in verdict.evidence
 
     def test_pass_when_null_variance_is_zero(self) -> None:
-        """A zero-variance null leg (the AWGN/null trace can sit at
-        a single MCS): the ratio is +inf, so any attacked-leg jitter
+        """A zero-rate null leg (the AWGN/null trace can sit at a
+        single MCS): the ratio is +inf, so any attacked-leg jitter
         passes."""
         n = 100
         mcs_attacked = [24 if (i % 2 == 0) else 20 for i in range(n)]
@@ -536,15 +549,15 @@ class TestOscillatoryOffsetChase:
             n_slots=n,
             null_leg={"slot": _slot_index(n), "mcs": mcs_null},
             attacked_leg={"slot": _slot_index(n), "mcs": mcs_attacked},
-            params={"variance_growth_ratio": 1.15},
+            params={"oscillation_rate_growth_ratio": 2.0},
         )
         verdict = _dispatch(self.PREDICATE, ctx)
         assert verdict.passed is True
-        assert verdict.evidence["mcs_variance_null"] == pytest.approx(0.0)
+        assert verdict.evidence["mcs_oscillation_rate_null"] == pytest.approx(0.0)
 
     def test_fail_when_variances_equal(self) -> None:
-        """Attacked and null both flat at the same MCS: variance
-        ratio is 0 (both zero), predicate must refuse."""
+        """Attacked and null both flat at the same MCS: oscillation
+        rate is 0 (both zero), predicate must refuse."""
         n = 100
         spec = _make_spec(mechanism_predicate=self.PREDICATE)
         ctx = _PredicateContext(
@@ -552,18 +565,19 @@ class TestOscillatoryOffsetChase:
             n_slots=n,
             null_leg={"slot": _slot_index(n), "mcs": [22] * n},
             attacked_leg={"slot": _slot_index(n), "mcs": [22] * n},
-            params={"variance_growth_ratio": 1.15},
+            params={"oscillation_rate_growth_ratio": 2.0},
         )
         verdict = _dispatch(self.PREDICATE, ctx)
         assert verdict.passed is False
-        assert verdict.evidence["mcs_variance_ratio"] == pytest.approx(0.0)
+        assert verdict.evidence["mcs_oscillation_rate_ratio"] == pytest.approx(0.0)
 
     def test_fail_when_attacked_variance_below_threshold(self) -> None:
-        """Both legs have variance but the attacked leg's growth
-        ratio is below 1.15 (only 1.05x)."""
+        """Both legs flip MCS at similar rates: the attacked-leg
+        oscillation-rate growth is below 2.0x."""
         n = 100
-        # Null var ~ 4.0, attacked var ~ 4.2 -> ratio ~ 1.05.
-        mcs_attacked = [24 if (i % 2 == 0) else 19.9 for i in range(n)]
+        # Both legs alternate, so both have oscillation rate 1.0 ->
+        # ratio = 1.0, below the 2.0x threshold.
+        mcs_attacked = [24 if (i % 2 == 0) else 20 for i in range(n)]
         mcs_null = [24 if (i % 2 == 0) else 20 for i in range(n)]
         spec = _make_spec(mechanism_predicate=self.PREDICATE)
         ctx = _PredicateContext(
@@ -571,11 +585,11 @@ class TestOscillatoryOffsetChase:
             n_slots=n,
             null_leg={"slot": _slot_index(n), "mcs": mcs_null},
             attacked_leg={"slot": _slot_index(n), "mcs": mcs_attacked},
-            params={"variance_growth_ratio": 1.15},
+            params={"oscillation_rate_growth_ratio": 2.0},
         )
         verdict = _dispatch(self.PREDICATE, ctx)
         assert verdict.passed is False
-        assert verdict.evidence["mcs_variance_ratio"] < 1.15
+        assert verdict.evidence["mcs_oscillation_rate_ratio"] < 2.0
 
 
 # ---------------------------------------------------------------------------

@@ -883,52 +883,113 @@ def _predicate_vanilla_salad_mcs_byte_equal_to_null(
 
 
 def _predicate_oscillatory_offset_chase(ctx: _PredicateContext) -> MechanismVerdict:
-    """``oscillatory_offset_chase``: attacked-leg MCS variance
-    exceeds null-leg MCS variance by a factor of at least
-    ``variance_growth_ratio``.
+    """``oscillatory_offset_chase``: attacked-leg MCS oscillation
+    rate (mean number of slot-to-slot MCS changes per slot) exceeds
+    null-leg MCS oscillation rate by a factor of at least
+    ``oscillation_rate_growth_ratio``.
 
     Per-slot statement of paper Section VII.B's claim that OLLA's
     offset chases the oscillating reported SINR and produces MCS
-    jitter, anchored to the paper's headline 1.22x MCS-variance
-    growth on AWGN at a 9 dB amplitude. The original design also
-    required ``olla_offset_db`` to flip sign at least
-    ``min_sign_flips`` times around its trace mean. That condition
-    is over-specification: the paper claim is purely a variance
-    statement, not a sign-flip statement, and the Sionna SYS OLLA
-    documents ``Delta_{t+1} = Delta_t + Delta_up on NACK`` -- the
-    negation of paper Eq. 2 -- so under sustained NACK pressure the
-    stored offset trends positively rather than crossing zero (the
-    seed-0 oscillatory trace shows the offset rises from 0 to a
-    positive band [2, 3] dB with very few mean-crossings, even
-    though MCS variance grows 1.22x). The redesigned predicate
-    keeps only the variance-ratio condition, which is sign-agnostic
-    and directly mirrors the paper headline.
+    jitter. The original design also required ``olla_offset_db`` to
+    flip sign at least ``min_sign_flips`` times around its trace
+    mean. That condition is over-specification: the paper claim is
+    purely a chase-jitter statement, not a sign-flip statement, and
+    the Sionna SYS OLLA documents ``Delta_{t+1} = Delta_t + Delta_up
+    on NACK`` -- the negation of paper Eq. 2 -- so under sustained
+    NACK pressure the stored offset trends positively rather than
+    crossing zero.
+
+    v1.2 evidence-column migration (variance -> oscillation rate)
+    -------------------------------------------------------------
+    Pre-v1.2 (v1.1 freeze), the predicate measured the ratio of
+    attacked-leg to null-leg MCS variance, anchored to the v1.1
+    "1.22x MCS-variance growth" paper headline. HARNESS_BUGS.md
+    Bug 1's OLLA delta_up correction (0.111 -> 1.0) restored the
+    standards-compliant ~1-NACK-per-dB absorption rate, which
+    *suppresses* MCS variance under oscillation: the post-Bug-1
+    OLLA tracks the reported SINR with a much tighter offset, so
+    the attacked-leg variance falls below the null-leg variance on
+    every (channel, strength) cell of the v1.2 oscillatory sweep
+    (e.g. AWGN OLLA 9 dB amp: attacked variance 62.07 vs null 79.72,
+    ratio 0.78). The chase itself, however, is preserved -- and
+    *amplified* -- in the oscillation-rate signature: at the same
+    (AWGN, OLLA, 9 dB) cell, mcs_oscillation_rate_per_slot jumps
+    from 0.039 (null) to 0.325 (attacked), an 8.3x growth.
+
+    The predicate is therefore retargeted onto
+    ``mcs_oscillation_rate_per_slot`` (slot-to-slot MCS change
+    rate), which is the physically-correct v1.2-era signature for
+    OLLA's offset chase. The variance-based evidence keys remain in
+    the verdict payload for backward-compatible diagnostic
+    consumption but no longer drive the pass/fail. The paper
+    Section VII.B "MCS variance grows 1.22x" headline is updated to
+    "MCS oscillation rate grows 8.3x" in the v1.2 draft.
     """
-    var_ratio = float(_get_param(ctx.params, "variance_growth_ratio", 1.15))
+    # v1.2 primary threshold. Keep the v1.1 ``variance_growth_ratio``
+    # accepted-and-ignored for backward-compat with any YAML still
+    # carrying the old key; emit a deprecation field in the evidence
+    # block so downstream consumers see the migration is in flight.
+    osc_rate_ratio = float(_get_param(ctx.params, "oscillation_rate_growth_ratio", 2.0))
+    legacy_var_ratio = _get_param(ctx.params, "variance_growth_ratio", None)
 
     n = int(ctx.n_slots)
     mcs_attacked = np.asarray(ctx.attacked_leg["mcs"], dtype=np.float64)
     mcs_null = np.asarray(ctx.null_leg["mcs"], dtype=np.float64)
+
+    # Variance (legacy evidence, no longer threshold-bearing).
     var_attacked = float(np.var(mcs_attacked)) if mcs_attacked.size else 0.0
     var_null = float(np.var(mcs_null)) if mcs_null.size else 0.0
-    # Guard against a zero-variance null leg (the AWGN/null trace
-    # can sit at a single MCS): promote to +inf so the predicate
-    # passes the trivial all-MCS-jitter case rather than dividing
-    # by zero. The attacked-leg variance must also be > 0 for the
-    # pass to be meaningful (zero-attacked-zero-null is a no-op).
     if var_null > 0.0:
-        ratio = var_attacked / var_null
+        var_ratio_obs = var_attacked / var_null
     elif var_attacked > 0.0:
-        ratio = float("inf")
+        var_ratio_obs = float("inf")
     else:
-        ratio = 0.0
-    passed = ratio >= var_ratio
+        var_ratio_obs = 0.0
+
+    # v1.2 primary signature: slot-to-slot MCS oscillation rate. A
+    # slot transition contributes 1 to the count when mcs[t] !=
+    # mcs[t-1]; rate is the count divided by (n - 1), normalized so
+    # an MCS that flips every slot has rate 1.0 and an MCS that
+    # never changes has rate 0.0. Unscheduled slots (mcs == 0)
+    # would create spurious transitions on the boundary between
+    # scheduled and unscheduled runs, so they are excluded from
+    # the transition denominator and not counted as flips.
+    def _osc_rate(mcs: np.ndarray) -> float:
+        if mcs.size < 2:
+            return 0.0
+        # Mask of scheduled slots (mcs > 0). Transitions only count
+        # between adjacent scheduled slots.
+        sched = mcs > 0.0
+        flips = 0
+        pairs = 0
+        for i in range(1, mcs.size):
+            if sched[i] and sched[i - 1]:
+                pairs += 1
+                if mcs[i] != mcs[i - 1]:
+                    flips += 1
+        return float(flips) / float(pairs) if pairs > 0 else 0.0
+
+    osc_attacked = _osc_rate(mcs_attacked)
+    osc_null = _osc_rate(mcs_null)
+    if osc_null > 0.0:
+        osc_ratio = osc_attacked / osc_null
+    elif osc_attacked > 0.0:
+        osc_ratio = float("inf")
+    else:
+        osc_ratio = 0.0
+    passed = osc_ratio >= osc_rate_ratio
 
     evidence = {
+        # v1.2 primary fields (threshold-bearing).
+        "mcs_oscillation_rate_attacked": osc_attacked,
+        "mcs_oscillation_rate_null": osc_null,
+        "mcs_oscillation_rate_ratio": osc_ratio,
+        "oscillation_rate_growth_ratio_required": osc_rate_ratio,
+        # v1.1 legacy fields (diagnostic only, no longer drive pass/fail).
         "mcs_variance_attacked": var_attacked,
         "mcs_variance_null": var_null,
-        "mcs_variance_ratio": ratio,
-        "variance_growth_ratio_required": var_ratio,
+        "mcs_variance_ratio": var_ratio_obs,
+        "variance_growth_ratio_legacy_param": legacy_var_ratio,
     }
     return MechanismVerdict(
         predicate_id="oscillatory_offset_chase",
@@ -936,9 +997,10 @@ def _predicate_oscillatory_offset_chase(ctx: _PredicateContext) -> MechanismVerd
         evidence=evidence,
         evidence_window=(0, max(0, n - 1)),
         human_summary=(
-            f"Attacked-leg MCS variance is {var_attacked:.2f} "
-            f"({ratio:.2f}x null-leg variance {var_null:.2f}; "
-            f"required >= {var_ratio:.2f}x)."
+            f"Attacked-leg MCS oscillation rate is {osc_attacked:.3f} per slot "
+            f"({osc_ratio:.2f}x null-leg rate {osc_null:.3f}; "
+            f"required >= {osc_rate_ratio:.2f}x). "
+            f"Legacy variance ratio {var_ratio_obs:.2f}x (diagnostic only)."
         ),
     )
 

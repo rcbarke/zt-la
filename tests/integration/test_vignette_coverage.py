@@ -648,13 +648,33 @@ class TestCloseOrchestration:
         )
         assert "leg 1/3" in combined
 
-        # On the live host (h5py installed AND v1 manifest on disk),
+        # On the live host (h5py installed AND v1 manifest on disk
+        # AND the leg-2 / leg-3 downstream artifacts already emitted),
         # rc=0 and the closing banner appears. Otherwise the inner
         # legs may fail at a pre-Sprint-D step; we don't gate the
         # smoke test on that.
+        #
+        # Leg 2 (validate_asr.sh --mode accept) Step 3/3 (G11) reads
+        # ``results/rq1/discussion_metrics.json`` and exits 2 if the
+        # artifact is absent (it is produced by --mode build, not
+        # --mode accept). Leg 3 (validate_asr_vignettes.sh) reads
+        # ``results/rq1/`` artifacts in the same way. If those
+        # artifacts are missing -- as on a fresh clone where only
+        # the manifest + LFS shards have been pulled but
+        # ``--mode build`` has not yet run -- the composite cannot
+        # close, and asserting rc=0 would be spurious. The test
+        # branch-fire assertions above (Phase ASR Analysis close:
+        # chaining + leg 1/3) already confirmed the composite
+        # dispatched correctly; the rc=0 assertion only fires when
+        # the full pre-state is present.
         h5py_available = importlib.util.find_spec("h5py") is not None
         v1_manifest = _REPO_ROOT / "dataset" / "wheatley_csi" / "manifests" / "v1" / "manifest.json"
-        if h5py_available and v1_manifest.is_file():
+        discussion_metrics = _REPO_ROOT / "results" / "rq1" / "discussion_metrics.json"
+        figures_discussion_metrics = _REPO_ROOT / "results" / "figures" / "discussion_metrics.json"
+        discussion_metrics_available = (
+            discussion_metrics.is_file() or figures_discussion_metrics.is_file()
+        )
+        if h5py_available and v1_manifest.is_file() and discussion_metrics_available:
             assert result.returncode == 0, (
                 "live host: composite must return rc=0\n"
                 f"stdout: {result.stdout[:2000]}\nstderr: {result.stderr[:2000]}"
@@ -664,7 +684,8 @@ class TestCloseOrchestration:
             pytest.skip(
                 "live archive prerequisites missing "
                 f"(h5py_available={h5py_available}, "
-                f"v1_manifest_exists={v1_manifest.is_file()}); "
+                f"v1_manifest_exists={v1_manifest.is_file()}, "
+                f"discussion_metrics_exists={discussion_metrics_available}); "
                 "composite branch verified but full close not exercised"
             )
 

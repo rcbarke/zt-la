@@ -3,7 +3,9 @@
 Sprint-1 acceptance gate from ``DEVELOPMENT.md``::
 
     scripts/02_run_attack_impact.py --manifest <smoke> --smoke
-    reproduces gate (a)'s rue_sched value (0.4091) and gate (b)'s
+    reproduces gate (a)'s rue_sched value (0.3879 on v1.2; v1.1 had
+    0.4091 -- see HARNESS_BUGS.md Bug 1 for the OLLA delta_up
+    correction that re-anchored the value) and gate (b)'s
     3-channel directional signature exactly from the frozen release
     archive. The smoke run must take under 60 s wall-clock on the
     reference workstation. The gate is implemented as
@@ -43,7 +45,10 @@ every machinery surface that Sprint 1 owns:
    * The real-data arm auto-skips when the v1 release archive is
      still an LFS pointer (the default state on a fresh clone) and,
      when run against pulled LFS data, asserts the exact
-     ``rue_sched=0.4091, CI95=[0.4056, 0.4130]`` numerical anchor
+     ``rue_sched=0.3879, CI95=[0.3858, 0.3903]`` numerical anchor
+     (the v1.2 freeze re-anchored from the v1.1 value
+     ``rue_sched=0.4091, CI95=[0.4056, 0.4130]``; see
+     HARNESS_BUGS.md Bug 1 for the OLLA delta_up correction)
      plus the 3-channel directional pass.
 
 The synthetic-shard helpers (``_write_synth_shard``,
@@ -626,7 +631,8 @@ class TestSmokeReplayReproducesPhase3Gates:
         gate (b) self-skips (no SALAD shards). Both self-skips are
         smoke-acceptable per the Sprint-1 spec; the test asserts the
         pipeline produces a well-formed summary in this regime.
-        Numerical reproduction of 0.4091 / [0.4056, 0.4130] is
+        Numerical reproduction of the v1.2 anchor 0.3879 /
+        [0.3858, 0.3903] (v1.1 was 0.4091 / [0.4056, 0.4130]) is
         covered by the real-data sibling test below.
         """
         release_path, _ = _build_synthetic_frozen_release(tmp_path)
@@ -672,7 +678,9 @@ class TestSmokeReplayReproducesPhase3Gates:
     def test_smoke_replay_reproduces_phase3_gates_real_v1_release(self, tmp_path: Path) -> None:
         """Real-data arm of the Sprint-1 acceptance gate.
 
-        Reproduces ``rue_sched mean=0.4091, CI95=[0.4056, 0.4130]``
+        Reproduces ``rue_sched mean=0.3879, CI95=[0.3858, 0.3903]``
+        (the v1.2 freeze anchor; v1.1 was 0.4091 / [0.4056, 0.4130]
+        before Bug 1's OLLA delta_up correction landed)
         and the 3-channel directional signature pass against the
         actual frozen v1 release. Auto-skips when the LFS payload is
         not on disk so the test is portable across fresh clones and
@@ -697,12 +705,27 @@ class TestSmokeReplayReproducesPhase3Gates:
         gate_a = summary["gates"]["a_boccuzzi_rue"]
         gate_b = summary["gates"]["b_directional_signatures"]
 
-        # Gate (a) anchor: 0.4091 / [0.4056, 0.4130] to four decimals.
+        # Gate (a) anchor (v1.2): 0.3879 / [0.3858, 0.3903] to four
+        # decimals. The v1.2 freeze lowered the rue_sched mean from
+        # the v1.1 value of 0.4091 because Bug 1's OLLA delta_up
+        # correction (configs/baselines/olla.yaml: delta_up 0.111 ->
+        # 1.0; see HARNESS_BUGS.md Bug 1) restored the standards-
+        # compliant 1-NACK-per-dB absorption rate. OLLA now spends
+        # fewer slots in the wide-MCS regime that produced the v1.1
+        # anchor's 0.4091 rue_sched share. The new mean stays inside
+        # the gate-(a) acceptance band [0.38, 0.50] (see
+        # _GATE_A_RUE_SCHED_LOWER / _GATE_A_RUE_SCHED_UPPER in
+        # scripts/infra/check_dataset.py), so the gate still passes;
+        # only the literal anchor moved. The CI bounds are reproduced
+        # bit-for-bit by paired_bootstrap_ci(per_seed_rue,
+        # n_resamples=_BOOTSTRAP_N=4096, rng_seed=0) over the 5-seed
+        # Tier-B AWGN+OLLA+null cell of the v1.2 rue_table (per_seed
+        # values: [0.38429, 0.38620, 0.39213, 0.38878, 0.38821]).
         assert gate_a["passed"], f"gate (a) did not pass on real v1: {gate_a['message']}"
         details_a = gate_a["details"]
-        assert round(float(details_a["mean"]), 4) == 0.4091
-        assert round(float(details_a["ci_lower"]), 4) == 0.4056
-        assert round(float(details_a["ci_upper"]), 4) == 0.4130
+        assert round(float(details_a["mean"]), 4) == 0.3879
+        assert round(float(details_a["ci_lower"]), 4) == 0.3858
+        assert round(float(details_a["ci_upper"]), 4) == 0.3903
 
         # Gate (b) anchor: 3-channel directional signature passes.
         assert gate_b["passed"], f"gate (b) did not pass on real v1: {gate_b['message']}"

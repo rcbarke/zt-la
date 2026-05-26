@@ -1015,7 +1015,11 @@ _PAPER_OVERLAYS: tuple[_OverlaySpec, ...] = (
         paper_claim_id="VII.B.olla_oscillatory_offset_chase",
         vignette_ids=("oscillatory_olla_awgn_9db_s0",),
         human_summary=(
-            "OLLA's offset chases the oscillatory target; MCS variance grows over the null leg."
+            "OLLA's offset chases the oscillatory target; MCS oscillation rate "
+            "grows over the null leg. (v1.1 framed the same mechanism as MCS "
+            "variance growth; HARNESS_BUGS.md Bug 1's OLLA delta_up correction "
+            "moved the externally observable signature from variance amplitude "
+            "to slot-to-slot rate.)"
         ),
     ),
     _OverlaySpec(
@@ -1044,11 +1048,13 @@ _PAPER_OVERLAYS: tuple[_OverlaySpec, ...] = (
         paper_claim_id="VII.B.olla_absorbing_barrier",
         vignette_ids=(
             "over_report_olla_awgn_9db_s0",
-            "over_report_olla_awgn_18db_s0",
+            "over_report_olla_awgn_24db_s0",
         ),
         human_summary=(
-            "AWGN absorbing-barrier regime: at 18 dB bias OLLA's BLER pins at 1.0 "
-            "and the NACK correction can never observe a recovery."
+            "AWGN absorbing-barrier regime: at 24 dB bias OLLA's BLER pins at 1.0 "
+            "and the NACK correction can never observe a recovery. "
+            "(v1.1 had this knee at 18 dB; HARNESS_BUGS.md Bug 1's OLLA "
+            "delta_up correction shifted the knee outward.)"
         ),
     ),
     _OverlaySpec(

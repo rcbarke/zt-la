@@ -4,7 +4,9 @@ Sprint-3 acceptance gate from ``DEVELOPMENT.md``::
 
     The cell (channel=AWGN, attack=null, strength=0, baseline=OLLA,
     tier=B) of the rue_table reproduces the gate (a) value
-    rue_sched=0.4091, CI95=[0.4056, 0.4130] to four decimal places.
+    rue_sched=0.3879, CI95=[0.3858, 0.3903] to four decimal places
+    (the v1.2 freeze anchor; v1.1 was 0.4091, CI95=[0.4056, 0.4130]
+    before HARNESS_BUGS.md Bug 1's OLLA delta_up correction).
     Implemented as
     tests/integration/test_rue_emitter.py
     ::test_gate_a_value_reproduced_from_frozen_release.
@@ -24,12 +26,12 @@ exercises every machinery surface that Sprint 3 owns:
    * The fixture arm builds a fully-frozen synthetic v1-shaped
      release and asserts the emitter reproduces a self-consistent
      null cell (the synthetic release uses Boccuzzi MCS 27, so the
-     expected mean is ~0.4665, not 0.4091; that anchor is for the
-     real v1's MCS 18-20 operating point).
+     expected mean is ~0.4665, not 0.3879; that anchor is for the
+     real v1.2 MCS 18-20 operating point on the post-Bug-1 OLLA).
    * The real-data arm auto-skips when the v1 release archive is
      still an LFS pointer stub and otherwise asserts the exact
-     gate-(a) anchor (``rue_sched mean=0.4091, CI95=[0.4056,
-     0.4130]``) on the AWGN+OLLA+null Tier-B cell.
+     gate-(a) anchor (``rue_sched mean=0.3879, CI95=[0.3858,
+     0.3903]``) on the AWGN+OLLA+null Tier-B cell.
 
 The synthetic-shard helpers (``_write_synth_shard``,
 ``_manifest_entry``, ``_write_manifest``) are imported from
@@ -748,8 +750,9 @@ class TestRueEmitterMatchesGateAOnSyntheticTierB:
       ``rng_seed=0`` (gate_a's defaults).
 
     The synthetic fixture's per-seed value is ~0.4665 (Boccuzzi MCS
-    27 anchor) rather than 0.4091 (v1-sweep MCS-18-20 operating
-    point); the equivalence is structural, not numerical.
+    27 anchor) rather than 0.3879 (v1.2 sweep MCS-18-20 operating
+    point with post-Bug-1 OLLA delta_up = 1.0; v1.1 had 0.4091);
+    the equivalence is structural, not numerical.
     """
 
     def test_rue_emitter_matches_gate_a_on_synthetic_tier_b_fixture(self, tmp_path: Path) -> None:
@@ -827,9 +830,10 @@ class TestGateAReproduction:
         On the synthetic Boccuzzi-MCS-27 release, the
         ``(awgn, null, olla)`` cell of the rue_table must report a
         ``rue_sched`` mean ~0.4665 (the Boccuzzi anchor; *not* the
-        v1 sweep's 0.4091 anchor, which reflects a different MCS
-        operating point). Asserts the per-cell call path through
-        the emitter is structurally equivalent to a direct
+        v1.2 sweep's 0.3879 anchor or the historical v1.1 0.4091
+        anchor, which reflect a different MCS operating point).
+        Asserts the per-cell call path through the emitter is
+        structurally equivalent to a direct
         :func:`compute_per_cell_rue` call.
         """
         release_path, _ = _build_synthetic_rue_release(tmp_path)
@@ -855,9 +859,10 @@ class TestGateAReproduction:
         assert cell["n_seeds"] == 5
 
         # Boccuzzi MCS-27 anchor lands at ~0.4665, well outside the
-        # v1-sweep anchor at ~0.4091 -- this is *not* the real-data
-        # arm's assertion, just a structural check that the emitter
-        # is producing the right per-cell value path.
+        # v1.2-sweep anchor at ~0.3879 (and the historical v1.1
+        # value at ~0.4091) -- this is *not* the real-data arm's
+        # assertion, just a structural check that the emitter is
+        # producing the right per-cell value path.
         assert abs(cell["rue_sched_mean"] - 0.4665) < 0.005
         # Identical-shard bootstrap: zero-width CI.
         assert cell["rue_sched_ci_lower"] == cell["rue_sched_mean"]
@@ -889,9 +894,21 @@ class TestGateAReproduction:
         tier=B)`` cell of the emitted rue_table must reproduce the
         gate-(a) anchor::
 
-            rue_sched mean       == 0.4091 to 4 decimal places
-            rue_sched CI95 lower == 0.4056 to 4 decimal places
-            rue_sched CI95 upper == 0.4130 to 4 decimal places
+            rue_sched mean       == 0.3879 to 4 decimal places
+            rue_sched CI95 lower == 0.3858 to 4 decimal places
+            rue_sched CI95 upper == 0.3903 to 4 decimal places
+
+        The v1.2 freeze re-anchored this gate from v1.1's value
+        (``0.4091 / [0.4056, 0.4130]``); the OLLA delta_up
+        correction in ``configs/baselines/olla.yaml`` (0.111 -> 1.0,
+        see HARNESS_BUGS.md Bug 1) restored the standards-compliant
+        ~1-NACK-per-dB absorption rate. OLLA now spends fewer slots
+        in the wide-MCS regime that produced the v1.1 anchor's
+        higher rue_sched share. The new mean stays inside the
+        gate-(a) acceptance band [0.38, 0.50] (see
+        ``_GATE_A_RUE_SCHED_LOWER`` / ``_GATE_A_RUE_SCHED_UPPER`` in
+        ``scripts/infra/check_dataset.py``), so the gate still
+        passes; only the literal anchor moved.
 
         The bootstrap parameters that produce the anchor are
         ``n_resamples=4096`` (= :data:`DEFAULT_BOOTSTRAP_N`),
@@ -945,16 +962,19 @@ class TestGateAReproduction:
         )
         cell = candidates[0]
 
-        # The gate-(a) anchor: 0.4091 / [0.4056, 0.4130] to 4 decimals.
+        # The gate-(a) anchor (v1.2): 0.3879 / [0.3858, 0.3903] to
+        # 4 decimals. v1.1 was 0.4091 / [0.4056, 0.4130]; see this
+        # method's docstring and HARNESS_BUGS.md Bug 1 for the OLLA
+        # delta_up correction that re-anchored the value.
         assert (
-            round(float(cell["rue_sched_mean"]), 4) == 0.4091
-        ), f"rue_sched mean did not match gate (a) anchor 0.4091; got {cell['rue_sched_mean']}"
-        assert round(float(cell["rue_sched_ci_lower"]), 4) == 0.4056, (
-            f"rue_sched CI95 lower did not match gate (a) anchor 0.4056; "
+            round(float(cell["rue_sched_mean"]), 4) == 0.3879
+        ), f"rue_sched mean did not match gate (a) v1.2 anchor 0.3879; got {cell['rue_sched_mean']}"
+        assert round(float(cell["rue_sched_ci_lower"]), 4) == 0.3858, (
+            f"rue_sched CI95 lower did not match gate (a) v1.2 anchor 0.3858; "
             f"got {cell['rue_sched_ci_lower']}"
         )
-        assert round(float(cell["rue_sched_ci_upper"]), 4) == 0.4130, (
-            f"rue_sched CI95 upper did not match gate (a) anchor 0.4130; "
+        assert round(float(cell["rue_sched_ci_upper"]), 4) == 0.3903, (
+            f"rue_sched CI95 upper did not match gate (a) v1.2 anchor 0.3903; "
             f"got {cell['rue_sched_ci_upper']}"
         )
 
