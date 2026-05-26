@@ -279,7 +279,6 @@ class AttackSuccessContrastRow:
     recovery_time_slots_mean: float = float("nan")
 
     # -- OLLA-row-only columns ---------------------------------------
-    saturation_knee_window: str = NA_CELL
     dd_vs_vanilla_mean: float = float("nan")
     dd_vs_vanilla_ci_lower: float = float("nan")
     dd_vs_vanilla_ci_upper: float = float("nan")
@@ -478,31 +477,10 @@ def _per_attack_family_for_operator(operator: str) -> str:
     }.get(operator, "cqi_sinr_bias")
 
 
-def _format_knee_string(knee: Any) -> str:
-    """Format a KneeWindow or knee-dict into ``"[lo, hi] (label)"``."""
-    if knee is None:
-        return NA_CELL
-    try:
-        if hasattr(knee, "lower"):
-            lower = float(knee.lower)
-            upper = float(knee.upper)
-            label = str(knee.label)
-        else:
-            lower = float(knee.get("lower"))
-            upper = float(knee.get("upper"))
-            label = str(knee.get("label", ""))
-    except (TypeError, ValueError, AttributeError):
-        return NA_CELL
-    if math.isnan(lower) or math.isnan(upper):
-        return f"-- ({label})"
-    return f"[{lower:g}, {upper:g}] ({label})"
-
-
 def build_table_1_rows(
     *,
     per_attack_bundle: dict[str, Any],
     three_way_payload: dict[str, Any],
-    knee_windows: dict[str, Any] | None = None,
     gate_pass: dict[tuple[str, str], dict[str, bool]] | None = None,
     channels: tuple[str, ...] = TABLE_1_CHANNELS,
     baselines: tuple[str, ...] = TABLE_1_BASELINES,
@@ -525,13 +503,6 @@ def build_table_1_rows(
         ``contrasts`` list is walked to populate ``dd_vs_vanilla`` and
         ``dd_vs_salad_cqi``; cells without a contrast row leave the
         DD columns at ``nan`` (rendered as ``--``).
-    knee_windows
-        Optional map from channel name to a
-        :class:`attacks.impact.figures.KneeWindow` (or any object
-        with ``lower``, ``upper``, ``label`` attributes). Populates
-        the OLLA-row-only ``saturation_knee_window`` column. The
-        knee is OLLA-specific because the SALAD-family controllers
-        do not produce the regime.
     gate_pass
         Optional map ``{(channel, attack_operator) -> {"g1": bool,
         "g2": bool}}``. When provided, populates the OLLA-row
@@ -545,9 +516,19 @@ def build_table_1_rows(
     list[AttackSuccessContrastRow]
         Rows in (channel, family, baseline) lex order, with cube-gap
         markers for the cells the v1 archive does not populate.
+
+    Sprint 6.3 signature change
+    ---------------------------
+    The ``knee_windows`` parameter is removed. The pre-Sprint-6.3
+    builder accepted an optional ``{channel: KneeWindow}`` map that
+    populated an OLLA-row-only ``saturation_knee_window`` column.
+    Both the parameter and the column are gone -- the
+    ``absorbing_barrier`` / ``phase_transition`` regime labels they
+    rendered were artifacts of the v1.1 ``delta_up`` 9x compression
+    (HARNESS_BUGS.md Bug 1, fixed in v1.2). The replacement narrative
+    lives in ``discussion_metrics.bias_headroom_threshold_per_channel``;
+    Table 1 no longer carries it as a per-row column.
     """
-    if knee_windows is None:
-        knee_windows = {}
     if gate_pass is None:
         gate_pass = {}
 
@@ -645,7 +626,6 @@ def build_table_1_rows(
                         family_key=family_key,
                         operator=operator,
                         tw_contrast=tw_contrast,
-                        knee_windows=knee_windows,
                         gate_pass=gate_pass,
                     )
 
@@ -685,17 +665,20 @@ def _populate_olla_row_extras(
     family_key: str,
     operator: str,
     tw_contrast: dict[str, Any] | None,
-    knee_windows: dict[str, Any],
     gate_pass: dict[tuple[str, str], dict[str, bool]],
 ) -> AttackSuccessContrastRow:
-    """Fill the OLLA-row-only columns (DD CIs, knee, gates) on a row."""
-    knee_str = NA_CELL
-    if family_key == "cqi_sinr_bias" and operator == "over_report":
-        # Saturation-knee window is meaningful only on the
-        # OLLA/over_report cells per the spec.
-        knee = knee_windows.get(channel)
-        knee_str = _format_knee_string(knee)
+    """Fill the OLLA-row-only columns (DD CIs, gates) on a row.
 
+    Sprint 6.3
+    ----------
+    The pre-Sprint-6.3 helper also populated a ``saturation_knee
+    _window`` column from a per-channel ``knee_windows`` dict; both
+    have been removed (see :func:`build_table_1_rows` docstring).
+    The ``family_key`` parameter is preserved on the signature so
+    future OLLA-row-only columns can branch on it without a
+    follow-up signature churn.
+    """
+    del family_key  # currently unused; kept for forward signature stability
     dd_vanilla = (float("nan"), float("nan"), float("nan"))
     dd_salad_cqi = (float("nan"), float("nan"), float("nan"))
     if tw_contrast is not None:
@@ -729,7 +712,6 @@ def _populate_olla_row_extras(
         outage_mean=row.outage_mean,
         mcs_variance=row.mcs_variance,
         recovery_time_slots_mean=row.recovery_time_slots_mean,
-        saturation_knee_window=knee_str,
         dd_vs_vanilla_mean=dd_vanilla[0],
         dd_vs_vanilla_ci_lower=dd_vanilla[1],
         dd_vs_vanilla_ci_upper=dd_vanilla[2],
@@ -1251,7 +1233,13 @@ def _to_ascii(s: str) -> str:
 
 
 def _table_1_header_columns() -> list[tuple[str, str]]:
-    """Return (column_id, header_label) for Table 1 in emit order."""
+    """Return (column_id, header_label) for Table 1 in emit order.
+
+    Sprint 6.3
+    ----------
+    The pre-Sprint-6.3 column ``("saturation_knee", "OLLA knee")``
+    is dropped; see :func:`build_table_1_rows` for the rationale.
+    """
     return [
         ("channel", "Channel"),
         ("attack_family", "Family"),
@@ -1262,7 +1250,6 @@ def _table_1_header_columns() -> list[tuple[str, str]]:
         ("outage", "Outage"),
         ("mcs_variance", "MCS var"),
         ("recovery_time", "Recov. slots"),
-        ("saturation_knee", "OLLA knee"),
         ("dd_vs_vanilla", "DD vs vanilla SALAD"),
         ("dd_vs_salad_cqi", "DD vs SALAD-CQI"),
         ("g1_pass", "G1"),
@@ -1300,7 +1287,14 @@ def _table_3_header_columns() -> list[tuple[str, str]]:
 
 def _table_1_row_cells(row: AttackSuccessContrastRow) -> list[str]:
     """Render one Table 1 row's cells. Cube-gap rows render as
-    sparsely-populated single-column lines."""
+    sparsely-populated single-column lines.
+
+    Sprint 6.3
+    ----------
+    The ``saturation_knee`` cell is removed; the cube-gap NA padding
+    drops from 9 to 8 to match the 13-column post-Sprint-6.3 layout
+    (5 named + 8 NA).
+    """
     if row.cube_gap:
         return [
             row.channel,
@@ -1308,7 +1302,7 @@ def _table_1_row_cells(row: AttackSuccessContrastRow) -> list[str]:
             row.attack_operator,
             _strength_string(row.strength_field, row.strength_value),
             NA_OUT_OF_CUBE_SCOPE + f" ({row.note})" if row.note else NA_OUT_OF_CUBE_SCOPE,
-            *([NA_CELL] * 9),
+            *([NA_CELL] * 8),
         ]
     strength_str = _strength_string(row.strength_field, row.strength_value)
     bler_cell = (
@@ -1332,13 +1326,11 @@ def _table_1_row_cells(row: AttackSuccessContrastRow) -> list[str]:
             dd_c = NA_CELL
         g1 = format_bool(row.g1_pass)
         g2 = format_bool(row.g2_pass)
-        knee = row.saturation_knee_window or NA_CELL
     else:
         dd_v = NA_CELL
         dd_c = NA_CELL
         g1 = NA_CELL
         g2 = NA_CELL
-        knee = NA_CELL
 
     return [
         row.channel,
@@ -1350,7 +1342,6 @@ def _table_1_row_cells(row: AttackSuccessContrastRow) -> list[str]:
         format_float(row.outage_mean),
         format_float(row.mcs_variance, precision=2),
         format_float(row.recovery_time_slots_mean, precision=1),
-        knee,
         dd_v,
         dd_c,
         g1,

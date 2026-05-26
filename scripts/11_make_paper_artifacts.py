@@ -305,26 +305,22 @@ def main(argv: list[str] | None = None) -> int:
 
     # -- Discussion metrics -----------------------------------------
     if not args.skip_discussion:
-        # Sprint 6.1: the saturation-knee window helper
-        # (compute_saturation_knee_window) was retired from the Fig. 2
-        # render pipeline because the "absorbing barrier" / "phase
-        # transition" regime split was a v1.1 OLLA delta_up bug
-        # artifact (HARNESS_BUGS.md Bug 1, fixed in v1.2). The
-        # KneeWindow dataclass and the helper remain importable as
-        # deprecated stubs in figures.py until Sprint 6.3 retires the
-        # discussion-metrics knee section and the Table 1
-        # saturation_knee_window column. For now this driver passes
-        # saturation_knees=None so the section in the emitted
-        # discussion_metrics.json is an empty dict (the discussion.py
-        # extract_discussion_metrics docstring documents this as the
-        # supported "no knee section" path).
+        # Sprint 6.3: the saturation-knee window block has been
+        # retired from the discussion-metrics schema and replaced
+        # with ``bias_headroom_threshold_per_channel`` (the lowest
+        # OLLA over_report strength at which BLER first exceeds
+        # 0.5 per Tier-B channel). The pre-Sprint-6.3 driver passed
+        # ``saturation_knees=None`` to populate an empty stub;
+        # Sprint 6.3 removed both the parameter and the
+        # ``KneeWindow`` / ``compute_saturation_knee_window``
+        # helpers in figures.py. The new block is computed
+        # automatically from the per_attack_bundle.
         dm = extract_discussion_metrics(
             rue_payload=rue_payload,
             jain_payload=jain_payload,
             flat_cell_payload=flat_cell_payload,
             three_way_payload=three_way_payload,
             per_attack_bundle=per_attack_bundle,
-            saturation_knees=None,
         )
         dm_path = write_discussion_metrics(dm, output_dir=output_dir)
         emit_results["discussion_metrics"] = {

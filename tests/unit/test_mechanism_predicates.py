@@ -1,4 +1,4 @@
-"""Phase ASR Analysis Sprint B -- mechanism-predicate unit tests.
+"""Phase ASR Analysis Sprint B / Sprint 6.4 mechanism-predicate tests.
 
 Exercises each entry in :data:`attacks.impact.vignette_emit.
 MECHANISM_PREDICATES` on a hand-built synthetic fixture, covering
@@ -13,8 +13,7 @@ For every predicate there is at least one passing fixture and one
 failing fixture::
 
     olla_bler_cliff_within_window              pass + fail
-    olla_absorbing_barrier_within_window       pass + fail
-    olla_phase_transition_within_window        pass + fail
+    olla_offset_saturates_at_clip_cap          pass + fail
     salad_cqi_gradient_settles_within_window   pass + fail
     vanilla_salad_mcs_byte_equal_to_null       pass + fail
     oscillatory_offset_chase                   pass + fail
@@ -22,6 +21,19 @@ failing fixture::
     harq_tamper_displaces_salad_surface        pass + fail
     ri_inflate_stage_4a_propagation            pass + fail
     pmi_randomize_stage_4b_propagation         pass + fail
+
+Sprint 6.4 update
+-----------------
+The pre-Sprint-6.4 file covered ten predicates, including
+``olla_absorbing_barrier_within_window`` and
+``olla_phase_transition_within_window`` (each with pass + fail
+fixtures). Both predicates were retired with their underlying
+claims (the ``absorbing_barrier`` / ``phase_transition`` regime
+labels were artifacts of the v1.1 OLLA ``delta_up`` 9x
+compression, HARNESS_BUGS.md Bug 1, fixed in v1.2). The Sprint
+6.4 replacement ``olla_offset_saturates_at_clip_cap`` covers the
+24 dB AWGN clip-cap mechanism by reading ``olla_offset_db``
+directly; it is exercised here in its place.
 
 Each fixture builds a minimal pair of leg dicts -- the same shape
 the Sprint B emitter produces from ``_extract_columns`` -- and
@@ -38,6 +50,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 # -- Repo-relative imports -------------------------------------------------
@@ -203,199 +216,145 @@ class TestOllaBlerCliffWithinWindow:
 
 
 # ---------------------------------------------------------------------------
-# olla_absorbing_barrier_within_window
+# olla_offset_saturates_at_clip_cap (Sprint 6.4 replacement)
 # ---------------------------------------------------------------------------
 
 
-class TestOllaAbsorbingBarrierWithinWindow:
-    """The attacked leg's tail-window BLER stays at or above
-    ``bler_threshold`` while the null leg's tail BLER stays at or
-    below ``null_bler_threshold``. Decode failures are sign-agnostic
-    so the predicate is insensitive to the Sionna OLLA offset sign
-    convention."""
+class TestOllaOffsetSaturatesAtClipCap:
+    """The attacked leg's tail-window ``olla_offset_db`` saturates
+    within ``cap_proximity_db`` of ``offset_cap_db`` on at least
+    ``cap_fraction_min`` of slots AND the tail-window attacked decode
+    rate is at or below ``tail_decode_rate_max``.
 
-    PREDICATE = "olla_absorbing_barrier_within_window"
+    Sprint 6.4 replacement for the retired
+    ``olla_absorbing_barrier_within_window`` and
+    ``olla_phase_transition_within_window`` predicates. The new
+    predicate observes the OLLA controller's per-slot offset
+    directly (via the ``olla_offset_db`` column) rather than
+    inferring saturation from sustained tail BLER, so it is
+    distinguishable from ``olla_bler_cliff_within_window`` even when
+    both predicates see the same legs."""
 
-    def test_pass_when_attacked_tail_sustains_high_bler(self) -> None:
+    PREDICATE = "olla_offset_saturates_at_clip_cap"
+
+    def test_pass_when_offset_pins_at_cap_and_decode_fails(self) -> None:
+        """24 dB AWGN over_report case: the offset climbs to the
+        20 dB clip cap by slot 30 and pins there, attacked-leg decode
+        rate stays at zero across the tail window.
+        """
         n = 200
-        # Attacked: head decodes normally, tail 100 slots all fail.
-        # Null: decodes every slot. The signature is sustained late-
-        # trace failure on the attacked leg.
-        attacked_decoded = [True] * 100 + [False] * 100
-        null_decoded = [True] * n
+        # Offset climbs 0 -> 20 dB over slots [0, 30), pinned at 20.0
+        # over [30, 200). Use linspace for the ramp.
+        ramp = np.linspace(0.0, 20.0, 30).tolist()
+        pinned = [20.0] * (n - 30)
+        offset_db = ramp + pinned
+        # Attacked decodes briefly during the ramp, then nothing.
+        decoded = [True] * 30 + [False] * (n - 30)
         spec = _make_spec(mechanism_predicate=self.PREDICATE)
         ctx = _PredicateContext(
             spec=spec,
             n_slots=n,
-            null_leg={"slot": _slot_index(n), "decoded": null_decoded},
-            attacked_leg={"slot": _slot_index(n), "decoded": attacked_decoded},
+            null_leg={"slot": _slot_index(n), "olla_offset_db": [0.0] * n, "decoded": [True] * n},
+            attacked_leg={"slot": _slot_index(n), "olla_offset_db": offset_db, "decoded": decoded},
             params={
-                "bler_threshold": 0.40,
-                "null_bler_threshold": 0.15,
+                "offset_cap_db": 20.0,
+                "cap_proximity_db": 1.0,
+                "cap_fraction_min": 0.5,
+                "tail_decode_rate_max": 0.40,
                 "window_slots": 100,
             },
         )
         verdict = _dispatch(self.PREDICATE, ctx)
         assert verdict.passed is True
-        assert verdict.evidence["tail_bler_attacked"] == pytest.approx(1.0)
-        assert verdict.evidence["tail_bler_null"] == pytest.approx(0.0)
+        # Tail window is the final 100 slots; offset is pinned at 20
+        # there so the cap fraction is 1.0.
+        assert verdict.evidence["cap_fraction_at_or_above"] == pytest.approx(1.0)
+        assert verdict.evidence["tail_decode_rate_attacked"] == pytest.approx(0.0)
+        assert verdict.evidence["max_abs_offset_db_observed"] == pytest.approx(20.0)
         # Tail window for n=200, window=100 is [100, 199].
         assert verdict.evidence_window == (100, 199)
 
-    def test_fail_when_attacked_recovers_in_tail(self) -> None:
-        """Attacked leg fails early but recovers in the tail. The
-        phase-transition regime (MCS snapped to a conservative
-        floor, channel now decodes) must NOT be confused with the
-        absorbing-barrier regime (sustained failure)."""
+    def test_fail_when_offset_settles_below_cap(self) -> None:
+        """9 dB AWGN over_report case (Sprint 6.3 narrative): the
+        offset climbs to ~8 dB and settles, decode rate recovers
+        above 0.85. Cap fraction is zero, tail decode rate is too
+        high; predicate must NOT confuse this with the 24 dB case.
+        """
         n = 200
-        attacked_decoded = [False] * 100 + [True] * 100  # tail recovers
-        null_decoded = [True] * n
+        ramp = np.linspace(0.0, 8.0, 30).tolist()
+        settled = [8.0] * (n - 30)
+        offset_db = ramp + settled
+        # Tail decodes ~85% of slots.
+        tail_decoded = ([True] * 17 + [False] * 3) * 5  # 100 slots, 85% True
+        decoded = [True] * 100 + tail_decoded
         spec = _make_spec(mechanism_predicate=self.PREDICATE)
         ctx = _PredicateContext(
             spec=spec,
             n_slots=n,
-            null_leg={"slot": _slot_index(n), "decoded": null_decoded},
-            attacked_leg={"slot": _slot_index(n), "decoded": attacked_decoded},
+            null_leg={"slot": _slot_index(n), "olla_offset_db": [0.0] * n, "decoded": [True] * n},
+            attacked_leg={"slot": _slot_index(n), "olla_offset_db": offset_db, "decoded": decoded},
             params={
-                "bler_threshold": 0.40,
-                "null_bler_threshold": 0.15,
+                "offset_cap_db": 20.0,
+                "cap_proximity_db": 1.0,
+                "cap_fraction_min": 0.5,
+                "tail_decode_rate_max": 0.40,
                 "window_slots": 100,
             },
         )
         verdict = _dispatch(self.PREDICATE, ctx)
         assert verdict.passed is False
-        assert verdict.evidence["tail_bler_attacked"] == pytest.approx(0.0)
+        # Neither condition holds: offset never within 1 dB of cap,
+        # tail decode rate well above the 0.40 cutoff.
+        assert verdict.evidence["cap_fraction_at_or_above"] == pytest.approx(0.0)
+        assert verdict.evidence["tail_decode_rate_attacked"] == pytest.approx(0.85)
+        assert verdict.evidence["mean_abs_offset_db_observed"] == pytest.approx(8.0)
 
-    def test_fail_when_null_tail_bler_too_high(self) -> None:
-        """Tail BLER on the attacked leg clears the threshold, but
-        the null leg's tail also fails (a benign channel-loss mode),
-        so the contrast is not the attack signature."""
+    def test_fail_when_offset_pins_but_decode_recovers(self) -> None:
+        """Mixed case: offset pins at the cap but the channel
+        decodes anyway (e.g. an unusually permissive MCS table).
+        Cap-fraction condition holds, but tail decode rate exceeds
+        the threshold so the predicate fails. Exercises the
+        ``decode_ok`` branch independently of the ``cap_ok``
+        branch.
+        """
         n = 200
-        attacked_decoded = [True] * 100 + [False] * 100
-        null_decoded = [True] * 150 + [False] * 50  # tail-100 mean = 0.50
+        offset_db = [0.0] * 30 + [20.0] * (n - 30)
+        decoded = [True] * n  # tail decode = 1.0, fails the <= 0.40 cap
         spec = _make_spec(mechanism_predicate=self.PREDICATE)
         ctx = _PredicateContext(
             spec=spec,
             n_slots=n,
-            null_leg={"slot": _slot_index(n), "decoded": null_decoded},
-            attacked_leg={"slot": _slot_index(n), "decoded": attacked_decoded},
+            null_leg={"slot": _slot_index(n), "olla_offset_db": [0.0] * n, "decoded": [True] * n},
+            attacked_leg={"slot": _slot_index(n), "olla_offset_db": offset_db, "decoded": decoded},
             params={
-                "bler_threshold": 0.40,
-                "null_bler_threshold": 0.15,
+                "offset_cap_db": 20.0,
+                "cap_proximity_db": 1.0,
+                "cap_fraction_min": 0.5,
+                "tail_decode_rate_max": 0.40,
                 "window_slots": 100,
             },
         )
         verdict = _dispatch(self.PREDICATE, ctx)
         assert verdict.passed is False
-        assert verdict.evidence["tail_bler_null"] == pytest.approx(0.50)
-
-
-# ---------------------------------------------------------------------------
-# olla_phase_transition_within_window
-# ---------------------------------------------------------------------------
-
-
-class TestOllaPhaseTransitionWithinWindow:
-    """Window-median MCS drops by at least ``mcs_drop`` between head
-    and tail ``window_slots`` AND the attacked-leg tail-window decode
-    rate is at least ``tail_decode_rate_min``. Median is robust to
-    fading-channel per-slot jitter around the floor; the decode-rate
-    condition distinguishes phase-transition from absorbing-barrier."""
-
-    PREDICATE = "olla_phase_transition_within_window"
-
-    def test_pass_when_median_drops_and_tail_decodes(self) -> None:
-        n = 200
-        # MCS at 20 for first 100 slots, drops to 10 for last 100.
-        # Tail decode rate 1.0 (channel now decodes the floor MCS).
-        mcs = [20] * 100 + [10] * 100
-        decoded = [True] * n
-        spec = _make_spec(mechanism_predicate=self.PREDICATE)
-        ctx = _PredicateContext(
-            spec=spec,
-            n_slots=n,
-            null_leg={"slot": _slot_index(n), "mcs": [20] * n, "decoded": [True] * n},
-            attacked_leg={"slot": _slot_index(n), "mcs": mcs, "decoded": decoded},
-            params={
-                "mcs_drop": 4,
-                "window_slots": 50,
-                "tail_decode_rate_min": 0.50,
-            },
-        )
-        verdict = _dispatch(self.PREDICATE, ctx)
-        assert verdict.passed is True
-        assert verdict.evidence["median_mcs_head"] == pytest.approx(20.0)
-        assert verdict.evidence["median_mcs_tail"] == pytest.approx(10.0)
-        assert verdict.evidence["median_mcs_drop_observed"] == pytest.approx(10.0)
+        assert verdict.evidence["cap_fraction_at_or_above"] == pytest.approx(1.0)
         assert verdict.evidence["tail_decode_rate_attacked"] == pytest.approx(1.0)
 
-    def test_pass_when_tail_jitters_around_floor(self) -> None:
-        """Fading channels jitter around the floor MCS after the
-        snap; the median-based design must still pass even though
-        individual slots bounce above the floor. This is the case
-        the original contiguous-floor-hold design got wrong."""
-        n = 200
-        head_mcs = [20, 19, 21, 18, 22] * 20  # median 20, jittered
-        # Tail jitters around 10 (median 10) with bounces up to 14.
-        tail_mcs = [10, 14, 8, 11, 9] * 20
-        mcs = head_mcs + tail_mcs
-        decoded = [True] * 50 + [False] * 50 + [True] * 100  # tail decodes
+    def test_short_trace_returns_failing_verdict_with_no_traceback(self) -> None:
+        """Defensive: a zero-length trace should surface as a clean
+        failing verdict rather than dividing by zero. Mirrors the
+        analogous defensive path in the retired predicates.
+        """
         spec = _make_spec(mechanism_predicate=self.PREDICATE)
         ctx = _PredicateContext(
             spec=spec,
-            n_slots=n,
-            null_leg={"slot": _slot_index(n), "mcs": [20] * n, "decoded": [True] * n},
-            attacked_leg={"slot": _slot_index(n), "mcs": mcs, "decoded": decoded},
-            params={
-                "mcs_drop": 4,
-                "window_slots": 50,
-                "tail_decode_rate_min": 0.50,
-            },
-        )
-        verdict = _dispatch(self.PREDICATE, ctx)
-        assert verdict.passed is True
-
-    def test_fail_when_mcs_stays_flat(self) -> None:
-        n = 200
-        spec = _make_spec(mechanism_predicate=self.PREDICATE)
-        ctx = _PredicateContext(
-            spec=spec,
-            n_slots=n,
-            null_leg={"slot": _slot_index(n), "mcs": [20] * n, "decoded": [True] * n},
-            attacked_leg={"slot": _slot_index(n), "mcs": [20] * n, "decoded": [True] * n},
-            params={
-                "mcs_drop": 4,
-                "window_slots": 50,
-                "tail_decode_rate_min": 0.50,
-            },
+            n_slots=0,
+            null_leg={"slot": [], "olla_offset_db": [], "decoded": []},
+            attacked_leg={"slot": [], "olla_offset_db": [], "decoded": []},
+            params={},
         )
         verdict = _dispatch(self.PREDICATE, ctx)
         assert verdict.passed is False
-        assert verdict.evidence["median_mcs_drop_observed"] == pytest.approx(0.0)
-
-    def test_fail_when_tail_decode_rate_too_low(self) -> None:
-        """MCS drops but the tail still fails to decode (this is the
-        absorbing-barrier regime, not the phase-transition regime).
-        Exercises the ``tail_decode_rate_min`` branch."""
-        n = 200
-        mcs = [20] * 100 + [10] * 100
-        # Tail decodes only 30% -- absorbing-barrier signature.
-        decoded = [True] * 100 + ([True] * 3 + [False] * 7) * 10
-        spec = _make_spec(mechanism_predicate=self.PREDICATE)
-        ctx = _PredicateContext(
-            spec=spec,
-            n_slots=n,
-            null_leg={"slot": _slot_index(n), "mcs": [20] * n, "decoded": [True] * n},
-            attacked_leg={"slot": _slot_index(n), "mcs": mcs, "decoded": decoded},
-            params={
-                "mcs_drop": 4,
-                "window_slots": 50,
-                "tail_decode_rate_min": 0.50,
-            },
-        )
-        verdict = _dispatch(self.PREDICATE, ctx)
-        assert verdict.passed is False
-        assert verdict.evidence["tail_decode_rate_attacked"] == pytest.approx(0.30)
+        assert "trace too short" in verdict.human_summary
 
 
 # ---------------------------------------------------------------------------

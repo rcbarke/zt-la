@@ -1,16 +1,19 @@
 """Unit tests for the Phase 4 figure-builder public surface.
 
-Sprint 6.1 redesign: Fig. 2 is now a 3 controllers x 4 CSI-only
+Sprint 6.1 / 6.3 redesign: Fig. 2 is now a 3 controllers x 4 CSI-only
 attack families grid (one colored line per channel per panel). The
 pre-Sprint-6.1 ``make_fig_2_supplementary`` RUE 2x2 grid and the
 ``compute_saturation_knee_window`` regime-detection helpers are
-deleted from the Fig. 2 surface; ``KneeWindow`` and
-``compute_saturation_knee_window`` remain importable as deprecated
-stubs until Sprint 6.3 retires their last callers in ``discussion.py``
-and ``tables.py``.
+deleted from the Fig. 2 surface. Sprint 6.1 kept ``KneeWindow`` and
+``compute_saturation_knee_window`` importable as deprecated stubs
+because ``discussion.py`` and ``tables.py`` still imported them;
+Sprint 6.3 retired those last callers and deleted the stubs (their
+``absorbing_barrier`` / ``phase_transition`` regime labels were
+artifacts of the v1.1 OLLA ``delta_up`` 9x compression,
+HARNESS_BUGS.md Bug 1, fixed in v1.2).
 
 What's left here: smoke tests that the public API exposes the
-post-Sprint-6.1 symbols and not the deleted ones, plus identity
+post-Sprint-6.3 symbols and not the deleted ones, plus identity
 pins on the load-bearing axis constants.
 """
 
@@ -43,10 +46,6 @@ def test_figures_module_exposes_phase_b_public_api() -> None:
         "FIG_2_TARGET_BLER",
         "FIG_2_URBAN_CANYON_ALLOCATOR",
         "FIG_2_X_AXIS_LABELS",
-        # Deprecated stubs preserved for discussion.py / tables.py
-        # consumers; will be retired by Sprint 6.3.
-        "KneeWindow",
-        "compute_saturation_knee_window",
     ):
         assert hasattr(figures, sym), f"figures.{sym} missing"
 
@@ -70,6 +69,12 @@ def test_figures_module_exposes_phase_b_public_api() -> None:
         "DEFAULT_RUE_PANEL_TITLES",
         "FIG_2_SUPPLEMENTARY_FILENAME_STEM",
         "FIG_PANEL_2_CHANNEL_TITLES",
+        # Sprint 6.3 deletions (KneeWindow / compute_saturation_knee_window
+        # were kept as deprecated stubs by Sprint 6.1 so discussion.py /
+        # tables.py could import them; Sprint 6.3 retired the callers
+        # and the stubs went with them).
+        "KneeWindow",
+        "compute_saturation_knee_window",
     ):
         assert not hasattr(figures, deleted), f"figures still exposes deleted symbol {deleted}"
 
@@ -88,8 +93,6 @@ def test_package_init_exposes_post_sprint_6_1_api() -> None:
         "DEFAULT_CHANNEL_COLORS",
         "FIG_2_CSI_ATTACK_FAMILIES",
         "FIG_2_CHANNELS",
-        "KneeWindow",
-        "compute_saturation_knee_window",
     ):
         assert hasattr(ai, sym), f"attacks.impact.{sym} missing"
 
@@ -108,6 +111,9 @@ def test_package_init_exposes_post_sprint_6_1_api() -> None:
         "build_rue_points_for_panels",
         "DEFAULT_RUE_PANELS",
         "FIG_2_SUPPLEMENTARY_FILENAME_STEM",
+        # Sprint 6.3 deletions.
+        "KneeWindow",
+        "compute_saturation_knee_window",
     ):
         assert not hasattr(ai, deleted), f"attacks.impact still re-exports deleted symbol {deleted}"
 

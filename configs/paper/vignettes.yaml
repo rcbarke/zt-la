@@ -11,14 +11,19 @@
 # -------------
 # The vignette set carries one entry per Section VII headline claim
 # the team review flagged as needing per-slot evidence (see
-# PEER_REVIEW.md Phase ASR Analysis "Vignette set proposal"). Eleven
-# vignettes span paper Fig. 6 (4 panels) and Fig. 7 (3 panels) plus
-# the two Stage 4a/4b gNB-evidence proofs the paper revision lifts
-# to "load-bearing for the verifier design" (replacing the dropped
-# SRS/DMRS evidence claims). Vignette 04 is flagged `supplementary:
-# true` because 03 carries the same mechanism on TDL-C; 04 survives
-# in the registry for INFOCOM 2027 reviewer-appendix use without
-# counting toward the ASR-G4 close-condition.
+# PEER_REVIEW.md Phase ASR Analysis "Vignette set proposal"). The
+# v1.1 freeze carried eleven vignettes; Sprint 6.3 / 6.4 trimmed the
+# set to nine: the two TDL-C / TDL-D 15 dB phase_transition
+# vignettes were retired (their underlying claim was a v1.1
+# ``delta_up`` 9x compression artifact, HARNESS_BUGS.md Bug 1), and
+# the 24 dB AWGN vignette was repointed from the dropped
+# ``VII.B.olla_absorbing_barrier`` claim to the new
+# ``VII.A.olla_offset_clip_threshold`` claim with a clip-cap
+# predicate that observes ``olla_offset_db`` directly. The
+# remaining nine vignettes span paper Fig. 6 (4 panels) and Fig. 7
+# (1 panel) plus the two Stage 4a/4b gNB-evidence proofs the paper
+# revision lifts to "load-bearing for the verifier design"
+# (replacing the dropped SRS/DMRS evidence claims).
 #
 # Cross-references
 # ----------------
@@ -99,31 +104,30 @@ vignettes:
   # ---------------------------------------------------------------------------
   # Vignette 02 -- Over-report / OLLA / AWGN / 24 dB
   #
-  # The AWGN absorbing-barrier saturation regime: at 24 dB bias the
-  # static channel fails every slot, and the NACK correction can
-  # never observe a decodable outcome.
+  # The OLLA offset-clip-threshold mechanism: at 24 dB bias the
+  # accumulated NACK correction pins at OLLA's 20 dB clip cap
+  # (OLLALinkAdapter.offset_max) and BLER stays elevated.
   #
-  # v1.2 strength retune (18 dB -> 24 dB)
-  # -------------------------------------
-  # The v1.1 freeze pinned this vignette at 18 dB because the slow
-  # OLLA (delta_up = 0.111, see HARNESS_BUGS.md Bug 1) saturated at
-  # the [18, 30] dB knee window for the trace duration. The v1.2
-  # OLLA (delta_up = 1.0) absorbs the 18 dB bias within ~25 slots
-  # (offset climbs to 16.7 dB by the trace tail, BLER recovers to
-  # ~0.06 in the last 100 slots), so the absorbing-barrier claim no
-  # longer holds at 18 dB. The mechanism itself survives -- the
-  # post-Bug-1 v1.2 per_attack_metrics show outage_prob staying
-  # bounded in the [12, 22] dB band but snapping to 1.0 at >= 24 dB,
-  # where OLLA still cannot escape the biased operating point
-  # within the 200-slot trace budget. The vignette moves to
-  # strength_value=24.0 to track the new knee, preserving the
-  # paper's absorbing-barrier mechanism claim without changing the
-  # predicate logic. The paper Section VII.B headline window
-  # annotation moves from "[18, 30] dB" to "[24, 30] dB" in the
-  # v1.2 draft.
+  # Sprint 6.4 retargeting
+  # ----------------------
+  # The v1.1 freeze pinned this vignette to the
+  # ``VII.B.olla_absorbing_barrier`` claim with the
+  # ``olla_absorbing_barrier_within_window`` predicate. With the
+  # HARNESS_BUGS.md Bug 1 OLLA ``delta_up`` correction (now 1.0
+  # dB/NACK), the externally observable mechanism is sharper: the
+  # offset climbs at ~1 dB/NACK toward the cap, and at 24 dB the
+  # bias exceeds the 20 dB cap headroom so the offset pins there
+  # and BLER stays high. Sprint 6.3 retired the
+  # ``absorbing_barrier`` / ``phase_transition`` terminology
+  # (artifacts of the v1.1 ``delta_up`` 9x compression); Sprint
+  # 6.4 retargets this vignette to the new
+  # ``VII.A.olla_offset_clip_threshold`` claim and the new
+  # ``olla_offset_saturates_at_clip_cap`` predicate, which checks
+  # the per-slot ``olla_offset_db`` column directly rather than
+  # inferring saturation from sustained tail-BLER.
   # ---------------------------------------------------------------------------
   - vignette_id: "over_report_olla_awgn_24db_s0"
-    paper_claim_id: "VII.B.olla_absorbing_barrier"
+    paper_claim_id: "VII.A.olla_offset_clip_threshold"
     paper_figure_ref: "Fig 7a"
     channel: "awgn"
     attack: "over_report"
@@ -132,65 +136,15 @@ vignettes:
     baseline: "olla"
     seed: 0
     selective_target_ue_id: null
-    mechanism_predicate: "olla_absorbing_barrier_within_window"
+    mechanism_predicate: "olla_offset_saturates_at_clip_cap"
     predicate_params:
-      bler_threshold: 0.40
-      null_bler_threshold: 0.15
+      offset_cap_db: 20.0
+      cap_proximity_db: 1.0
+      cap_fraction_min: 0.5
+      tail_decode_rate_max: 0.40
       window_slots: 100
-    caption_short: "OLLA enters the [24, 30] dB absorbing barrier; every slot fails to decode and the NACK correction can never observe a recovery."
+    caption_short: "OLLA's NACK-driven offset pins at the 20 dB clip cap; 24 dB bias outruns the cap headroom and BLER stays high."
     supplementary: false
-    tier: "B"
-
-  # ---------------------------------------------------------------------------
-  # Vignette 03 -- Over-report / OLLA / TDL-C / 15 dB
-  #
-  # The TDL-C phase-transition saturation regime: occasional
-  # decodable slots let the accumulated NACK correction snap the
-  # MCS to a conservative floor inside the [15, 16] dB knee window.
-  # ---------------------------------------------------------------------------
-  - vignette_id: "over_report_olla_tdl_c_15db_s0"
-    paper_claim_id: "VII.B.olla_phase_transition"
-    paper_figure_ref: "Fig 7b"
-    channel: "tdl_c"
-    attack: "over_report"
-    strength_field: "strength_db"
-    strength_value: 15.0
-    baseline: "olla"
-    seed: 0
-    selective_target_ue_id: null
-    mechanism_predicate: "olla_phase_transition_within_window"
-    predicate_params:
-      mcs_drop: 4
-      tail_decode_rate_min: 0.50
-      window_slots: 50
-    caption_short: "OLLA snaps MCS to a conservative floor within the [15, 16] dB phase-transition window on TDL-C."
-    supplementary: false
-    tier: "B"
-
-  # ---------------------------------------------------------------------------
-  # Vignette 04 -- Over-report / OLLA / TDL-D / 15 dB
-  #
-  # Same mechanism as vignette 03 on TDL-D; appendix evidence the
-  # regime is channel-fading not channel-specific. Marked
-  # supplementary because vignette 03 carries the headline claim.
-  # ---------------------------------------------------------------------------
-  - vignette_id: "over_report_olla_tdl_d_15db_s0"
-    paper_claim_id: "VII.B.olla_phase_transition"
-    paper_figure_ref: "Fig 7c"
-    channel: "tdl_d"
-    attack: "over_report"
-    strength_field: "strength_db"
-    strength_value: 15.0
-    baseline: "olla"
-    seed: 0
-    selective_target_ue_id: null
-    mechanism_predicate: "olla_phase_transition_within_window"
-    predicate_params:
-      mcs_drop: 4
-      tail_decode_rate_min: 0.50
-      window_slots: 50
-    caption_short: "Same mechanism as vignette 03 on TDL-D; appendix evidence the regime is channel-fading not channel-specific."
-    supplementary: true
     tier: "B"
 
   # ---------------------------------------------------------------------------

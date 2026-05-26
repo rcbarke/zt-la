@@ -1045,34 +1045,21 @@ _PAPER_OVERLAYS: tuple[_OverlaySpec, ...] = (
     _OverlaySpec(
         stem="paper_fig_7a",
         paper_figure_ref="Fig 7a",
-        paper_claim_id="VII.B.olla_absorbing_barrier",
+        paper_claim_id="VII.A.olla_offset_clip_threshold",
         vignette_ids=(
             "over_report_olla_awgn_9db_s0",
             "over_report_olla_awgn_24db_s0",
         ),
         human_summary=(
-            "AWGN absorbing-barrier regime: at 24 dB bias OLLA's BLER pins at 1.0 "
-            "and the NACK correction can never observe a recovery. "
-            "(v1.1 had this knee at 18 dB; HARNESS_BUGS.md Bug 1's OLLA "
-            "delta_up correction shifted the knee outward.)"
+            "OLLA offset-clip-threshold mechanism. At 9 dB bias the "
+            "NACK-driven offset settles below the 20 dB clip cap and "
+            "decode rate recovers (Sampath ratio holds); at 24 dB bias "
+            "the offset saturates at the cap and decode failures persist. "
+            "(Sprint 6.4 repointing: the v1.1 freeze attached this overlay "
+            "to the dropped VII.B.olla_absorbing_barrier claim, which was "
+            "an artifact of the v1.1 OLLA delta_up 9x compression; "
+            "HARNESS_BUGS.md Bug 1, fixed in v1.2.)"
         ),
-    ),
-    _OverlaySpec(
-        stem="paper_fig_7b",
-        paper_figure_ref="Fig 7b",
-        paper_claim_id="VII.B.olla_phase_transition",
-        vignette_ids=("over_report_olla_tdl_c_15db_s0",),
-        human_summary=(
-            "TDL-C phase-transition regime: the NACK correction snaps the MCS "
-            "to a conservative floor inside the [15, 16] dB knee window."
-        ),
-    ),
-    _OverlaySpec(
-        stem="paper_fig_7c",
-        paper_figure_ref="Fig 7c",
-        paper_claim_id="VII.B.olla_phase_transition",
-        vignette_ids=("over_report_olla_tdl_d_15db_s0",),
-        human_summary=("TDL-D phase-transition regime: same mechanism as Fig 7b on TDL-D."),
     ),
 )
 
@@ -1457,9 +1444,21 @@ def _plot_paper_fig_7_three_way(
     the OLLA over_report vignette with the predicate's
     ``evidence_window`` shaded.
 
-    Composes one or two vignettes per channel. For AWGN we plot both
-    9 dB (cliff) and 18 dB (absorbing barrier) when both are present;
-    the absorbing-barrier evidence_window is shaded.
+    Composes one or two vignettes per channel. For AWGN we plot
+    both 9 dB (cliff, settles below clip cap) and 24 dB (offset
+    saturates at clip cap) when both are present; the predicate's
+    evidence_window is shaded with a label derived from the
+    predicate id.
+
+    Sprint 6.4
+    ----------
+    Pre-Sprint-6.4 this helper hard-coded the shade label to
+    ``absorbing barrier`` / ``phase transition`` based on the
+    presence of the ``absorbing`` substring in the predicate id.
+    Both regime labels were retired with their underlying claims
+    (HARNESS_BUGS.md Bug 1); the post-Sprint-6.4 label is derived
+    from the predicate id directly, so a new mechanism predicate
+    surfaces with its own name automatically.
     """
     import matplotlib.pyplot as plt
 
@@ -1476,17 +1475,17 @@ def _plot_paper_fig_7_three_way(
         label = f"{spec['baseline']} / {spec['channel']} / strength={spec['strength_value']}"
         ax.plot(slot, bler_roll, linewidth=1.0, label=label)
 
-        # Shade the predicate's evidence_window.
+        # Shade the predicate's evidence_window. The shade label is
+        # the predicate id itself (with underscores prettified for
+        # human reading); this keeps the figure self-documenting
+        # without hard-coding regime-specific strings here.
         ew = verdict.get("evidence_window", None)
         if ew is not None:
             start = int(ew[0])
             end = int(ew[1])
             if 0 <= start <= end < n_slots:
-                kind = (
-                    "absorbing barrier"
-                    if "absorbing" in str(verdict.get("predicate_id", ""))
-                    else "phase transition"
-                )
+                pred_id = str(verdict.get("predicate_id", ""))
+                kind = pred_id.replace("_", " ") if pred_id else "evidence window"
                 ax.axvspan(start, end, color=_COLOR_SHADE, alpha=0.25, label=kind)
 
     ax.set_xlabel("slot index")
@@ -1525,8 +1524,6 @@ _OVERLAY_PLOTTERS: dict[str, Any] = {
     "paper_fig_6b": _plot_paper_fig_6b_oscillatory_mcs,
     "paper_fig_6c": _plot_paper_fig_6c_harq_recovery,
     "paper_fig_7a": _plot_paper_fig_7_three_way,
-    "paper_fig_7b": _plot_paper_fig_7_three_way,
-    "paper_fig_7c": _plot_paper_fig_7_three_way,
 }
 
 

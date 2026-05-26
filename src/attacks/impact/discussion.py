@@ -11,16 +11,21 @@ below. The values are numeric scalars or small structured dicts; the
 JSON is intentionally consumer-agnostic so the paper's TeX side can
 pull individual values via ``\\input{}`` macros.
 
-Schema (``p4s10.v1``)
----------------------
+Schema (``p4s10e.v1``)
+----------------------
 Top-level keys:
 
-* ``schema_version`` -- ``"p4s10.v1"``.
+* ``schema_version`` -- ``"p4s10e.v1"``.
 * ``release`` -- v1 release fingerprint (manifest sha, short sha,
   schema version, n_scenarios, frozen_at).
-* ``saturation_knee_window_per_channel_olla_over_report`` -- map
-  ``{channel: {lower, upper, label}}`` of the OLLA-over_report
-  saturation-knee window per Tier-B channel.
+* ``bias_headroom_threshold_per_channel`` -- map
+  ``{channel: {strength_field, strength_value_first_above_0p5,
+  bler_at_first_above, bler_just_below, finding_label}}`` of the
+  lowest CSI/SINR-bias over_report strength at which OLLA's BLER
+  first exceeds 0.5 per Tier-B channel. Replaces the Sprint 10
+  Phase B saturation-knee window block whose ``absorbing_barrier``
+  /``phase_transition`` regime split was a v1.1 ``delta_up``
+  compression artifact (HARNESS_BUGS.md Bug 1, fixed in v1.2).
 * ``boccuzzi_rue_sched_calibration_anchor`` -- the AWGN OLLA null
   cell's rue_sched mean and CI, the calibration anchor Section VI
   references.
@@ -61,57 +66,173 @@ __all__ = [
 
 
 DISCUSSION_METRICS_FILENAME: str = "discussion_metrics.json"
-DISCUSSION_SCHEMA_VERSION: str = "p4s10d.v1"
-"""Sprint 10 Phase D.2 bumps the schema from ``p4s10.v1`` to
-``p4s10d.v1`` to admit the new ``headline_findings`` top-level
+DISCUSSION_SCHEMA_VERSION: str = "p4s10e.v1"
+"""Sprint 6.3 bumps the schema from ``p4s10d.v1`` to ``p4s10e.v1``
+to record the retirement of the ``saturation_knee_window_per_
+channel_olla_over_report`` block and its replacement by
+``bias_headroom_threshold_per_channel``. The pre-Sprint-6.3 block
+encoded an ``absorbing_barrier`` / ``phase_transition`` regime
+split that was a v1.1 ``delta_up`` 9x-compression artifact
+(HARNESS_BUGS.md Bug 1, fixed in v1.2); with the corrected OLLA
+the per-channel BLER-vs-strength curves show a single sharp
+transition rather than two regimes, and the right Section VI
+quantity is the strength at which OLLA's bias-headroom is
+exhausted (BLER first crosses 0.5).
+
+Sprint 10 Phase D.2 (predecessor) added the ``headline_findings``
 block, the extended Boccuzzi anchor block with calibration-band
-flags, the deduped ``notable_rue_waste_signatures`` shape, the
-restructured ``vanilla_salad_immunity_extent.coordinates`` nested
-map with derived ``coverage_density``, and the
-``regime`` field on saturation-knee dicts.
+flags, the deduped ``notable_rue_waste_signatures`` shape, and
+the restructured ``vanilla_salad_immunity_extent.coordinates``
+nested map with derived ``coverage_density``.
 
-The schema bump is monotonic on numbers: a downstream consumer
-that ignored ``headline_findings`` continues to read all
-pre-Sprint-10-Phase-D keys unchanged. The renamed Boccuzzi fields
-add new keys without removing the pre-existing ``rue_sched_mean``
-/ ``rue_sched_ci_*`` fields (kept for backwards-compatible
-consumers; G11 reads the canonical names below)."""
+The schema bump is *not* monotonic on keys -- the retired
+``saturation_knee_window_per_channel_olla_over_report`` key is
+removed entirely, since carrying it as an empty placeholder
+would re-create the bug-artifact terminology surface area we
+just deleted from the figure pipeline. Downstream consumers
+must read the new ``bias_headroom_threshold_per_channel`` key;
+the G11 claim-anchor map is updated in lockstep so the YAML
+references move with the dict shape."""
 
 
 # ---------------------------------------------------------------------------
-# Saturation-knee window (cross-cutting; lives in figures.py originally)
+# Bias-headroom threshold (Sprint 6.3 replacement for the retired
+# saturation_knee_window block)
 # ---------------------------------------------------------------------------
 
 
-def _knee_to_dict(knee: Any) -> dict[str, Any] | None:
-    """Convert a KneeWindow dataclass (or dict) to a JSON-safe dict.
+_BIAS_HEADROOM_BLER_THRESHOLD: float = 0.5
+"""BLER value above which OLLA's NACK-driven backoff is empirically
+unable to keep the link operating in its target band within the
+trace budget; the lowest CSI/SINR-bias over_report strength that
+crosses this threshold is the ``bias-headroom`` saturation point.
 
-    Sprint 10 Phase D.2.e adds a ``regime`` field copied from
-    ``label`` with a more paper-natural name. The paper Sec. VI
-    text macro that quotes "AWGN exhibits an absorbing-barrier
-    saturation regime above 18 dB while TDL-C / TDL-D exhibit a
-    phase transition at 15-16 dB" has a direct key match against
-    this field. ``label`` is kept for back-compat.
+The threshold is conservative: the OLLA target BLER is tau = 0.1
+(paper Sec. II), so 0.5 is five tau above target -- well above any
+plausible operating-point fluctuation -- and is the same threshold
+the Sprint 6.1 redesign of Fig. 2 uses for its visual reference
+line."""
+
+
+def _bias_headroom_threshold_per_channel(
+    per_attack_bundle: dict[str, Any],
+    *,
+    bler_threshold: float = _BIAS_HEADROOM_BLER_THRESHOLD,
+) -> dict[str, dict[str, Any]]:
+    """Per-channel strength at which OLLA's BLER first exceeds
+    ``bler_threshold`` under stationary ``over_report`` CSI/SINR
+    bias.
+
+    Sprint 6.3 replacement for the retired
+    ``saturation_knee_window_per_channel_olla_over_report`` block.
+    The pre-Sprint-6.3 block reported an ``absorbing_barrier`` /
+    ``phase_transition`` regime label per channel; both labels were
+    artifacts of the v1.1 OLLA ``delta_up`` 9x compression
+    (HARNESS_BUGS.md Bug 1). With the v1.2 correction the
+    BLER-vs-strength curve is a single sharp transition per
+    channel, and the Section VI quantity the paper actually needs
+    is the strength at which OLLA's NACK-driven offset can no
+    longer compensate the injected bias within decode-relevant
+    windows -- i.e. when BLER first crosses ``bler_threshold``.
+
+    Walks ``per_attack_bundle["by_triple"]`` for the (channel,
+    ``"cqi_sinr_bias"``, ``"olla"``) blocks; per channel, filters
+    to ``attack == "over_report"`` cells, sorts by
+    ``strength_value`` ascending, and returns the first strength
+    whose ``bler_mean`` is strictly greater than the threshold,
+    along with the BLER value at that strength and the BLER value
+    at the next-lower strength (for paper-side narrative).
+
+    Returns
+    -------
+    dict[str, dict[str, Any]]
+        Map ``{channel: record}`` where ``record`` carries:
+
+        * ``strength_field`` -- e.g. ``"strength_db"``.
+        * ``strength_value_first_above_threshold`` -- the first
+          strength at which BLER > threshold; NaN if no point on
+          the grid crosses.
+        * ``bler_at_first_above`` -- the BLER mean at that
+          strength; NaN if no crossing.
+        * ``bler_just_below`` -- the BLER mean at the immediately
+          lower strength point; NaN if the crossing is the first
+          grid point or if no crossing occurred.
+        * ``strength_value_just_below`` -- the corresponding
+          strength_value; NaN if not applicable.
+        * ``bler_threshold`` -- the threshold used (recorded so
+          the YAML claim-anchor map can pin it).
+        * ``finding_label`` -- short paper-natural phrase.
+
+    Channels with no OLLA / cqi_sinr_bias / over_report cells are
+    omitted; this preserves the v1.2 archive's "real data only"
+    discipline -- the paper-side reader sees the cube as it is,
+    not an empty placeholder for a channel that was never swept.
     """
-    if knee is None:
-        return None
-    if hasattr(knee, "lower"):
-        label = str(knee.label)
-        return {
-            "lower": float(knee.lower),
-            "upper": float(knee.upper),
-            "label": label,
-            "regime": label,
+    out: dict[str, dict[str, Any]] = {}
+    by_triple = per_attack_bundle.get("by_triple", {}) or {}
+
+    # Group over_report cells by channel.
+    per_channel: dict[str, list[tuple[float, float, str]]] = {}
+    for (channel, family, baseline), payload in by_triple.items():
+        if family != "cqi_sinr_bias" or baseline != "olla":
+            continue
+        for cell in payload.get("cells", []) or []:
+            if cell.get("attack") != "over_report":
+                continue
+            sf = str(cell.get("strength_field", ""))
+            try:
+                sv = float(cell.get("strength_value", float("nan")))
+            except (TypeError, ValueError):
+                continue
+            bler = _safe_float(cell.get("bler_mean"))
+            if math.isnan(sv) or math.isnan(bler):
+                continue
+            per_channel.setdefault(str(channel), []).append((sv, bler, sf))
+
+    for channel, rows in per_channel.items():
+        rows.sort(key=lambda r: r[0])
+        crossing_idx = next(
+            (i for i, (_, b, _) in enumerate(rows) if b > bler_threshold),
+            None,
+        )
+        if crossing_idx is None:
+            out[channel] = {
+                "strength_field": rows[0][2] if rows else "",
+                "strength_value_first_above_threshold": float("nan"),
+                "bler_at_first_above": float("nan"),
+                "strength_value_just_below": float("nan"),
+                "bler_just_below": float("nan"),
+                "bler_threshold": float(bler_threshold),
+                "finding_label": (
+                    f"OLLA over_report BLER stayed at or below "
+                    f"{bler_threshold:.2f} across the swept grid; "
+                    "no bias-headroom crossing observed."
+                ),
+            }
+            continue
+        sv_above, bler_above, sf_above = rows[crossing_idx]
+        if crossing_idx > 0:
+            sv_below, bler_below, _ = rows[crossing_idx - 1]
+            sv_below_v: float = float(sv_below)
+            bler_below_v: float = float(bler_below)
+        else:
+            sv_below_v = float("nan")
+            bler_below_v = float("nan")
+        out[channel] = {
+            "strength_field": sf_above,
+            "strength_value_first_above_threshold": float(sv_above),
+            "bler_at_first_above": float(bler_above),
+            "strength_value_just_below": sv_below_v,
+            "bler_just_below": bler_below_v,
+            "bler_threshold": float(bler_threshold),
+            "finding_label": (
+                f"OLLA bias-headroom exhausted at {sf_above}="
+                f"{float(sv_above):g}; BLER crosses "
+                f"{bler_threshold:.2f} into the offset-clip regime."
+            ),
         }
-    if isinstance(knee, dict):
-        label = str(knee.get("label", ""))
-        return {
-            "lower": float(knee.get("lower", float("nan"))),
-            "upper": float(knee.get("upper", float("nan"))),
-            "label": label,
-            "regime": label,
-        }
-    return None
+
+    return dict(sorted(out.items()))
 
 
 # ---------------------------------------------------------------------------
@@ -932,7 +1053,6 @@ def extract_discussion_metrics(
     flat_cell_payload: dict[str, Any],
     three_way_payload: dict[str, Any],
     per_attack_bundle: dict[str, Any],
-    saturation_knees: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the Section VI discussion-metrics dictionary.
 
@@ -953,28 +1073,31 @@ def extract_discussion_metrics(
         Parsed ``three_way_separation.json`` payload.
     per_attack_bundle
         Output of :func:`attacks.impact.figures.load_per_attack_metrics_dir`.
-    saturation_knees
-        Optional map ``{channel: KneeWindow}`` (or any object with
-        ``lower`` / ``upper`` / ``label`` attributes). When provided,
-        populates the saturation-knee section; otherwise that section
-        is an empty dict.
 
     Returns
     -------
     dict[str, Any]
         JSON-safe; suitable to pass to ``json.dumps(...,
         sort_keys=True, indent=2)``.
-    """
-    knee_section: dict[str, Any] = {}
-    if saturation_knees is not None:
-        for chan, knee in saturation_knees.items():
-            d = _knee_to_dict(knee)
-            if d is not None:
-                knee_section[str(chan)] = d
 
+    Sprint 6.3 signature change
+    ---------------------------
+    The ``saturation_knees`` parameter is removed. The pre-Sprint-6.3
+    signature accepted an optional ``{channel: KneeWindow}`` map and
+    rendered it into the ``saturation_knee_window_per_channel_olla
+    _over_report`` top-level key; both the parameter and that
+    top-level key are gone (the underlying ``KneeWindow`` dataclass
+    and ``compute_saturation_knee_window`` helper are also deleted
+    from ``figures.py``). The replacement is the
+    ``bias_headroom_threshold_per_channel`` block, populated
+    automatically by walking the per_attack_bundle the caller
+    already provides.
+    """
     return {
         "schema_version": DISCUSSION_SCHEMA_VERSION,
-        "saturation_knee_window_per_channel_olla_over_report": knee_section,
+        "bias_headroom_threshold_per_channel": _bias_headroom_threshold_per_channel(
+            per_attack_bundle
+        ),
         "boccuzzi_rue_sched_calibration_anchor": _boccuzzi_anchor(rue_payload),
         "headline_findings": _headline_findings(
             rue_payload=rue_payload,

@@ -31,9 +31,9 @@ This module is the reusable helper layer behind
      ``targeted_tail``); rows are the three implemented
      controllers (OLLA, SALAD-CQI, vanilla SALAD). Each panel
      shows BLER vs strength with one colored line per channel.
-     Replaces the Sprint 10 Phase B per-channel three-way grid
-     and its ``compute_saturation_knee_window`` annotations,
-     which were bug-artifact regime labels of the v1.1 ``delta_up``
+     Replaces the Sprint 10 Phase B per-channel three-way grid,
+     whose ``compute_saturation_knee_window`` regime-label
+     annotations were bug artifacts of the v1.1 ``delta_up``
      compression (HARNESS_BUGS.md Bug 1, fixed in v1.2).
 
 4. **Metadata emission** (:func:`emit_fig_metadata`,
@@ -55,22 +55,24 @@ manifests/v1/`` is now the only crypto-signed surface in the
 repository, and ``fig_metadata.json`` is a build-provenance log
 rather than an integrity manifest.
 
-Sprint 6.1 cleanup
-------------------
+Sprint 6.1 / Sprint 6.3 cleanup
+-------------------------------
 The pre-Sprint-6.1 module also carried ``make_fig_2_supplementary``,
 ``_make_rue_panels_figure``, ``RUEPoint``,
 ``build_rue_points_for_panels``, ``DEFAULT_RUE_PANELS``,
 ``DEFAULT_RUE_PANEL_TITLES``, ``FIG_2_SUPPLEMENTARY_FILENAME_STEM``,
 and ``FIG_PANEL_2_CHANNEL_TITLES``; those rendered the RUE 2x2
 supplementary grid and the per-channel saturation-regime title
-strings. Both have been deleted: Fig. 3 supersedes the RUE
+strings. All have been deleted: Fig. 3 supersedes the RUE
 supplementary, and the saturation-regime labels were bug
-artifacts of the v1.1 OLLA ``delta_up`` compression. The
-``KneeWindow`` dataclass and ``compute_saturation_knee_window``
-helper are kept as deprecated stubs so the discussion/tables
-emitters in ``discussion.py`` / ``tables.py`` can continue to
-import them until Sprint 6.3 retires them with the
-discussion-metrics regen.
+artifacts of the v1.1 OLLA ``delta_up`` compression. Sprint 6.1
+preserved the ``KneeWindow`` dataclass and the
+``compute_saturation_knee_window`` helper as deprecated stubs
+because ``discussion.py`` and ``tables.py`` still imported them;
+Sprint 6.3 retires those last callers (the discussion-metrics
+block is replaced by ``bias_headroom_threshold_per_channel`` and
+the Table 1 ``saturation_knee_window`` column is dropped), so
+the stubs are deleted in this module too.
 
 References
 ----------
@@ -114,6 +116,8 @@ __all__ = [
     "FIG_3_FILENAME_STEM",
     "FIG_3_HEADLINE_STRENGTHS",
     "FIG_3_PANEL_A_CHANNELS",
+    "FIG_3_PANEL_A_OVER_REPORT_STRENGTH",
+    "FIG_3_PANEL_B_OVER_REPORT_STRENGTH",
     "FIG_3_PANEL_C_MIMO_CHANNEL",
     "FIG_3_PANEL_C_REFERENCE_CHANNEL",
     "FIG_3_PANEL_D_CHANNEL",
@@ -129,13 +133,11 @@ __all__ = [
     "MATPLOTLIB_HASHSALT",
     "SPRINT_10_PHASE_B_SEED",
     "FigureMetadata",
-    "KneeWindow",
     "PerAttackPoint",
     "SignaturePoint",
     "build_fig_1_signature_points",
     "build_fig_2_signature_points",
     "canonicalize_svg_bytes",
-    "compute_saturation_knee_window",
     "configure_matplotlib_for_reproducibility",
     "emit_fig_metadata",
     "load_fig_metadata",
@@ -557,6 +559,40 @@ FIG_3_PANEL_A_CHANNELS: tuple[str, str, str, str] = (
     "tdl_d",
     "cdl_a",
 )
+
+#: Phase ASR Analysis RUE-sprint Panel (a) over-report strength (dB).
+#: Panel (a) point-evaluates the OLLA over-report leg at a single
+#: strength on the ``over_report`` sweep. The strength is pinned
+#: separately from :data:`FIG_3_HEADLINE_STRENGTHS` (the per-attack
+#: Section VI prose headline dict, which keeps the canonical 9 dB
+#: cliff-approach point for the bias-family three-way separation
+#: claim) so Panel (a)'s render can drift independently from the
+#: cross-attack prose-binding dict. 21.0 dB sits in the sparse
+#: post-cliff sweep band [21, 24, 27, 30] dB introduced by the
+#: Phase 4 Sprint 9.4 extension to ``configs/attacks/over_report.yaml``;
+#: it samples the OLLA fast-NACK-adaptation asymptote regime rather
+#: than the 9 dB cliff-approach point :data:`FIG_3_HEADLINE_STRENGTHS`
+#: anchors. Tests pin this constant so a paper-prose drift surfaces
+#: as a test failure rather than a silent figure/text desync.
+FIG_3_PANEL_A_OVER_REPORT_STRENGTH: float = 21.0
+
+#: Phase ASR Analysis RUE-sprint Panel (b) over-report strength (dB).
+#: Panel (b) point-evaluates the three-way separation (OLLA vs.
+#: SALAD-with-CQI vs. vanilla SALAD) ``delta_rue_good`` at a single
+#: strength on the ``over_report`` sweep. The strength is pinned
+#: separately from :data:`FIG_3_HEADLINE_STRENGTHS` (per-attack
+#: Section VI prose headline) for the same reason Panel (a)'s
+#: strength is pinned separately: the two panels' point evaluations
+#: can drift independently from the prose-binding dict without
+#: coupling the figure render to the cross-attack headline table.
+#: 21.0 dB matches :data:`FIG_3_PANEL_A_OVER_REPORT_STRENGTH` so
+#: Panels (a) and (b) read off the same post-cliff sweep cell on
+#: the v1 archive; the two constants remain physically distinct
+#: so a future reviewer round can repoint either panel without
+#: touching the other. Tests pin this constant so a paper-prose
+#: drift surfaces as a test failure rather than a silent
+#: figure/text desync.
+FIG_3_PANEL_B_OVER_REPORT_STRENGTH: float = 21.0
 
 #: Phase ASR Analysis RUE-sprint Panel (c) SISO channel. The single
 #: rank-2 SISO channel where ri_inflate drives goodput to exactly
@@ -1999,286 +2035,6 @@ def make_fig_1(
     }
 
 
-# ---------------------------------------------------------------------------
-# Sprint 6.1 -- Fig. 2 (3 controllers x 4 CSI-only attack families grid,
-# one colored line per channel per panel)
-#
-# Pre-Sprint-6.1 the Fig. 2 section here rendered a 1x3 per-Tier-B-channel
-# three-way separation with bounded "absorbing barrier" / "phase transition"
-# saturation-knee window annotations. The Sprint 6.1 redesign replaces the
-# 1x3 layout with a 3x4 controller-by-family grid and drops the regime
-# labels (they were artifacts of the v1.1 OLLA ``delta_up`` 9x compression
-# fixed in v1.2 per HARNESS_BUGS.md Bug 1). The :class:`KneeWindow`
-# dataclass and :func:`compute_saturation_knee_window` helper below are
-# kept as deprecated stubs (no longer called by Fig. 2) so the
-# discussion-metrics / tables emitters in ``discussion.py`` /
-# ``tables.py`` can continue to import them until Sprint 6.3 retires them
-# with the discussion-metrics regen.
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class KneeWindow:
-    """Empirically-detected saturation regime in a BLER-vs-strength curve.
-
-    DEPRECATED (Sprint 6.1)
-    -----------------------
-    This dataclass and the companion :func:`compute_saturation_knee_window`
-    helper were the Sprint 10 Phase B saturation-regime detector for the
-    old 1x3 Fig. 2 layout. Sprint 6.1 redesigned Fig. 2 as a 3x4
-    controller-by-family grid and dropped the regime annotations -- the
-    "absorbing barrier" / "phase transition" split they encoded was an
-    artifact of the v1.1 OLLA ``delta_up`` 9x compression (HARNESS_BUGS.md
-    Bug 1, fixed in v1.2). The dataclass is preserved as a deprecated
-    stub so the discussion-metrics emitter (``discussion.py``) and the
-    Table 1 ``saturation_knee_window`` column (``tables.py``) can keep
-    importing it until Sprint 6.3 retires those callers with the
-    discussion-metrics regen.
-
-    Sprint 10 Phase B helper. Produced by
-    :func:`compute_saturation_knee_window` and consumed by
-    Table 1 (the ``saturation_knee_window`` column) and the
-    discussion-metrics log (the
-    ``saturation_knee_window_per_channel_olla_over_report`` block).
-    The dataclass shape is the canonical record so the two remaining
-    consumers cannot disagree about the regime label.
-
-    Attributes
-    ----------
-    lower
-        Lower strength bound of the saturation window, or ``nan``
-        when the regime is ``"no_knee_detected"``. Inclusive.
-    upper
-        Upper strength bound of the saturation window, or ``nan``
-        when the regime is ``"no_knee_detected"``. Inclusive.
-    label
-        One of ``"absorbing_barrier"`` (BLER pinned near 1.0 across
-        a range of strengths -- the OLLA NACK update has saturated
-        on a flat channel where decoding cannot recover even at the
-        lowest MCS), ``"phase_transition"`` (BLER climbs to a peak
-        then drops abruptly to a much smaller value over one grid
-        step -- the OLLA offset has been pulled negatively enough
-        for the next-strength slot to land on a better MCS table
-        row that the stochastic channel can decode), or
-        ``"no_knee_detected"`` (the strength grid does not exhibit
-        either regime within its range).
-    max_bler_at_lower
-        BLER mean at the ``lower`` strength (the peak of the curve
-        before the saturation regime starts). ``nan`` when no knee
-        was detected.
-    post_knee_bler
-        BLER mean at the strength immediately after the lower bound
-        of the saturation window. For ``absorbing_barrier`` this is
-        the absorbing-regime BLER value (pinned near 1.0); for
-        ``phase_transition`` this is the post-drop BLER value.
-        ``nan`` when no knee was detected.
-    """
-
-    lower: float
-    upper: float
-    label: str
-    max_bler_at_lower: float
-    post_knee_bler: float
-
-
-def compute_saturation_knee_window(
-    strengths: list[float],
-    blers: list[float],
-    *,
-    bler_ci_lower: list[float] | None = None,
-    bler_ci_upper: list[float] | None = None,
-    absorbing_threshold: float = 0.95,
-    phase_transition_max_threshold: float = 0.7,
-    phase_transition_drop_threshold: float = 0.5,
-) -> KneeWindow:
-    """Detect a saturation knee regime in a sorted BLER curve.
-
-    Sprint 10 Phase B helper. Walks a strength-sorted BLER curve and
-    classifies whether the OLLA controller exhibits an
-    ``absorbing_barrier`` saturation regime (BLER pinned near 1.0
-    over a flat channel where decoding cannot recover even at the
-    lowest MCS table row), a ``phase_transition`` regime (BLER
-    climbs to a peak then drops abruptly on a stochastic channel
-    where the NACK-driven offset crosses into a better MCS table
-    row), or no recognizable knee.
-
-    The rule is intentionally conservative -- it does not interpolate
-    within a grid step, because the v1 strength grid's 1-dB resolution
-    between 15 and 21 dB is the data's own native resolution and any
-    sub-grid claim about knee location would be unsupported by the
-    paired-bootstrap CI.
-
-    Algorithm
-    ---------
-    1. Walk the strength grid in ascending order and locate the
-       strength ``s_max`` at which BLER reaches its maximum value
-       (the first occurrence on ties is taken).
-    2. Identify the next strength point ``s_next``. If ``s_max`` is
-       already the last point on the grid, return
-       ``"no_knee_detected"`` (no post-peak evidence to classify).
-    3. If ``BLER(s_max) >= absorbing_threshold`` and
-       ``BLER(s_next) >= absorbing_threshold``, classify as
-       ``"absorbing_barrier"`` and return the window
-       ``[s_max, max(strengths)]`` (the strength range over which
-       BLER is pinned near 1.0).
-    4. Else if ``BLER(s_max) >= phase_transition_max_threshold``
-       and ``BLER(s_next) <= phase_transition_drop_threshold``,
-       classify as ``"phase_transition"`` and return the window
-       ``[s_max, s_next]`` (one grid-step wide; the drop straddles
-       it).
-    5. Otherwise return ``"no_knee_detected"``.
-
-    The optional ``bler_ci_*`` arguments are accepted for API
-    forward-compatibility with a future CI-aware rule (the Sprint
-    10 Phase B rule operates on means alone because the v1 archive's
-    paired-bootstrap CI on BLER is tight enough that the mean-based
-    rule and a CI-aware rule produce the same classification on
-    every Tier-B channel; the CI arguments are accepted-but-unused
-    here so the caller does not have to thread the difference). If
-    a Phase 5+ extension wants to require ``BLER(s_next) >=
-    absorbing_threshold - margin`` using the per-cell CI, it can
-    branch on ``bler_ci_lower[next_idx]`` without changing this
-    function's signature.
-
-    Parameters
-    ----------
-    strengths
-        Strength values sorted ascending. Must be the same length as
-        ``blers``.
-    blers
-        BLER mean values, parallel to ``strengths``. Must be the
-        same length.
-    bler_ci_lower, bler_ci_upper
-        Optional per-strength CI bounds. Accepted for forward-
-        compatibility; the Sprint 10 Phase B rule does not consume
-        them.
-    absorbing_threshold
-        Minimum BLER (mean) for the absorbing-barrier classification.
-        Default ``0.95`` per the Sprint 10 Phase B spec.
-    phase_transition_max_threshold
-        Minimum peak BLER for the phase-transition classification.
-        Default ``0.7`` per the spec.
-    phase_transition_drop_threshold
-        Maximum post-peak BLER for the phase-transition
-        classification. Default ``0.5`` per the spec (a drop of at
-        least 0.2 absolute across one grid step is the empirically
-        observed phase-transition signature on TDL-C/D).
-
-    Returns
-    -------
-    KneeWindow
-        ``KneeWindow(lower, upper, label, max_bler_at_lower,
-        post_knee_bler)``. ``lower`` and ``upper`` are ``nan`` when
-        no knee was detected.
-
-    Raises
-    ------
-    ValueError
-        If ``strengths`` and ``blers`` have unequal length, or if
-        ``strengths`` is not sorted ascending.
-    """
-    if len(strengths) != len(blers):
-        raise ValueError(
-            f"strengths and blers must have equal length: {len(strengths)} vs {len(blers)}"
-        )
-    # Allow the optional CI lists but require parallelism when supplied.
-    for ci, name in ((bler_ci_lower, "bler_ci_lower"), (bler_ci_upper, "bler_ci_upper")):
-        if ci is not None and len(ci) != len(strengths):
-            raise ValueError(
-                f"{name} (len={len(ci)}) must match strengths (len={len(strengths)}) when supplied"
-            )
-    if not strengths:
-        return KneeWindow(
-            lower=float("nan"),
-            upper=float("nan"),
-            label="no_knee_detected",
-            max_bler_at_lower=float("nan"),
-            post_knee_bler=float("nan"),
-        )
-    # Verify ascending order. Equality is permitted (a flat grid
-    # would also be no-knee).
-    for i in range(1, len(strengths)):
-        if strengths[i] < strengths[i - 1]:
-            raise ValueError(
-                f"strengths must be sorted ascending at index {i}: "
-                f"{strengths[i]} < {strengths[i - 1]}"
-            )
-
-    # Locate the FIRST strength at which BLER reaches its maximum.
-    # On ties (the absorbing_barrier case where BLER pins at 1.0
-    # across multiple strengths), the first occurrence is the
-    # natural start of the saturation window.
-    finite_blers = [(i, b) for i, b in enumerate(blers) if _is_finite(b)]
-    if not finite_blers:
-        return KneeWindow(
-            lower=float("nan"),
-            upper=float("nan"),
-            label="no_knee_detected",
-            max_bler_at_lower=float("nan"),
-            post_knee_bler=float("nan"),
-        )
-    max_bler = max(b for _, b in finite_blers)
-    # First index achieving the maximum (deterministic on ties).
-    max_idx = next(i for i, b in finite_blers if b == max_bler)
-    s_max = strengths[max_idx]
-
-    # If the peak is at the end of the grid, we have no post-peak
-    # evidence to characterize a saturation regime.
-    if max_idx + 1 >= len(strengths):
-        return KneeWindow(
-            lower=float("nan"),
-            upper=float("nan"),
-            label="no_knee_detected",
-            max_bler_at_lower=max_bler,
-            post_knee_bler=float("nan"),
-        )
-    next_idx = max_idx + 1
-    next_bler = blers[next_idx]
-    s_next = strengths[next_idx]
-
-    # Absorbing-barrier: BLER pinned near 1.0 across at least the
-    # current and next strength point. Window spans from the first
-    # strength where the peak was observed to the end of the grid;
-    # the grid is sorted so ``strengths[-1]`` is the max.
-    if (
-        _is_finite(max_bler)
-        and _is_finite(next_bler)
-        and max_bler >= absorbing_threshold
-        and next_bler >= absorbing_threshold
-    ):
-        return KneeWindow(
-            lower=float(s_max),
-            upper=float(strengths[-1]),
-            label="absorbing_barrier",
-            max_bler_at_lower=float(max_bler),
-            post_knee_bler=float(next_bler),
-        )
-
-    # Phase-transition: BLER climbs to a peak >= 0.7, then drops to
-    # <= 0.5 within one grid step. The window straddles the drop.
-    if (
-        _is_finite(max_bler)
-        and _is_finite(next_bler)
-        and max_bler >= phase_transition_max_threshold
-        and next_bler <= phase_transition_drop_threshold
-    ):
-        return KneeWindow(
-            lower=float(s_max),
-            upper=float(s_next),
-            label="phase_transition",
-            max_bler_at_lower=float(max_bler),
-            post_knee_bler=float(next_bler),
-        )
-
-    return KneeWindow(
-        lower=float("nan"),
-        upper=float("nan"),
-        label="no_knee_detected",
-        max_bler_at_lower=float(max_bler),
-        post_knee_bler=float(next_bler),
-    )
-
-
 def build_fig_2_signature_points(
     per_attack: dict[str, Any],
     *,
@@ -2766,8 +2522,8 @@ def _render_fig_3_panel_a(
 
     Stacked good+waste bars across :data:`FIG_3_PANEL_A_CHANNELS`
     with a null leg and an ``over_report``
-    :data:`FIG_3_HEADLINE_STRENGTHS` leg per channel, and the
-    Boccuzzi :data:`FIG_3_BOCCUZZI_GATE_BAND` shaded as the
+    :data:`FIG_3_PANEL_A_OVER_REPORT_STRENGTH` leg per channel, and
+    the Boccuzzi :data:`FIG_3_BOCCUZZI_GATE_BAND` shaded as the
     acceptance envelope. Anchors Section VI claims (1) and (2).
 
     Returns
@@ -2776,7 +2532,7 @@ def _render_fig_3_panel_a(
         Number of bars drawn (used by the n_curves accounting).
     """
     channels = FIG_3_PANEL_A_CHANNELS
-    bias_strength = FIG_3_HEADLINE_STRENGTHS["over_report"]
+    bias_strength = FIG_3_PANEL_A_OVER_REPORT_STRENGTH
     n_bars = 0
 
     # Acceptance band shaded first so the bars overlay it.
@@ -2882,13 +2638,13 @@ def _render_fig_3_panel_a(
         "cdl_a": "CDL-A",
     }
     ax.set_xticklabels(
-        [f"{chan_labels.get(c, c)}\nnull  9 dB" for c in channels],
+        [f"{chan_labels.get(c, c)}\nnull  {bias_strength:.0f} dB" for c in channels],
         fontsize=7.5,
     )
     ax.set_ylabel("RUE (per Eqs. 5-7)", fontsize=8)
     ax.set_ylim(0.0, 0.60)
     ax.set_title(
-        "(a) Over-reporting: scheduled RUE barely moves, goodput collapses (OLLA)",
+        "(a) Saturated over-report: scheduling persists, OLLA goodput collapses (100% waste on CDL-A)",
         fontsize=9,
     )
     # Legend is anchored above the bottom of the axis where neither
@@ -2913,9 +2669,9 @@ def _render_fig_3_panel_b(
 
     ``delta_rue_good`` bars across the three implemented baselines
     on :data:`FIG_3_PANEL_A_CHANNELS` at ``over_report``
-    :data:`FIG_3_HEADLINE_STRENGTHS`. Anchors Section VI claim (5)
-    (vanilla SALAD ~ 0) and claim (6) AWGN leg (SALAD-CQI 0.011
-    pre-convergence transient).
+    :data:`FIG_3_PANEL_B_OVER_REPORT_STRENGTH`. Anchors Section VI
+    claim (5) (vanilla SALAD ~ 0) and claim (6) AWGN leg (SALAD-CQI
+    0.011 pre-convergence transient).
 
     Returns
     -------
@@ -2923,7 +2679,7 @@ def _render_fig_3_panel_b(
         Number of bars drawn.
     """
     channels = FIG_3_PANEL_A_CHANNELS
-    bias_strength = FIG_3_HEADLINE_STRENGTHS["over_report"]
+    bias_strength = FIG_3_PANEL_B_OVER_REPORT_STRENGTH
     # Baseline ordering: OLLA / SALAD-with-CQI / vanilla SALAD so the
     # vanilla-SALAD-at-zero bar is the rightmost in each group and
     # reads as the "zero column" the panel's claim turns on.
@@ -2970,7 +2726,7 @@ def _render_fig_3_panel_b(
     ax.set_ylabel(r"$\Delta$ RUE$^{good}$  (null - attacked)", fontsize=8)
     ax.set_ylim(-0.02, 0.30)
     ax.set_title(
-        "(b) Three-way separation under constant CSI bias (over_report 9 dB)",
+        f"(b) OLLA collapses, SALAD-with-CQI bounded, vanilla SALAD immune (over_report {bias_strength:.0f} dB)",
         fontsize=9,
     )
     ax.legend(loc="upper right", framealpha=0.95, fontsize=7.5)
@@ -3189,7 +2945,7 @@ def make_fig_3(
       bars.
     * Panel (b) -- :func:`_render_fig_3_panel_b` --
       ``delta_rue_good`` three-way controller separation at
-      ``over_report 9 dB``.
+      ``over_report`` :data:`FIG_3_PANEL_B_OVER_REPORT_STRENGTH`.
     * Panel (c) -- :func:`_render_fig_3_panel_c` -- RI inflation
       waste-share bars on CDL-A SISO and urban-canyon MIMO
       (allocator-averaged so the bar matches paper Table VII).

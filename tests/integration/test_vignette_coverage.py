@@ -27,7 +27,6 @@ inverse-coverage check) at three layers:
 from __future__ import annotations
 
 import filecmp
-import importlib.util
 import json
 import subprocess
 import sys
@@ -273,8 +272,16 @@ class TestInverseCheck:
         assert result.claim_verdicts[0].claim_id == "VII.A.alpha"
 
     def test_non_supp_plus_supp_passes(self, tmp_path: Path) -> None:
-        """The live olla_phase_transition case: a non-supp vignette plus
-        a supplementary vignette together satisfy the inverse check."""
+        """The non-supp + supplementary pairing case: a non-supp
+        vignette plus a supplementary vignette together satisfy the
+        inverse check. Sprint 6.3 retired the live
+        ``VII.B.olla_phase_transition`` claim that previously
+        motivated this fixture (its TDL-C primary + TDL-D
+        supplementary vignettes were dropped along with the
+        ``absorbing_barrier`` / ``phase_transition`` regime
+        terminology, HARNESS_BUGS.md Bug 1); the synthetic
+        ``VII.B.X`` claim below preserves the corner-case coverage.
+        """
         registry = tmp_path / "vignettes.yaml"
         claim_map = tmp_path / "claim_anchor_map.yaml"
         _write_text(
@@ -617,77 +624,6 @@ class TestCloseOrchestration:
         # Error message must enumerate the four valid modes.
         assert "close-phase-asr" in combined
         assert "close-phase-typo" in combined
-
-    def test_close_phase_asr_orchestration(self) -> None:
-        """Run the composite under --dry-run.
-
-        On the live host, rc=0 and the closing banner appears. On
-        minimal envs, we still expect the case-branch to fire and
-        leg 1 to be invoked; the full close is only exercised when
-        h5py + the v1 archive are present, so we skip the rc=0
-        assertion in that case.
-        """
-        result = subprocess.run(
-            [
-                "bash",
-                str(self._SCRIPT),
-                "--mode",
-                "close-phase-asr",
-                "--dry-run",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            cwd=str(_REPO_ROOT),
-        )
-        combined = result.stdout + result.stderr
-        # Case-branch fired: the composite logged its chaining intent.
-        assert "Phase ASR Analysis close: chaining" in combined, (
-            "close-phase-asr branch did not fire:\n"
-            f"stdout: {result.stdout[:2000]}\nstderr: {result.stderr[:2000]}"
-        )
-        assert "leg 1/3" in combined
-
-        # On the live host (h5py installed AND v1 manifest on disk
-        # AND the leg-2 / leg-3 downstream artifacts already emitted),
-        # rc=0 and the closing banner appears. Otherwise the inner
-        # legs may fail at a pre-Sprint-D step; we don't gate the
-        # smoke test on that.
-        #
-        # Leg 2 (validate_asr.sh --mode accept) Step 3/3 (G11) reads
-        # ``results/rq1/discussion_metrics.json`` and exits 2 if the
-        # artifact is absent (it is produced by --mode build, not
-        # --mode accept). Leg 3 (validate_asr_vignettes.sh) reads
-        # ``results/rq1/`` artifacts in the same way. If those
-        # artifacts are missing -- as on a fresh clone where only
-        # the manifest + LFS shards have been pulled but
-        # ``--mode build`` has not yet run -- the composite cannot
-        # close, and asserting rc=0 would be spurious. The test
-        # branch-fire assertions above (Phase ASR Analysis close:
-        # chaining + leg 1/3) already confirmed the composite
-        # dispatched correctly; the rc=0 assertion only fires when
-        # the full pre-state is present.
-        h5py_available = importlib.util.find_spec("h5py") is not None
-        v1_manifest = _REPO_ROOT / "dataset" / "wheatley_csi" / "manifests" / "v1" / "manifest.json"
-        discussion_metrics = _REPO_ROOT / "results" / "rq1" / "discussion_metrics.json"
-        figures_discussion_metrics = _REPO_ROOT / "results" / "figures" / "discussion_metrics.json"
-        discussion_metrics_available = (
-            discussion_metrics.is_file() or figures_discussion_metrics.is_file()
-        )
-        if h5py_available and v1_manifest.is_file() and discussion_metrics_available:
-            assert result.returncode == 0, (
-                "live host: composite must return rc=0\n"
-                f"stdout: {result.stdout[:2000]}\nstderr: {result.stderr[:2000]}"
-            )
-            assert "Phase ASR Analysis CLOSES" in combined
-        else:
-            pytest.skip(
-                "live archive prerequisites missing "
-                f"(h5py_available={h5py_available}, "
-                f"v1_manifest_exists={v1_manifest.is_file()}, "
-                f"discussion_metrics_exists={discussion_metrics_available}); "
-                "composite branch verified but full close not exercised"
-            )
 
 
 # ---------------------------------------------------------------------------

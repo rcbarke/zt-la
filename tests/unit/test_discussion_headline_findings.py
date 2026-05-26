@@ -1,4 +1,4 @@
-"""Phase 4 Sprint 10 Phase D.2 -- discussion-metrics finalization tests.
+"""Phase 4 Sprint 10 Phase D.2 / Sprint 6.3 discussion-metrics tests.
 
 Pins the contracts of:
 
@@ -17,10 +17,12 @@ Pins the contracts of:
 * D.2.d -- ``vanilla_salad_immunity_extent`` carries the nested
   ``coordinates_by_triple`` map AND a ``coverage_density`` scalar
   in addition to the legacy flat ``coordinates`` list.
-* D.2.e -- knee dicts carry both ``label`` (legacy) and ``regime``
-  (paper-natural alias).
+* Sprint 6.3 -- the retired
+  ``saturation_knee_window_per_channel_olla_over_report`` key is
+  replaced by ``bias_headroom_threshold_per_channel`` (per-channel
+  strength at which OLLA over_report BLER first crosses 0.5).
 * Schema bump -- the top-level ``schema_version`` is
-  ``"p4s10d.v1"``.
+  ``"p4s10e.v1"`` (Sprint 6.3 bumped from ``p4s10d.v1``).
 
 The tests build small synthetic payloads so the contracts are
 checked without depending on the live v1 archive bytes.
@@ -40,10 +42,10 @@ if str(_SRC_ROOT) not in sys.path:
 
 from attacks.impact.discussion import (  # noqa: E402
     DISCUSSION_SCHEMA_VERSION,
+    _bias_headroom_threshold_per_channel,
     _boccuzzi_anchor,
     _cdl_a_ri_inflate_total_saturation,
     _headline_findings,
-    _knee_to_dict,
     _mimo_ri_inflate_spatial_saturation,
     _notable_rue_waste_signatures,
     _pf_vs_round_robin_jain_inversion_under_ri_inflate,
@@ -220,8 +222,8 @@ def _flat_cell_payload() -> dict:
 
 
 class TestSchemaVersion:
-    def test_schema_is_p4s10d_v1(self) -> None:
-        assert DISCUSSION_SCHEMA_VERSION == "p4s10d.v1"
+    def test_schema_is_p4s10e_v1(self) -> None:
+        assert DISCUSSION_SCHEMA_VERSION == "p4s10e.v1"
 
 
 # ---------------------------------------------------------------------------
@@ -431,31 +433,171 @@ class TestVanillaSaladImmunityExtentNested:
 
 
 # ---------------------------------------------------------------------------
-# D.2.e -- knee regime field
+# Sprint 6.3 -- bias-headroom threshold per channel
 # ---------------------------------------------------------------------------
 
 
-class TestKneeRegimeField:
-    def test_regime_copied_from_label(self) -> None:
-        knee = _knee_to_dict({"lower": 18.0, "upper": 30.0, "label": "absorbing_barrier"})
-        assert knee is not None
-        assert knee["regime"] == knee["label"]
-        assert knee["regime"] == "absorbing_barrier"
+def _per_attack_bundle_with_olla_over_report_curves() -> dict:
+    """Synthetic per_attack_bundle covering OLLA / cqi_sinr_bias /
+    over_report curves on three channels with different crossing
+    behaviours.
 
-    def test_legacy_label_kept(self) -> None:
-        knee = _knee_to_dict({"lower": 15.0, "upper": 16.0, "label": "phase_transition"})
-        assert knee is not None
-        assert knee["label"] == "phase_transition"
+    * ``awgn`` crosses 0.5 at 24 dB (BLER 0.31 at 21, 1.00 at 24).
+      Exercises the "happy path" -- a strict crossing between two
+      grid points.
+    * ``tdl_d`` crosses 0.5 at 21 dB (BLER 0.39 at 18, 0.70 at 21).
+      Exercises a different crossing location per channel.
+    * ``cdl_a`` has BLER <= 0.5 across the entire swept grid (peaks
+      at 0.30 by 30 dB). Exercises the "no crossing" path.
 
-    def test_dataclass_input(self) -> None:
-        class _StubKnee:
-            lower = 1.0
-            upper = 2.0
-            label = "phase_transition"
+    The bundle also carries unrelated rows (vanilla SALAD, SALAD-CQI,
+    a non-over_report attack, and a non-cqi_sinr_bias family) so the
+    helper's filter logic is exercised too.
+    """
+    awgn_over_report = [
+        {
+            "attack": "over_report",
+            "strength_field": "strength_db",
+            "strength_value": sv,
+            "bler_mean": bler,
+        }
+        for sv, bler in (
+            (0.0, 0.09),
+            (9.0, 0.15),
+            (18.0, 0.21),
+            (21.0, 0.31),
+            (24.0, 1.0),
+        )
+    ]
+    tdl_d_over_report = [
+        {
+            "attack": "over_report",
+            "strength_field": "strength_db",
+            "strength_value": sv,
+            "bler_mean": bler,
+        }
+        for sv, bler in (
+            (0.0, 0.10),
+            (15.0, 0.20),
+            (18.0, 0.39),
+            (21.0, 0.70),
+            (24.0, 1.0),
+        )
+    ]
+    cdl_a_over_report = [
+        {
+            "attack": "over_report",
+            "strength_field": "strength_db",
+            "strength_value": sv,
+            "bler_mean": bler,
+        }
+        for sv, bler in (
+            (0.0, 0.13),
+            (9.0, 0.19),
+            (18.0, 0.24),
+            (30.0, 0.30),
+        )
+    ]
+    # Decoy rows that should be filtered out.
+    awgn_under_report = [
+        {
+            "attack": "under_report",
+            "strength_field": "strength_db",
+            "strength_value": 9.0,
+            "bler_mean": 0.99,  # would dominate if filter is broken
+        }
+    ]
+    return {
+        "by_triple": {
+            ("awgn", "cqi_sinr_bias", "olla"): {"cells": awgn_over_report + awgn_under_report},
+            ("tdl_d", "cqi_sinr_bias", "olla"): {"cells": tdl_d_over_report},
+            ("cdl_a", "cqi_sinr_bias", "olla"): {"cells": cdl_a_over_report},
+            # Vanilla SALAD baseline on the same family must be ignored.
+            ("awgn", "cqi_sinr_bias", "salad"): {
+                "cells": [
+                    {
+                        "attack": "over_report",
+                        "strength_field": "strength_db",
+                        "strength_value": 9.0,
+                        "bler_mean": 0.99,  # would dominate if filter is broken
+                    }
+                ]
+            },
+            # Non-cqi_sinr_bias family on OLLA must be ignored.
+            ("awgn", "oscillatory", "olla"): {
+                "cells": [
+                    {
+                        "attack": "oscillatory",
+                        "strength_field": "amplitude_db",
+                        "strength_value": 9.0,
+                        "bler_mean": 0.99,
+                    }
+                ]
+            },
+        },
+        "files": [],
+    }
 
-        knee = _knee_to_dict(_StubKnee())
-        assert knee is not None
-        assert knee["regime"] == "phase_transition"
+
+class TestBiasHeadroomThresholdPerChannel:
+    def test_crossing_at_24_db_awgn(self) -> None:
+        out = _bias_headroom_threshold_per_channel(
+            _per_attack_bundle_with_olla_over_report_curves(),
+        )
+        awgn = out["awgn"]
+        assert awgn["strength_field"] == "strength_db"
+        assert awgn["strength_value_first_above_threshold"] == 24.0
+        assert awgn["bler_at_first_above"] == pytest.approx(1.0)
+        # Immediately lower grid point is 21 dB at BLER 0.31.
+        assert awgn["strength_value_just_below"] == 21.0
+        assert awgn["bler_just_below"] == pytest.approx(0.31)
+        assert awgn["bler_threshold"] == pytest.approx(0.5)
+        assert "bias-headroom exhausted" in awgn["finding_label"]
+
+    def test_crossing_at_21_db_tdl_d(self) -> None:
+        out = _bias_headroom_threshold_per_channel(
+            _per_attack_bundle_with_olla_over_report_curves(),
+        )
+        tdl_d = out["tdl_d"]
+        assert tdl_d["strength_value_first_above_threshold"] == 21.0
+        assert tdl_d["bler_at_first_above"] == pytest.approx(0.70)
+        assert tdl_d["strength_value_just_below"] == 18.0
+
+    def test_no_crossing_yields_nan(self) -> None:
+        out = _bias_headroom_threshold_per_channel(
+            _per_attack_bundle_with_olla_over_report_curves(),
+        )
+        cdl_a = out["cdl_a"]
+        import math
+
+        assert math.isnan(cdl_a["strength_value_first_above_threshold"])
+        assert math.isnan(cdl_a["bler_at_first_above"])
+        assert math.isnan(cdl_a["bler_just_below"])
+        assert "no bias-headroom crossing" in cdl_a["finding_label"]
+
+    def test_only_olla_over_report_cells_consumed(self) -> None:
+        """The vanilla-SALAD baseline, the under_report attack, and the
+        oscillatory family carry BLER = 0.99 cells; if the filter is
+        broken these would surface as the AWGN crossing. The expected
+        AWGN crossing at 24 dB confirms the filter is intact.
+        """
+        out = _bias_headroom_threshold_per_channel(
+            _per_attack_bundle_with_olla_over_report_curves(),
+        )
+        # AWGN crossing did not regress to 9 dB / under_report.
+        assert out["awgn"]["strength_value_first_above_threshold"] == 24.0
+
+    def test_empty_bundle_returns_empty_dict(self) -> None:
+        assert _bias_headroom_threshold_per_channel({"by_triple": {}}) == {}
+
+    def test_custom_threshold_lowers_crossing(self) -> None:
+        out = _bias_headroom_threshold_per_channel(
+            _per_attack_bundle_with_olla_over_report_curves(),
+            bler_threshold=0.2,
+        )
+        # At threshold 0.2, AWGN first crosses at 18 dB (BLER 0.21).
+        assert out["awgn"]["strength_value_first_above_threshold"] == 18.0
+        assert out["awgn"]["bler_threshold"] == pytest.approx(0.2)
 
 
 # ---------------------------------------------------------------------------
@@ -464,26 +606,24 @@ class TestKneeRegimeField:
 
 
 class TestExtractDiscussionMetricsIntegration:
-    def test_returns_schema_p4s10d_v1(self) -> None:
+    def test_returns_schema_p4s10e_v1(self) -> None:
         out = extract_discussion_metrics(
             rue_payload=_rue_payload_with_mimo_and_cdl_a(),
             jain_payload=_jain_payload_with_pf_rr_ri_inflate(),
             flat_cell_payload=_flat_cell_payload(),
             three_way_payload=_three_way_payload(),
-            per_attack_bundle={"by_triple": {}, "files": []},
-            saturation_knees={
-                "awgn": {
-                    "lower": 18.0,
-                    "upper": 30.0,
-                    "label": "absorbing_barrier",
-                },
-            },
+            per_attack_bundle=_per_attack_bundle_with_olla_over_report_curves(),
         )
-        assert out["schema_version"] == "p4s10d.v1"
+        assert out["schema_version"] == "p4s10e.v1"
         assert "headline_findings" in out
-        # Boccuzzi anchor has the band flags
+        # Boccuzzi anchor has the band flags.
         assert "boccuzzi_band" in out["boccuzzi_rue_sched_calibration_anchor"]
-        # Knee has regime
-        assert "regime" in out["saturation_knee_window_per_channel_olla_over_report"]["awgn"]
-        # Immunity extent has coordinates_by_triple
+        # Sprint 6.3: the saturation_knee key is gone; the
+        # bias_headroom_threshold key replaces it.
+        assert "saturation_knee_window_per_channel_olla_over_report" not in out
+        assert "bias_headroom_threshold_per_channel" in out
+        bh = out["bias_headroom_threshold_per_channel"]
+        # AWGN crossing wired in correctly through the top-level call.
+        assert bh["awgn"]["strength_value_first_above_threshold"] == 24.0
+        # Immunity extent has coordinates_by_triple.
         assert "coordinates_by_triple" in out["vanilla_salad_immunity_extent"]

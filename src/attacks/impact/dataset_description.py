@@ -758,6 +758,20 @@ def _render_dataset_description_latex(markdown: str) -> str:
 
 _DEFAULT_V1_MANIFEST_PATH = Path("dataset/wheatley_csi/manifests/v1/manifest.json")
 
+_MANIFEST_ABSENT_BLOCK: dict[str, Any] = {
+    "short_sha": "<manifest-absent>",
+    "manifest_sha256": "<manifest-absent>",
+    "n_scenarios": "?",
+    "schema_version": "?",
+    "frozen_at": "?",
+}
+"""Placeholder release block returned when the dataset manifest is
+not on disk, not parseable as JSON (e.g. an unfetched Git LFS
+pointer file), or otherwise unreadable. The driver still emits a
+build-provenance dataset_description block in those cases so the
+G11 claim-coverage gate can run; the placeholder is loud enough
+that it surfaces in review."""
+
 
 def _load_release_block_from_manifest(manifest_path: Path) -> dict[str, Any]:
     """Read the live v1 manifest and return the subset of fields the
@@ -768,20 +782,24 @@ def _load_release_block_from_manifest(manifest_path: Path) -> dict[str, Any]:
     than threading it through ``rue_payload.get("release")`` -- means
     the dataset description always cites the current frozen manifest
     with no propagation through emitted artifacts.
+
+    Robustness
+    ----------
+    The "manifest absent" placeholder is also returned when the file
+    on disk cannot be parsed as JSON (LFS-pointer placeholder files
+    on a non-LFS checkout, truncated downloads, etc.). The driver
+    must not crash on a pre-checkout manifest because the G11
+    claim-coverage gate is content validation; it does not assert
+    dataset_description prose. Synthetic-fixture tests rely on this
+    fallback so the integration suite can run without the live v1
+    manifest.
     """
     if not manifest_path.is_file():
-        # Caller may invoke from a synthetic fixture with no manifest
-        # on disk; render a "manifest absent" block so the prose still
-        # builds. (The G11 claim-coverage gate is content validation;
-        # it does not assert dataset_description prose.)
-        return {
-            "short_sha": "<manifest-absent>",
-            "manifest_sha256": "<manifest-absent>",
-            "n_scenarios": "?",
-            "schema_version": "?",
-            "frozen_at": "?",
-        }
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        return _MANIFEST_ABSENT_BLOCK
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+        return _MANIFEST_ABSENT_BLOCK
     full_sha = manifest.get("manifest_sha256", "") or ""
     return {
         "short_sha": full_sha[:12] if full_sha else "<absent>",

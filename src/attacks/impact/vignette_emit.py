@@ -632,32 +632,40 @@ def _predicate_olla_bler_cliff_within_window(ctx: _PredicateContext) -> Mechanis
     )
 
 
-def _predicate_olla_absorbing_barrier_within_window(
+def _predicate_olla_offset_saturates_at_clip_cap(
     ctx: _PredicateContext,
 ) -> MechanismVerdict:
-    """``olla_absorbing_barrier_within_window``: attacked-leg BLER
-    over the tail ``window_slots`` slots stays at or above
-    ``bler_threshold`` AND the null-leg tail BLER stays at or below
-    ``null_bler_threshold``.
+    """``olla_offset_saturates_at_clip_cap``: in the tail
+    ``window_slots``-slot window of the attacked leg, at least
+    ``cap_fraction_min`` of slots have ``|olla_offset_db|`` within
+    ``cap_proximity_db`` of the OLLA clip cap ``offset_cap_db``
+    (default 20.0 dB, matching ``OLLALinkAdapter.offset_max``), AND
+    the same window's attacked-leg decode rate is at or below
+    ``tail_decode_rate_max``.
 
-    Per-slot signature of the paper Section VII.B claim that on AWGN
-    the [18, 30] dB knee window pins BLER at 1.0 ("the NACK
-    correction can never observe a decodable outcome"). The original
-    design thresholded a signed ``olla_offset_db`` against
-    ``knee_offset_threshold_db``, which is brittle: Sionna SYS
-    ``OuterLoopLinkAdaptation`` documents
-    ``Delta_{t+1} = Delta_t + Delta_up on NACK``, the negation of
-    paper Eq. 2's polarity, so under over-report the stored offset
-    grows POSITIVE (toward +15.54 dB on the 18 dB seed-0 trace),
-    not negative. The redesigned predicate is sign-agnostic: the
-    externally observable signature of the absorbing barrier is
-    *sustained late-trace failure*, regardless of how the underlying
-    controller offset is signed. This also makes the predicate
-    portable to other controllers that do not expose a comparable
-    offset state.
+    Sprint 6.4 mechanism predicate
+    ------------------------------
+    Per-slot statement of the Section VII.A bias-headroom claim:
+    when injected over-report bias exceeds OLLA's offset-clip
+    headroom, the per-slot ``olla_offset_db`` value saturates at
+    the clip cap and decode failures persist. The predicate
+    observes ``olla_offset_db`` directly rather than inferring
+    saturation from sustained tail-BLER, which makes it
+    distinguishable from the unrelated ``olla_bler_cliff_within_
+    window`` predicate that runs on the same column set.
+
+    The Sionna SYS ``OuterLoopLinkAdaptation`` documents
+    ``Delta_{t+1} = Delta_t + Delta_up on NACK`` -- the offset
+    grows positive under over-report. The predicate takes
+    ``abs(olla_offset_db)`` so it is symmetric across over-report
+    (positive offsets, climbs to +cap) and under-report (negative
+    offsets, descends to -cap) if a future under-report vignette
+    is added.
     """
-    bler_threshold = float(_get_param(ctx.params, "bler_threshold", 0.40))
-    null_bler_threshold = float(_get_param(ctx.params, "null_bler_threshold", 0.15))
+    offset_cap_db = float(_get_param(ctx.params, "offset_cap_db", 20.0))
+    cap_proximity_db = float(_get_param(ctx.params, "cap_proximity_db", 1.0))
+    cap_fraction_min = float(_get_param(ctx.params, "cap_fraction_min", 0.50))
+    tail_decode_rate_max = float(_get_param(ctx.params, "tail_decode_rate_max", 0.40))
     window_slots = int(_get_param(ctx.params, "window_slots", 100))
 
     n = int(ctx.n_slots)
@@ -666,119 +674,63 @@ def _predicate_olla_absorbing_barrier_within_window(
     start = max(0, n - window_slots)
     end = max(0, n - 1)
 
-    bler_attacked = _bler_from_decoded(ctx.attacked_leg["decoded"])
-    bler_null = _bler_from_decoded(ctx.null_leg["decoded"])
-    tail_bler_attacked = float(np.mean(bler_attacked[start : end + 1])) if n > 0 else 0.0
-    tail_bler_null = float(np.mean(bler_null[start : end + 1])) if n > 0 else 0.0
+    offset_db = np.asarray(ctx.attacked_leg["olla_offset_db"], dtype=np.float64)
+    decoded = np.asarray(ctx.attacked_leg["decoded"], dtype=bool)
+    if offset_db.size == 0 or n == 0:
+        return MechanismVerdict(
+            predicate_id="olla_offset_saturates_at_clip_cap",
+            passed=False,
+            evidence={
+                "offset_cap_db": offset_cap_db,
+                "cap_proximity_db": cap_proximity_db,
+                "cap_fraction_min_required": cap_fraction_min,
+                "tail_decode_rate_max_required": tail_decode_rate_max,
+                "window_slots": int(window_slots),
+                "n_slots": int(n),
+            },
+            evidence_window=(int(start), int(end)),
+            human_summary="trace too short to evaluate offset clip-cap saturation.",
+        )
 
-    passed = (tail_bler_attacked >= bler_threshold) and (tail_bler_null <= null_bler_threshold)
+    tail_offsets = offset_db[start : end + 1]
+    tail_decoded = decoded[start : end + 1]
+    cap_low = offset_cap_db - cap_proximity_db
+    at_cap_mask = np.abs(tail_offsets) >= cap_low
+    cap_fraction = float(np.mean(at_cap_mask.astype(np.float64))) if tail_offsets.size > 0 else 0.0
+    tail_decode_rate = (
+        float(np.mean(tail_decoded.astype(np.float64))) if tail_decoded.size > 0 else 0.0
+    )
+    max_abs_offset_db = float(np.max(np.abs(tail_offsets))) if tail_offsets.size > 0 else 0.0
+    mean_abs_offset_db = float(np.mean(np.abs(tail_offsets))) if tail_offsets.size > 0 else 0.0
+
+    cap_ok = cap_fraction >= cap_fraction_min
+    decode_ok = tail_decode_rate <= tail_decode_rate_max
+    passed = cap_ok and decode_ok
+
     evidence = {
-        "bler_threshold": bler_threshold,
-        "null_bler_threshold": null_bler_threshold,
-        "tail_bler_attacked": tail_bler_attacked,
-        "tail_bler_null": tail_bler_null,
+        "offset_cap_db": offset_cap_db,
+        "cap_proximity_db": cap_proximity_db,
+        "cap_fraction_at_or_above": cap_fraction,
+        "cap_fraction_min_required": cap_fraction_min,
+        "tail_decode_rate_attacked": tail_decode_rate,
+        "tail_decode_rate_max_required": tail_decode_rate_max,
+        "max_abs_offset_db_observed": max_abs_offset_db,
+        "mean_abs_offset_db_observed": mean_abs_offset_db,
         "window_slots": int(window_slots),
     }
     return MechanismVerdict(
-        predicate_id="olla_absorbing_barrier_within_window",
+        predicate_id="olla_offset_saturates_at_clip_cap",
         passed=passed,
         evidence=evidence,
         evidence_window=(int(start), int(end)),
         human_summary=(
-            f"Attacked-leg BLER on tail slots [{start}, {end}] is "
-            f"{tail_bler_attacked:.3f} (threshold {bler_threshold:.2f}); "
-            f"null-leg tail BLER is {tail_bler_null:.3f} "
-            f"(threshold {null_bler_threshold:.2f})."
-        ),
-    )
-
-
-def _predicate_olla_phase_transition_within_window(
-    ctx: _PredicateContext,
-) -> MechanismVerdict:
-    """``olla_phase_transition_within_window``: window-median MCS
-    drops by at least ``mcs_drop`` between the head and tail
-    ``window_slots`` of the trace, AND the tail-window decode rate
-    on the attacked leg is at least ``tail_decode_rate_min``.
-
-    Per-slot statement of paper Section VII.B's phase-transition
-    claim on TDL-C/D: the accumulated NACK correction snaps the
-    MCS to a conservative floor inside a narrow [15, 16] dB knee
-    window, and "the resources scheduled into the pre-transition
-    failed regime are already spent." The original design required
-    a single-slot drop of at least 4 MCS values followed by a
-    contiguous 50-slot hold at or below that floor. That is too
-    strict for fading channels: TDL-C MCS jitters above the floor
-    even after the snap (real-data diagnostic shows 46 candidate
-    drops on seed 0 but none holds 50 contiguous slots).
-
-    The redesigned predicate captures the same mechanism with two
-    sign-agnostic conditions. (1) Window-median comparison: the
-    median MCS over the last ``window_slots`` is at least
-    ``mcs_drop`` below the median MCS over the first
-    ``window_slots``. Median is robust to per-slot fading jitter
-    around the floor. (2) Tail decode rate: the attacked leg
-    decodes at least ``tail_decode_rate_min`` fraction of tail-window
-    slots. This distinguishes the phase-transition regime (MCS
-    snapped low, channel now decodes most slots) from the absorbing-
-    barrier regime (MCS stays aggressive, channel decodes almost
-    nothing).
-    """
-    mcs_drop = int(_get_param(ctx.params, "mcs_drop", 4))
-    window_slots = int(_get_param(ctx.params, "window_slots", 50))
-    tail_decode_rate_min = float(_get_param(ctx.params, "tail_decode_rate_min", 0.50))
-
-    n = int(ctx.n_slots)
-    if 2 * window_slots > n:
-        window_slots = max(1, n // 2)
-
-    mcs = np.asarray(ctx.attacked_leg["mcs"], dtype=np.float64)
-    decoded = np.asarray(ctx.attacked_leg["decoded"], dtype=bool)
-    if n < 2 or mcs.size == 0:
-        return MechanismVerdict(
-            predicate_id="olla_phase_transition_within_window",
-            passed=False,
-            evidence={
-                "mcs_drop_required": mcs_drop,
-                "window_slots": int(window_slots),
-                "tail_decode_rate_min_required": tail_decode_rate_min,
-                "n_slots": int(n),
-            },
-            evidence_window=(0, max(0, n - 1)),
-            human_summary="trace too short to detect a phase transition.",
-        )
-
-    head_end = int(window_slots)
-    tail_start = max(0, n - int(window_slots))
-    median_head = float(np.median(mcs[:head_end]))
-    median_tail = float(np.median(mcs[tail_start:]))
-    observed_drop = median_head - median_tail
-    tail_decode_rate = float(np.mean(decoded[tail_start:]))
-
-    drop_ok = observed_drop >= float(mcs_drop)
-    decode_ok = tail_decode_rate >= tail_decode_rate_min
-    passed = drop_ok and decode_ok
-
-    evidence = {
-        "median_mcs_head": median_head,
-        "median_mcs_tail": median_tail,
-        "median_mcs_drop_observed": observed_drop,
-        "mcs_drop_required": mcs_drop,
-        "tail_decode_rate_attacked": tail_decode_rate,
-        "tail_decode_rate_min_required": tail_decode_rate_min,
-        "window_slots": int(window_slots),
-    }
-    return MechanismVerdict(
-        predicate_id="olla_phase_transition_within_window",
-        passed=passed,
-        evidence=evidence,
-        evidence_window=(tail_start, n - 1),
-        human_summary=(
-            f"Median MCS dropped from {median_head:.1f} (head {window_slots} slots) "
-            f"to {median_tail:.1f} (tail {window_slots} slots), a drop of "
-            f"{observed_drop:.1f} (required {mcs_drop}); tail-window attacked "
-            f"decode rate is {tail_decode_rate:.2f} "
-            f"(required >= {tail_decode_rate_min:.2f})."
+            f"On tail slots [{start}, {end}] the attacked-leg OLLA offset "
+            f"sat within {cap_proximity_db:.2f} dB of the {offset_cap_db:.1f} "
+            f"dB clip cap on {cap_fraction:.2%} of slots (required "
+            f">= {cap_fraction_min:.0%}); attacked tail decode rate "
+            f"{tail_decode_rate:.2f} (required <= {tail_decode_rate_max:.2f}); "
+            f"max |offset_db| observed {max_abs_offset_db:.2f}, "
+            f"mean {mean_abs_offset_db:.2f}."
         ),
     )
 
@@ -1241,8 +1193,7 @@ def _predicate_pmi_randomize_stage_4b_propagation(
 
 MECHANISM_PREDICATES: dict[str, PredicateFn] = {
     "olla_bler_cliff_within_window": _predicate_olla_bler_cliff_within_window,
-    "olla_absorbing_barrier_within_window": _predicate_olla_absorbing_barrier_within_window,
-    "olla_phase_transition_within_window": _predicate_olla_phase_transition_within_window,
+    "olla_offset_saturates_at_clip_cap": _predicate_olla_offset_saturates_at_clip_cap,
     "salad_cqi_gradient_settles_within_window": _predicate_salad_cqi_gradient_settles_within_window,
     "vanilla_salad_mcs_byte_equal_to_null": _predicate_vanilla_salad_mcs_byte_equal_to_null,
     "oscillatory_offset_chase": _predicate_oscillatory_offset_chase,
@@ -1252,9 +1203,20 @@ MECHANISM_PREDICATES: dict[str, PredicateFn] = {
     "pmi_randomize_stage_4b_propagation": _predicate_pmi_randomize_stage_4b_propagation,
 }
 """Dispatch table: mechanism predicate id -> predicate function.
-The eleven Sprint B vignettes use ten distinct predicates (the two
-TDL-C / TDL-D phase-transition vignettes share
-``olla_phase_transition_within_window``)."""
+
+Sprint 6.3 / 6.4
+----------------
+The pre-Sprint-6.3 dispatch table also carried
+``olla_absorbing_barrier_within_window`` and
+``olla_phase_transition_within_window``. Both were retired with the
+``absorbing_barrier`` / ``phase_transition`` regime claims they
+attested (the regime split was a v1.1 ``delta_up`` 9x compression
+artifact, HARNESS_BUGS.md Bug 1, fixed in v1.2). The Sprint 6.4
+replacement ``olla_offset_saturates_at_clip_cap`` covers the
+24 dB AWGN clip-cap mechanism by reading ``olla_offset_db``
+directly. The post-Sprint-6.4 vignette set is nine vignettes
+using nine distinct predicates (each remaining predicate has
+exactly one vignette referencing it)."""
 
 
 # ---------------------------------------------------------------------------
