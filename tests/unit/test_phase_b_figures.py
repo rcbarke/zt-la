@@ -1,39 +1,57 @@
-"""Unit tests for the Sprint 10 Phase B figure helpers.
+"""Unit tests for the Phase 4 figure-builder public surface.
 
-Sprint 11 cleanup: pre-Sprint-11 byte-equality, v95 archive, and
-fig_3d coverage has been removed. Crypto stamping was stripped
-from the paper-artifact tree. The pre-Sprint-11 ``make_fig_3d``
-/ ``make_fig_3d_v95`` were deleted; ``make_fig_2_supplementary``
-remains and continues to use the shared
-``_make_rue_panels_figure`` renderer (previously called by
-``make_fig_3d``).
+Sprint 6.1 redesign: Fig. 2 is now a 3 controllers x 4 CSI-only
+attack families grid (one colored line per channel per panel). The
+pre-Sprint-6.1 ``make_fig_2_supplementary`` RUE 2x2 grid and the
+``compute_saturation_knee_window`` regime-detection helpers are
+deleted from the Fig. 2 surface; ``KneeWindow`` and
+``compute_saturation_knee_window`` remain importable as deprecated
+stubs until Sprint 6.3 retires their last callers in ``discussion.py``
+and ``tables.py``.
 
-What's left here: smoke tests that the Phase B public API exposes
-the post-Sprint-11 symbols and not the deleted ones.
+What's left here: smoke tests that the public API exposes the
+post-Sprint-6.1 symbols and not the deleted ones, plus identity
+pins on the load-bearing axis constants.
 """
 
 from __future__ import annotations
 
 
 def test_figures_module_exposes_phase_b_public_api() -> None:
-    """The Phase B public API should expose Fig. 1, Fig. 2, and the
-    Fig. 2 supplementary; it should NOT expose the deleted
-    pre-Sprint-11 fig_3a / fig_3d / v95 builders.
+    """The Phase B public API should expose Fig. 1, Fig. 2 (Sprint 6.1
+    redesign), and the Fig. 3 / Fig. 4 builders; it should NOT expose
+    the deleted pre-Sprint-11 fig_3a / fig_3d / v95 builders or the
+    pre-Sprint-6.1 Fig. 2 supplementary surface.
     """
     from attacks.impact import figures
 
     for sym in (
+        # Builders.
         "make_fig_1",
         "make_fig_2",
-        "make_fig_2_supplementary",
+        "make_fig_3",
+        "make_fig_4",
         "build_fig_1_signature_points",
         "build_fig_2_signature_points",
-        "build_rue_points_for_panels",
+        # Sprint 6.1 Fig. 2 constants.
+        "DEFAULT_CHANNEL_COLORS",
+        "DEFAULT_CHANNEL_LABELS",
+        "FIG_2_CHANNELS",
+        "FIG_2_CSI_ATTACK_FAMILIES",
+        "FIG_2_CSI_FAMILY_LABELS",
+        "FIG_2_CSI_FAMILY_REPRESENTATIVE",
+        "FIG_2_TARGET_BLER",
+        "FIG_2_URBAN_CANYON_ALLOCATOR",
+        "FIG_2_X_AXIS_LABELS",
+        # Deprecated stubs preserved for discussion.py / tables.py
+        # consumers; will be retired by Sprint 6.3.
+        "KneeWindow",
         "compute_saturation_knee_window",
     ):
         assert hasattr(figures, sym), f"figures.{sym} missing"
 
     for deleted in (
+        # Sprint 11 deletions (pre-Sprint-11 fig_3a / fig_3d / v95).
         "make_fig_3a_v95",
         "make_fig_3d",
         "make_fig_3d_v95",
@@ -42,12 +60,22 @@ def test_figures_module_exposes_phase_b_public_api() -> None:
         "FIG_3A_FILENAME_STEM",
         "FIG_3D_FILENAME_STEM",
         "DEFAULT_CHANNELS_V95",
+        # Sprint 6.1 deletions (pre-Sprint-6.1 Fig. 2 supplementary
+        # surface and the bug-artifact regime annotations).
+        "make_fig_2_supplementary",
+        "_make_rue_panels_figure",
+        "RUEPoint",
+        "build_rue_points_for_panels",
+        "DEFAULT_RUE_PANELS",
+        "DEFAULT_RUE_PANEL_TITLES",
+        "FIG_2_SUPPLEMENTARY_FILENAME_STEM",
+        "FIG_PANEL_2_CHANNEL_TITLES",
     ):
         assert not hasattr(figures, deleted), f"figures still exposes deleted symbol {deleted}"
 
 
-def test_package_init_exposes_post_sprint_11_api() -> None:
-    """The attacks.impact package re-exports the post-Sprint-11 figure
+def test_package_init_exposes_post_sprint_6_1_api() -> None:
+    """The attacks.impact package re-exports the post-Sprint-6.1 figure
     surface and not the deleted symbols.
     """
     import attacks.impact as ai
@@ -55,12 +83,18 @@ def test_package_init_exposes_post_sprint_11_api() -> None:
     for sym in (
         "make_fig_1",
         "make_fig_2",
-        "make_fig_2_supplementary",
-        "build_rue_points_for_panels",
+        "make_fig_3",
+        "make_fig_4",
+        "DEFAULT_CHANNEL_COLORS",
+        "FIG_2_CSI_ATTACK_FAMILIES",
+        "FIG_2_CHANNELS",
+        "KneeWindow",
+        "compute_saturation_knee_window",
     ):
         assert hasattr(ai, sym), f"attacks.impact.{sym} missing"
 
     for deleted in (
+        # Sprint 11 deletions.
         "make_fig_3a_v95",
         "make_fig_3d",
         "build_fig_3a_points",
@@ -68,29 +102,117 @@ def test_package_init_exposes_post_sprint_11_api() -> None:
         "FIG_3A_FILENAME_STEM",
         "FIG_3D_FILENAME_STEM",
         "DEFAULT_CHANNELS_V95",
+        # Sprint 6.1 deletions.
+        "make_fig_2_supplementary",
+        "RUEPoint",
+        "build_rue_points_for_panels",
+        "DEFAULT_RUE_PANELS",
+        "FIG_2_SUPPLEMENTARY_FILENAME_STEM",
     ):
         assert not hasattr(ai, deleted), f"attacks.impact still re-exports deleted symbol {deleted}"
 
 
 def test_default_baselines_unchanged_post_sprint_11() -> None:
-    """The Phase B baselines tuple is the load-bearing channel-axis
-    constant for Fig. 2; pin its identity so a future drive-by
-    rename surfaces here.
+    """The Phase B baselines tuple is the load-bearing row-axis
+    constant for Fig. 2 (Sprint 6.1 redesign); pin its identity so a
+    future drive-by rename surfaces here.
     """
     from attacks.impact.figures import DEFAULT_BASELINES
 
     assert DEFAULT_BASELINES == ("olla", "salad", "salad_cqi")
 
 
-def test_default_rue_panels_unchanged_post_sprint_11() -> None:
-    """The Phase B RUE-panel ordering is the load-bearing axis of
-    the Fig. 2 supplementary 2x2 grid; pin it.
+def test_fig_2_csi_attack_families_unchanged_post_sprint_6_1() -> None:
+    """The Sprint 6.1 Fig. 2 column axis is the four CSI-only attack
+    families in paper Section III threat-model order: positive bias,
+    negative bias, dynamic, deadline-aligned. Pin the tuple so a
+    paper-prose drift surfaces here rather than as a silent
+    figure/text desync.
     """
-    from attacks.impact.figures import DEFAULT_RUE_PANELS
+    from attacks.impact.figures import FIG_2_CSI_ATTACK_FAMILIES
 
-    assert DEFAULT_RUE_PANELS == (
-        "rue_sched",
-        "rue_good",
-        "rue_waste",
-        "delta_rue_good",
+    assert tuple(FIG_2_CSI_ATTACK_FAMILIES) == (
+        "over_report",
+        "under_report",
+        "oscillatory",
+        "targeted_tail",
     )
+
+
+def test_fig_2_channels_unchanged_post_sprint_6_1() -> None:
+    """The Sprint 6.1 Fig. 2 per-panel channel ordering is the
+    load-bearing line-color axis. Pin the tuple so a future channel
+    addition or reordering surfaces here. ``urban_canyon_multiue_mimo``
+    is intentionally absent because the rank-2 channel does not carry
+    any CSI-only attack families in v1.2.
+    """
+    from attacks.impact.figures import FIG_2_CHANNELS
+
+    assert tuple(FIG_2_CHANNELS) == (
+        "awgn",
+        "tdl_c",
+        "tdl_d",
+        "cdl_a",
+        "urban_canyon_multiue",
+    )
+
+
+def test_fig_2_urban_canyon_allocator_is_pf() -> None:
+    """Per the Sprint 6.1 spec, multi-UE channel cells are filtered to
+    ``selective_aggregation='mean_over_target_ue_id'`` and the PF
+    allocator (the canonical paper-Sec.-V.A default). Pin the
+    allocator string so a future allocator change requires an
+    explicit Sprint update rather than silently changing the figure.
+    """
+    from attacks.impact.figures import FIG_2_URBAN_CANYON_ALLOCATOR
+
+    assert FIG_2_URBAN_CANYON_ALLOCATOR == "pf"
+
+
+def test_fig_2_target_bler_is_0_1() -> None:
+    """The Sprint 6.1 Fig. 2 horizontal reference line annotates the
+    tau = 0.1 URLLC operating point (paper Sec. II Sampath ratio).
+    Pin the value so the figure reference does not drift from the
+    paper-prose target.
+    """
+    from attacks.impact.figures import FIG_2_TARGET_BLER
+
+    assert FIG_2_TARGET_BLER == 0.1
+
+
+def test_default_channel_colors_cover_fig_2_channels() -> None:
+    """Every channel plotted in Fig. 2 must have an entry in the
+    channel-color map; a missing entry would cause the renderer to
+    fall back to black and collapse two lines into one color.
+    """
+    from attacks.impact.figures import DEFAULT_CHANNEL_COLORS, FIG_2_CHANNELS
+
+    for ch in FIG_2_CHANNELS:
+        assert ch in DEFAULT_CHANNEL_COLORS, f"channel {ch} missing color"
+    # Colors must be distinct so two channels do not collapse.
+    used = [DEFAULT_CHANNEL_COLORS[ch] for ch in FIG_2_CHANNELS]
+    assert len(set(used)) == len(used), f"duplicate colors in Fig. 2 channels: {used}"
+
+
+def test_default_channel_labels_cover_fig_2_channels() -> None:
+    """Every Fig. 2 channel needs an ASCII display label so the legend
+    is byte-stable across host font caches.
+    """
+    from attacks.impact.figures import DEFAULT_CHANNEL_LABELS, FIG_2_CHANNELS
+
+    for ch in FIG_2_CHANNELS:
+        assert ch in DEFAULT_CHANNEL_LABELS, f"channel {ch} missing label"
+        label = DEFAULT_CHANNEL_LABELS[ch]
+        assert label.isascii(), f"non-ASCII label for channel {ch}: {label!r}"
+
+
+def test_fig_2_csi_family_representative_covers_all_attacks() -> None:
+    """Every Fig. 2 attack column must map to a per_attack_metrics
+    attack_family file (the loader keys by family, not by attack).
+    A missing entry would crash the builder when it tries to walk the
+    by_triple map.
+    """
+    from attacks.impact.figures import FIG_2_CSI_ATTACK_FAMILIES, FIG_2_CSI_FAMILY_REPRESENTATIVE
+
+    for atk in FIG_2_CSI_ATTACK_FAMILIES:
+        assert atk in FIG_2_CSI_FAMILY_REPRESENTATIVE, f"attack {atk} missing family map"

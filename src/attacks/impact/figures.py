@@ -24,15 +24,17 @@ This module is the reusable helper layer behind
      time / multi-UE Jain across the four attack families, one
      panel per family, the metric chosen per panel to be the
      family-appropriate attack-success indicator.
-   * :func:`make_fig_2` -- per-Tier-B-channel three-way controller
-     separation under constant CSI bias with a bounded labeled
-     saturation-knee window (Sprint 10 Phase B), classified by
-     :func:`compute_saturation_knee_window`.
-   * :func:`make_fig_2_supplementary` -- RUE 2x2 grid kept as a
-     supplementary figure for reviewers (Sprint 10 Phase B). Built
-     on top of the shared renderer :func:`_make_rue_panels_figure`
-     using :func:`build_rue_points_for_panels` as its data
-     extractor.
+   * :func:`make_fig_2` -- 3x4 grid of per-controller BLER curves
+     under each CSI-only attack family (Sprint 6.1 redesign).
+     Columns are the four CSI-only attack families
+     (``over_report``, ``under_report``, ``oscillatory``,
+     ``targeted_tail``); rows are the three implemented
+     controllers (OLLA, SALAD-CQI, vanilla SALAD). Each panel
+     shows BLER vs strength with one colored line per channel.
+     Replaces the Sprint 10 Phase B per-channel three-way grid
+     and its ``compute_saturation_knee_window`` annotations,
+     which were bug-artifact regime labels of the v1.1 ``delta_up``
+     compression (HARNESS_BUGS.md Bug 1, fixed in v1.2).
 
 4. **Metadata emission** (:func:`emit_fig_metadata`,
    :class:`FigureMetadata`) that records the upstream RNG seeds,
@@ -53,10 +55,27 @@ manifests/v1/`` is now the only crypto-signed surface in the
 repository, and ``fig_metadata.json`` is a build-provenance log
 rather than an integrity manifest.
 
+Sprint 6.1 cleanup
+------------------
+The pre-Sprint-6.1 module also carried ``make_fig_2_supplementary``,
+``_make_rue_panels_figure``, ``RUEPoint``,
+``build_rue_points_for_panels``, ``DEFAULT_RUE_PANELS``,
+``DEFAULT_RUE_PANEL_TITLES``, ``FIG_2_SUPPLEMENTARY_FILENAME_STEM``,
+and ``FIG_PANEL_2_CHANNEL_TITLES``; those rendered the RUE 2x2
+supplementary grid and the per-channel saturation-regime title
+strings. Both have been deleted: Fig. 3 supersedes the RUE
+supplementary, and the saturation-regime labels were bug
+artifacts of the v1.1 OLLA ``delta_up`` compression. The
+``KneeWindow`` dataclass and ``compute_saturation_knee_window``
+helper are kept as deprecated stubs so the discussion/tables
+emitters in ``discussion.py`` / ``tables.py`` can continue to
+import them until Sprint 6.3 retires them with the
+discussion-metrics regen.
+
 References
 ----------
 * ``DEVELOPMENT.md`` Phase 4 Sprint 10 Phase A -- Fig. 1 spec.
-* ``DEVELOPMENT.md`` Phase 4 Sprint 10 Phase B -- Fig. 2 spec.
+* ``DEVELOPMENT.md`` Phase 4 Sprint 6.1 -- Fig. 2 redesign.
 * :mod:`attacks.impact.per_attack_metrics` -- Sprint 2 source.
 * :mod:`attacks.impact.rue_emitter` -- Sprint 3 source.
 * :mod:`attacks.impact.three_way_separation` -- Sprint 4 source.
@@ -79,11 +98,18 @@ __all__ = [
     "DEFAULT_ATTACK_METRIC",
     "DEFAULT_BASELINES",
     "DEFAULT_CHANNELS",
-    "DEFAULT_RUE_PANELS",
+    "DEFAULT_CHANNEL_COLORS",
+    "DEFAULT_CHANNEL_LABELS",
     "DEFAULT_TIER_B_CHANNELS",
     "FIG_1_FILENAME_STEM",
+    "FIG_2_CHANNELS",
+    "FIG_2_CSI_ATTACK_FAMILIES",
+    "FIG_2_CSI_FAMILY_LABELS",
+    "FIG_2_CSI_FAMILY_REPRESENTATIVE",
     "FIG_2_FILENAME_STEM",
-    "FIG_2_SUPPLEMENTARY_FILENAME_STEM",
+    "FIG_2_TARGET_BLER",
+    "FIG_2_URBAN_CANYON_ALLOCATOR",
+    "FIG_2_X_AXIS_LABELS",
     "FIG_3_BOCCUZZI_GATE_BAND",
     "FIG_3_FILENAME_STEM",
     "FIG_3_HEADLINE_STRENGTHS",
@@ -100,17 +126,14 @@ __all__ = [
     "FIG_4_PANEL_D_N_UES",
     "FIG_METADATA_FILENAME",
     "FIG_PANEL_1_AXES",
-    "FIG_PANEL_2_CHANNEL_TITLES",
     "MATPLOTLIB_HASHSALT",
     "SPRINT_10_PHASE_B_SEED",
     "FigureMetadata",
     "KneeWindow",
     "PerAttackPoint",
-    "RUEPoint",
     "SignaturePoint",
     "build_fig_1_signature_points",
     "build_fig_2_signature_points",
-    "build_rue_points_for_panels",
     "canonicalize_svg_bytes",
     "compute_saturation_knee_window",
     "configure_matplotlib_for_reproducibility",
@@ -123,7 +146,6 @@ __all__ = [
     "load_three_way_separation",
     "make_fig_1",
     "make_fig_2",
-    "make_fig_2_supplementary",
     "make_fig_3",
     "make_fig_4",
     "save_figure_canonically",
@@ -177,17 +199,6 @@ DEFAULT_CHANNELS: tuple[str, ...] = (
     "cdl_a",
     "urban_canyon_multiue",
     "urban_canyon_multiue_mimo",
-)
-
-#: Sprint 6 default RUE-panel ordering (top-left, top-right,
-#: bottom-left, bottom-right of Fig. 3d's 2x2 grid). Eq.-numbered to
-#: paper Sec. VI: rue_sched (Eq. 5), rue_good (Eq. 6), rue_waste
-#: (Eq. 7 first clause), delta_rue_good (Eq. 7 second clause).
-DEFAULT_RUE_PANELS: tuple[str, ...] = (
-    "rue_sched",
-    "rue_good",
-    "rue_waste",
-    "delta_rue_good",
 )
 
 #: Per-(channel, attack family, baseline) representative attack
@@ -340,13 +351,108 @@ DEFAULT_BASELINE_LABELS: dict[str, str] = {
     "hard_guard_olla": "hard-guard OLLA",
 }
 
-#: Per-RUE-panel display title used in subplot titles.
-DEFAULT_RUE_PANEL_TITLES: dict[str, str] = {
-    "rue_sched": "scheduled RUE (Eq. 5)",
-    "rue_good": "goodput-weighted RUE (Eq. 6)",
-    "rue_waste": "RUE waste (Eq. 7)",
-    "delta_rue_good": "delta RUE_good (Eq. 7)",
+#: Sprint 6.1 per-channel matplotlib color. Used by :func:`make_fig_2`
+#: (3 controllers x 4 CSI families grid) where each panel plots one
+#: line per channel; the color encodes channel identity and is shared
+#: across every panel so the legend is one strip at the figure bottom.
+#: RGB hex strings (no alpha) for SVG byte-stability across matplotlib
+#: patch versions.
+DEFAULT_CHANNEL_COLORS: dict[str, str] = {
+    "awgn": "#1f77b4",  # tab:blue
+    "tdl_c": "#ff7f0e",  # tab:orange
+    "tdl_d": "#2ca02c",  # tab:green
+    "cdl_a": "#d62728",  # tab:red
+    "urban_canyon_multiue": "#9467bd",  # tab:purple
+    "urban_canyon_multiue_mimo": "#8c564b",  # tab:brown (reserved; no v1.2 CSI cells)
 }
+
+#: Sprint 6.1 per-channel ASCII display label. Used in :func:`make_fig_2`
+#: legend entries. ASCII-only so the SVG byte stream does not depend on
+#: the host font cache.
+DEFAULT_CHANNEL_LABELS: dict[str, str] = {
+    "awgn": "AWGN",
+    "tdl_c": "TDL-C (non-LoS)",
+    "tdl_d": "TDL-D (LoS)",
+    "cdl_a": "CDL-A",
+    "urban_canyon_multiue": "urban canyon (SISO)",
+    "urban_canyon_multiue_mimo": "urban canyon (rank-2)",
+}
+
+#: Sprint 6.1 Fig. 2 column axis -- the four CSI-only attack families.
+#: One panel column per family. Order matches the paper Sec. III threat
+#: model (CQI/SINR bias positive, CQI/SINR bias negative, dynamic,
+#: deadline-aligned). Surfaced as a constant so the integration test
+#: pins the ordering against silent paper-prose drift.
+FIG_2_CSI_ATTACK_FAMILIES: tuple[str, ...] = (
+    "over_report",
+    "under_report",
+    "oscillatory",
+    "targeted_tail",
+)
+
+#: Sprint 6.1 Fig. 2 per-attack display label. Used as column titles
+#: above the top row of the 3x4 grid.
+FIG_2_CSI_FAMILY_LABELS: dict[str, str] = {
+    "over_report": "over-report (CQI/SINR bias +)",
+    "under_report": "under-report (CQI/SINR bias -)",
+    "oscillatory": "oscillatory",
+    "targeted_tail": "targeted-tail",
+}
+
+#: Sprint 6.1 Fig. 2 attack -> per_attack_metrics attack_family mapping.
+#: The per-attack-metrics files are sharded by family, not by attack;
+#: ``over_report`` and ``under_report`` both live under the
+#: ``cqi_sinr_bias`` family file. This map lets the builder locate the
+#: right ``by_triple`` payload from the column key.
+FIG_2_CSI_FAMILY_REPRESENTATIVE: dict[str, str] = {
+    "over_report": "cqi_sinr_bias",
+    "under_report": "cqi_sinr_bias",
+    "oscillatory": "oscillatory",
+    "targeted_tail": "targeted_tail",
+}
+
+#: Sprint 6.1 Fig. 2 per-attack x-axis label. The strength field
+#: differs by attack: ``over_report`` / ``under_report`` /
+#: ``targeted_tail`` carry ``strength_db``; ``oscillatory`` carries
+#: ``amplitude_db``.
+FIG_2_X_AXIS_LABELS: dict[str, str] = {
+    "over_report": "report-bias strength (dB)",
+    "under_report": "report-bias strength (dB)",
+    "oscillatory": "oscillation amplitude (dB)",
+    "targeted_tail": "predicate-aligned strength (dB)",
+}
+
+#: Sprint 6.1 Fig. 2 channels plotted per panel (one colored line each).
+#: ``urban_canyon_multiue_mimo`` is intentionally absent: the rank-2
+#: MIMO channel does not carry any of the four CSI-only attack families
+#: in v1.2 (the channel exists for the spatial RI/PMI surface per
+#: paper Section V.A, and CSI-only attacks would add no new signal on
+#: the rank-2 geometry).
+FIG_2_CHANNELS: tuple[str, ...] = (
+    "awgn",
+    "tdl_c",
+    "tdl_d",
+    "cdl_a",
+    "urban_canyon_multiue",
+)
+
+#: Sprint 6.1 Fig. 2 multi-UE allocator selection. The v1.2
+#: ``urban_canyon_multiue`` shards carry both lockstep
+#: (``allocator=None``, ``selective_aggregation=None``) and selective
+#: (``allocator in {pf, round_robin}``,
+#: ``selective_aggregation='mean_over_target_ue_id'``) rows. Per the
+#: Sprint 6.1 spec (user instruction "show selective_aggregation only,
+#: ignore lockstep") the builder filters to the selective rows. Two
+#: allocator sub-curves would double visual clutter in a 5-channel
+#: panel; PF is the canonical default allocator per paper Sec. V.A so
+#: the builder picks PF as the single representative.
+FIG_2_URBAN_CANYON_ALLOCATOR: str = "pf"
+
+#: Sprint 6.1 Fig. 2 target-BLER reference line (tau = 0.1 URLLC).
+#: Annotated as a horizontal dashed line in every panel so the
+#: controller responses are read against the operating point the
+#: paper Sec. II Sampath ratio fixes.
+FIG_2_TARGET_BLER: float = 0.1
 
 #: Per-attack-family display title used in subplot titles.
 DEFAULT_FAMILY_TITLES: dict[str, str] = {
@@ -408,40 +514,28 @@ SPRINT_10_PHASE_B_SEED: int = 18
 #: future paper restructuring does not require code edits.
 FIG_1_FILENAME_STEM: str = "fig_1"
 
-#: Default file stem for the Sprint 10 Phase B per-Tier-B-channel
-#: three-way controller separation figure (Fig. 2). The figure
-#: anchors the OLLA / SALAD / SALAD-with-CQI BLER cliff under
-#: ``over_report`` per Tier-B channel and overlays a bounded
-#: labeled saturation-knee window per channel.
+#: Default file stem for the Sprint 6.1 redesign of Fig. 2 -- a
+#: 3 controllers x 4 CSI-only attack families grid where each panel
+#: plots BLER vs strength with one colored line per channel. Replaces
+#: the Sprint 10 Phase B per-channel three-way grid which annotated
+#: bug-artifact "absorbing barrier" / "phase transition" regime
+#: labels (the regime split was an artifact of the v1.1 OLLA
+#: ``delta_up`` 9x compression, fixed in v1.2 per HARNESS_BUGS.md
+#: Bug 1).
 FIG_2_FILENAME_STEM: str = "fig_2"
-
-#: Default file stem for the Sprint 10 Phase B supplementary RUE
-#: 2x2 grid. This is a cosmetic relocation of the pre-Sprint-10
-#: Fig. 3(d) content; the per-cell RUE evidence is now consumed
-#: paper-side from Table 3 (Phase C) while the supplementary
-#: figure stays available for reviewers.
-#:
-#: Phase ASR Analysis RUE sprint redirects the post-redesign
-#: artifact under :data:`FIG_3_FILENAME_STEM`. This stem is kept
-#: for the deprecation overlap so any external notebook or LaTeX
-#: build pinning ``fig_2_supplementary`` keeps working for one
-#: sprint; a follow-up sprint will remove it once the paper TeX
-#: no longer references it.
-FIG_2_SUPPLEMENTARY_FILENAME_STEM: str = "fig_2_supplementary"
 
 #: Phase ASR Analysis RUE-sprint file stem. The Section VI
 #: ``\subsection{Radio-Resource Waste Across Threat Vectors}``
-#: artifact. A 2x2 claim-anchored grid that replaces the
-#: pre-redesign :data:`FIG_2_SUPPLEMENTARY_FILENAME_STEM` panel
-#: structure (mechanism-by-axis) with a claim-by-panel layout.
+#: artifact. A 2x2 claim-anchored grid (over-reporting goodput
+#: cliff, three-way separation under constant bias, RI inflation
+#: shared MIMO surface, vanilla-SALAD displaced HARQ surface).
 #: See :func:`make_fig_3` for the per-panel claim-to-cell map.
 FIG_3_FILENAME_STEM: str = "fig_3"
 
 #: Phase ASR Analysis RUE-sprint headline-strength point-evaluations.
 #: Each entry is the canonical strength the paper Section VI prose
 #: cites for the named attack family; the figure renders point
-#: evaluations at these strengths rather than full strength sweeps
-#: (a full-sweep view lives in :data:`FIG_2_SUPPLEMENTARY_FILENAME_STEM`).
+#: evaluations at these strengths rather than full strength sweeps.
 #: Tests pin this dict so a paper-prose drift surfaces as a test
 #: failure rather than a silent figure/text desync.
 FIG_3_HEADLINE_STRENGTHS: dict[str, float] = {
@@ -574,18 +668,6 @@ FIG_METADATA_FILENAME: str = "fig_metadata.json"
 #: bootstrap CI to be interpretable; ``n_seeds=1`` produces
 #: degenerate point estimates).
 DEFAULT_TIER_B_CHANNELS: tuple[str, ...] = ("awgn", "tdl_c", "tdl_d")
-
-#: Sprint 10 Phase B -- per-channel subplot title for Fig. 2. The
-#: titles encode the channel name plus the empirically-observed
-#: saturation regime per channel; the regime label is also
-#: re-derived at render time via :func:`compute_saturation_knee_window`
-#: from the on-disk per-cell BLER curve, so the figure caption is
-#: always in sync with the data it visualizes.
-FIG_PANEL_2_CHANNEL_TITLES: dict[str, str] = {
-    "awgn": "(a) AWGN -- absorbing-barrier regime",
-    "tdl_c": "(b) TDL-C -- phase-transition regime",
-    "tdl_d": "(c) TDL-D -- phase-transition regime",
-}
 
 
 # ---------------------------------------------------------------------------
@@ -930,13 +1012,11 @@ def load_jain_fairness_selective(table_path: Path) -> dict[str, Any]:
 def configure_matplotlib_for_reproducibility() -> None:
     """Set every matplotlib rcParam that affects byte-stable output.
 
-    Called by :func:`make_fig_1`, :func:`make_fig_2`, and
-    :func:`make_fig_2_supplementary` (via the shared
-    :func:`_make_rue_panels_figure` for the RUE-grid renderer)
-    before any plotting. Idempotent. Setting these on every figure
-    builder call rather than once on import means a downstream
-    consumer that imports this module for its loaders without
-    using its plotting helpers does not pay the rcParam side-effect.
+    Called by :func:`make_fig_1`, :func:`make_fig_2`, :func:`make_fig_3`,
+    and :func:`make_fig_4` before any plotting. Idempotent. Setting
+    these on every figure builder call rather than once on import means
+    a downstream consumer that imports this module for its loaders
+    without using its plotting helpers does not pay the rcParam side-effect.
 
     The rcParams locked in here are:
 
@@ -1179,133 +1259,6 @@ class PerAttackPoint:
     bler_ci_upper: float
     outage_prob: float
     n_seeds: int
-
-
-@dataclass(frozen=True)
-class RUEPoint:
-    """One ``(strength, RUE-flavor)`` data point on Fig. 3(d).
-
-    Carries the cell coordinates and the four RUE-flavor means
-    (rue_sched, rue_good, rue_waste, delta_rue_good) so the figure
-    builder can plot all four panels from one walk over the
-    rue_table.
-
-    Attributes
-    ----------
-    channel, attack, baseline
-        Cube coordinates.
-    strength_field, strength_value
-        Strength-axis coordinate.
-    rue_sched_mean, rue_sched_ci_lower, rue_sched_ci_upper
-        Eq. 5 mean and percentile-bootstrap CI bounds.
-    rue_good_mean, rue_good_ci_lower, rue_good_ci_upper
-        Eq. 6 mean and percentile-bootstrap CI bounds.
-    rue_waste_mean, rue_waste_ci_lower, rue_waste_ci_upper
-        Eq. 7 first-clause mean and percentile-bootstrap CI bounds.
-    delta_rue_good_mean, delta_rue_good_ci_lower, delta_rue_good_ci_upper
-        Eq. 7 second-clause mean and percentile-bootstrap CI bounds.
-        ``nan`` on null cells (the delta against itself is identically
-        zero by construction; the rue_emitter records nan / empty).
-    n_seeds
-        Number of seeds aggregated into the cell.
-    """
-
-    channel: str
-    attack: str
-    baseline: str
-    strength_field: str
-    strength_value: float
-    rue_sched_mean: float
-    rue_sched_ci_lower: float
-    rue_sched_ci_upper: float
-    rue_good_mean: float
-    rue_good_ci_lower: float
-    rue_good_ci_upper: float
-    rue_waste_mean: float
-    rue_waste_ci_lower: float
-    rue_waste_ci_upper: float
-    delta_rue_good_mean: float
-    delta_rue_good_ci_lower: float
-    delta_rue_good_ci_upper: float
-    n_seeds: int
-
-
-def build_rue_points_for_panels(
-    rue_table: dict[str, Any],
-    *,
-    attack: str,
-    baselines: tuple[str, ...] = DEFAULT_BASELINES,
-    channels: tuple[str, ...] = DEFAULT_CHANNELS,
-) -> dict[str, list[RUEPoint]]:
-    """Extract RUE-panel curve data for one attack operator.
-
-    Walks Sprint 3's ``rue_table.json`` and collects every per-cell
-    record matching ``(channel in channels, attack, baseline in
-    baselines)``. Returns a dict keyed by baseline mapping to a sorted
-    list of :class:`RUEPoint`. Used by :func:`_make_rue_panels_figure`
-    (the shared renderer behind :func:`make_fig_2_supplementary`).
-
-    Parameters
-    ----------
-    rue_table
-        Loaded ``rue_table.json`` payload.
-    attack
-        Single attack operator (e.g. ``"ri_inflate_persistent"``).
-    baselines, channels
-        Filters; see :func:`make_fig_1`.
-
-    Returns
-    -------
-    dict[str, list[RUEPoint]]
-        ``{baseline: [RUEPoint, ...]}`` sorted by (channel, strength).
-    """
-    # ``load_rue_table`` wraps the parsed JSON in ``{"payload": <raw>,
-    # "source_sha256": ..., "by_cell": ..., "by_directional": ...}``,
-    # but earlier call sites and tests passed the raw payload (with a
-    # top-level ``per_cell`` key) directly. Accept both shapes so the
-    # figure pipeline reaches per-cell data regardless of caller.
-    per_cell = rue_table.get("per_cell")
-    if not per_cell:
-        payload = rue_table.get("payload")
-        if isinstance(payload, dict):
-            per_cell = payload.get("per_cell", []) or []
-    per_cell = per_cell or []
-    out: dict[str, list[RUEPoint]] = {bl: [] for bl in baselines}
-    for cell in per_cell:
-        c_channel = cell.get("channel")
-        c_attack = cell.get("attack")
-        c_baseline = cell.get("baseline")
-        if c_channel not in channels:
-            continue
-        if c_attack != attack:
-            continue
-        if c_baseline not in baselines:
-            continue
-        out[c_baseline].append(
-            RUEPoint(
-                channel=str(c_channel),
-                attack=str(c_attack),
-                baseline=str(c_baseline),
-                strength_field=str(cell.get("strength_field", "")),
-                strength_value=_as_float(cell.get("strength_value")),
-                rue_sched_mean=_as_float(cell.get("rue_sched_mean")),
-                rue_sched_ci_lower=_as_float(cell.get("rue_sched_ci_lower")),
-                rue_sched_ci_upper=_as_float(cell.get("rue_sched_ci_upper")),
-                rue_good_mean=_as_float(cell.get("rue_good_mean")),
-                rue_good_ci_lower=_as_float(cell.get("rue_good_ci_lower")),
-                rue_good_ci_upper=_as_float(cell.get("rue_good_ci_upper")),
-                rue_waste_mean=_as_float(cell.get("rue_waste_mean")),
-                rue_waste_ci_lower=_as_float(cell.get("rue_waste_ci_lower")),
-                rue_waste_ci_upper=_as_float(cell.get("rue_waste_ci_upper")),
-                delta_rue_good_mean=_as_float(cell.get("delta_rue_good_mean")),
-                delta_rue_good_ci_lower=_as_float(cell.get("delta_rue_good_ci_lower")),
-                delta_rue_good_ci_upper=_as_float(cell.get("delta_rue_good_ci_upper")),
-                n_seeds=int(cell.get("n_seeds", 0) or 0),
-            )
-        )
-    for baseline in baselines:
-        out[baseline].sort(key=lambda p: (p.channel, p.strength_value))
-    return out
 
 
 def _as_float(v: Any) -> float:
@@ -2047,8 +2000,20 @@ def make_fig_1(
 
 
 # ---------------------------------------------------------------------------
-# Sprint 10 Phase B -- Fig. 2 (per-Tier-B-channel three-way separation
-# with bounded labeled saturation-knee windows)
+# Sprint 6.1 -- Fig. 2 (3 controllers x 4 CSI-only attack families grid,
+# one colored line per channel per panel)
+#
+# Pre-Sprint-6.1 the Fig. 2 section here rendered a 1x3 per-Tier-B-channel
+# three-way separation with bounded "absorbing barrier" / "phase transition"
+# saturation-knee window annotations. The Sprint 6.1 redesign replaces the
+# 1x3 layout with a 3x4 controller-by-family grid and drops the regime
+# labels (they were artifacts of the v1.1 OLLA ``delta_up`` 9x compression
+# fixed in v1.2 per HARNESS_BUGS.md Bug 1). The :class:`KneeWindow`
+# dataclass and :func:`compute_saturation_knee_window` helper below are
+# kept as deprecated stubs (no longer called by Fig. 2) so the
+# discussion-metrics / tables emitters in ``discussion.py`` /
+# ``tables.py`` can continue to import them until Sprint 6.3 retires them
+# with the discussion-metrics regen.
 # ---------------------------------------------------------------------------
 
 
@@ -2056,14 +2021,27 @@ def make_fig_1(
 class KneeWindow:
     """Empirically-detected saturation regime in a BLER-vs-strength curve.
 
+    DEPRECATED (Sprint 6.1)
+    -----------------------
+    This dataclass and the companion :func:`compute_saturation_knee_window`
+    helper were the Sprint 10 Phase B saturation-regime detector for the
+    old 1x3 Fig. 2 layout. Sprint 6.1 redesigned Fig. 2 as a 3x4
+    controller-by-family grid and dropped the regime annotations -- the
+    "absorbing barrier" / "phase transition" split they encoded was an
+    artifact of the v1.1 OLLA ``delta_up`` 9x compression (HARNESS_BUGS.md
+    Bug 1, fixed in v1.2). The dataclass is preserved as a deprecated
+    stub so the discussion-metrics emitter (``discussion.py``) and the
+    Table 1 ``saturation_knee_window`` column (``tables.py``) can keep
+    importing it until Sprint 6.3 retires those callers with the
+    discussion-metrics regen.
+
     Sprint 10 Phase B helper. Produced by
     :func:`compute_saturation_knee_window` and consumed by
-    :func:`make_fig_2` (the figure annotation), Table 1 (the
-    ``saturation_knee_window`` column), and the discussion-metrics
-    log (the ``saturation_knee_window_per_channel_olla_over_report``
-    block in Phase C). The dataclass shape is the canonical
-    record so the three consumers cannot disagree about the regime
-    label.
+    Table 1 (the ``saturation_knee_window`` column) and the
+    discussion-metrics log (the
+    ``saturation_knee_window_per_channel_olla_over_report`` block).
+    The dataclass shape is the canonical record so the two remaining
+    consumers cannot disagree about the regime label.
 
     Attributes
     ----------
@@ -2304,226 +2282,190 @@ def compute_saturation_knee_window(
 def build_fig_2_signature_points(
     per_attack: dict[str, Any],
     *,
-    family: str = "cqi_sinr_bias",
-    attack: str = "over_report",
     baselines: tuple[str, ...] = DEFAULT_BASELINES,
-    channels: tuple[str, ...] = DEFAULT_TIER_B_CHANNELS,
-) -> dict[str, dict[str, list[SignaturePoint]]]:
-    """Extract Fig. 2 curve data per Tier-B channel.
+    attacks: tuple[str, ...] = FIG_2_CSI_ATTACK_FAMILIES,
+    channels: tuple[str, ...] = FIG_2_CHANNELS,
+    urban_canyon_channel: str = "urban_canyon_multiue",
+    urban_canyon_allocator: str = FIG_2_URBAN_CANYON_ALLOCATOR,
+) -> dict[tuple[str, str, str], list[SignaturePoint]]:
+    """Extract Fig. 2 curve data per (baseline, attack, channel) cell.
 
-    Sprint 10 Phase B builder. For each channel in ``channels``,
-    walks the Sprint 2 per-attack-metrics tables matching
-    ``(channel, family, baseline)`` and collects every cell whose
-    ``attack == attack``. Returns a nested dict::
+    Sprint 6.1 redesign builder. Walks the Sprint 2 per-attack-metrics
+    tables and collects every cell matching ``(channel, family,
+    baseline)`` whose ``attack`` is in :data:`FIG_2_CSI_ATTACK_FAMILIES`.
 
-        {
-            <channel>: {<baseline>: [SignaturePoint, ...], ...},
-            ...
-        }
+    Multi-UE channel handling
+    -------------------------
+    v1.2 ``urban_canyon_multiue`` payloads carry both lockstep
+    (``allocator=None``, ``selective_aggregation=None``) and selective
+    (``allocator in {pf, round_robin}``,
+    ``selective_aggregation='mean_over_target_ue_id'``) rows. Per the
+    Sprint 6.1 spec ("show selective_aggregation only, ignore
+    lockstep"), only selective rows are emitted, and only those whose
+    ``allocator`` matches :data:`FIG_2_URBAN_CANYON_ALLOCATOR` (default
+    ``"pf"``) are kept -- two allocator sub-curves would double visual
+    clutter on a 5-channel panel and PF is the canonical default
+    allocator per paper Sec. V.A.
 
-    Each :class:`SignaturePoint` carries the BLER mean and bootstrap
-    CI bounds for that ``(channel, baseline, strength)`` cell so the
-    figure builder can plot the cliff curves and the
-    :func:`compute_saturation_knee_window` helper can re-classify
-    the OLLA regime in real time without re-reading the cube.
+    Single-UE channels (``awgn``, ``tdl_c``, ``tdl_d``, ``cdl_a``) keep
+    the pre-Sprint-6.1 filter (``selective_aggregation is None``); their
+    payloads do not carry an ``allocator`` axis.
 
     Parameters
     ----------
     per_attack
         Output of :func:`load_per_attack_metrics_dir`.
-    family
-        Attack family. Default ``"cqi_sinr_bias"`` (the only family
-        Fig. 2 plots).
-    attack
-        Attack operator. Default ``"over_report"`` (the family
-        representative; the v1 strength grid spans 0-30 dB on this
-        operator and exposes the saturation knee).
     baselines
         Baselines to extract curves for. Default
         :data:`DEFAULT_BASELINES`.
+    attacks
+        Attack operators to extract curves for, one per panel column
+        in the figure. Default :data:`FIG_2_CSI_ATTACK_FAMILIES`.
     channels
-        Channels to plot. Default :data:`DEFAULT_TIER_B_CHANNELS`
-        (CDL-A excluded; ``n_seeds=1`` on the cube).
+        Channels to plot, one colored line per channel. Default
+        :data:`FIG_2_CHANNELS`.
+    urban_canyon_channel
+        Channel name to apply the selective-aggregation /
+        allocator-restriction filter to. Surfaced as a parameter so a
+        future multi-UE channel can be added without rewriting the
+        filter.
+    urban_canyon_allocator
+        Allocator string for ``urban_canyon_channel`` selective rows.
+        Default :data:`FIG_2_URBAN_CANYON_ALLOCATOR`.
 
     Returns
     -------
-    dict[str, dict[str, list[SignaturePoint]]]
-        ``{channel: {baseline: [SignaturePoint, ...]}}``. Each list
-        is sorted ascending by ``strength_value`` so the figure
-        builder can iterate without re-sorting. Channels or
-        baselines with no contributing cells map to empty inner
-        lists (preserved so the cube-shape ``n_curves`` accumulator
-        is invariant to data density).
+    dict[tuple[str, str, str], list[SignaturePoint]]
+        Keyed by ``(baseline, attack, channel)``. Each list is sorted
+        ascending by ``strength_value`` so the figure builder can
+        iterate without re-sorting. Triples with no contributing cells
+        map to empty lists (preserved so the cube-shape ``n_curves``
+        accumulator is invariant to data density).
     """
     by_triple = per_attack["by_triple"]
-    out: dict[str, dict[str, list[SignaturePoint]]] = {}
-    for channel in channels:
-        out[channel] = {b: [] for b in baselines}
-        for baseline in baselines:
-            triple = (channel, family, baseline)
-            payload = by_triple.get(triple)
-            if payload is None:
-                continue
-            for cell in payload.get("cells", []):
-                if cell.get("attack") != attack:
+    out: dict[tuple[str, str, str], list[SignaturePoint]] = {}
+    for baseline in baselines:
+        for attack in attacks:
+            family = FIG_2_CSI_FAMILY_REPRESENTATIVE.get(attack, attack)
+            for channel in channels:
+                key = (baseline, attack, channel)
+                out[key] = []
+                payload = by_triple.get((channel, family, baseline))
+                if payload is None:
                     continue
-                if cell.get("n_seeds", 0) == 0:
-                    continue
-                out[channel][baseline].append(
-                    SignaturePoint(
-                        channel=cell.get("channel", channel),
-                        attack=cell.get("attack", attack),
-                        baseline=cell.get("baseline", baseline),
-                        strength_field=cell.get("strength_field", ""),
-                        strength_value=float(cell.get("strength_value", 0.0)),
-                        metric_mean=_as_float(cell.get("bler_mean")),
-                        metric_ci_lower=_as_float(cell.get("bler_ci_lower")),
-                        metric_ci_upper=_as_float(cell.get("bler_ci_upper")),
-                        metric_per_seed=(),
-                        allocator="",
-                        n_seeds=int(cell.get("n_seeds", 0)),
+                for cell in payload.get("cells", []):
+                    if cell.get("attack") != attack:
+                        continue
+                    if cell.get("n_seeds", 0) == 0:
+                        continue
+                    # Selective-aggregation filter for multi-UE channels.
+                    sel_agg = cell.get("selective_aggregation")
+                    alloc = cell.get("allocator")
+                    if channel == urban_canyon_channel:
+                        if sel_agg != "mean_over_target_ue_id":
+                            continue
+                        if alloc != urban_canyon_allocator:
+                            continue
+                    else:
+                        # Single-UE channels carry no allocator /
+                        # selective-aggregation axis.
+                        if sel_agg is not None:
+                            continue
+                    out[key].append(
+                        SignaturePoint(
+                            channel=cell.get("channel", channel),
+                            attack=cell.get("attack", attack),
+                            baseline=cell.get("baseline", baseline),
+                            strength_field=cell.get("strength_field", ""),
+                            strength_value=float(cell.get("strength_value", 0.0)),
+                            metric_mean=_as_float(cell.get("bler_mean")),
+                            metric_ci_lower=_as_float(cell.get("bler_ci_lower")),
+                            metric_ci_upper=_as_float(cell.get("bler_ci_upper")),
+                            metric_per_seed=(),
+                            allocator=str(alloc) if alloc is not None else "",
+                            n_seeds=int(cell.get("n_seeds", 0)),
+                        )
                     )
-                )
-            out[channel][baseline].sort(key=lambda p: p.strength_value)
+                out[key].sort(key=lambda p: p.strength_value)
     return out
 
 
 def _plot_fig_2_panel(
     ax: Any,
-    channel: str,
-    channel_curves: dict[str, list[SignaturePoint]],
+    panel_curves: dict[str, list[SignaturePoint]],
     *,
-    baselines: tuple[str, ...],
-    title: str,
-) -> tuple[int, KneeWindow]:
-    """Render one Fig. 2 panel (one Tier-B channel) onto ``ax``.
+    channels: tuple[str, ...],
+    show_target_bler: bool = True,
+    show_y_label: bool = False,
+    show_x_label: bool = True,
+    x_label: str = "",
+    title: str = "",
+) -> int:
+    """Render one Fig. 2 panel onto ``ax``: one colored line per channel.
 
-    Plots the three controllers' BLER cliffs on the full 0-30 dB
-    ``over_report`` strength grid with 95 % bootstrap-CI ribbons,
-    annotates the OLLA saturation-knee window as a labeled vertical
-    band, and pins the y axis to ``[0, 1.05]`` so all three panels
-    share the same vertical scale visually.
-
-    Returns ``(n_curves_attempted, knee_window)``. The curve count
-    is the cube-shape count (``len(baselines)``) so the figure
-    metadata pins it invariant to data density.
+    Returns the number of (channel) curve attempts the panel counted
+    (always ``len(channels)``) so the figure's ``n_curves`` accumulator
+    is invariant to data density.
     """
-    knee = KneeWindow(
-        lower=float("nan"),
-        upper=float("nan"),
-        label="no_knee_detected",
-        max_bler_at_lower=float("nan"),
-        post_knee_bler=float("nan"),
-    )
     n_curves_attempted = 0
     panel_max_strength = 0.0
-
-    # Capture OLLA curve so we can run the knee detector on it.
-    olla_points: list[SignaturePoint] = []
-
-    for baseline in baselines:
+    panel_min_strength = float("inf")
+    for channel in channels:
         n_curves_attempted += 1
-        points = channel_curves.get(baseline, [])
+        points = panel_curves.get(channel, [])
         if not points:
             continue
-        xs = [p.strength_value for p in points]
-        ys = [p.metric_mean for p in points]
-        lo = [p.metric_ci_lower for p in points]
-        hi = [p.metric_ci_upper for p in points]
+        agg = _aggregate_per_strength_metric(points)
+        if not agg:
+            continue
+        xs = [a["strength"] for a in agg]
+        ys = [a["metric_mean"] for a in agg]
+        lo = [a["metric_ci_lower"] for a in agg]
+        hi = [a["metric_ci_upper"] for a in agg]
 
         if xs:
             panel_max_strength = max(panel_max_strength, max(xs))
+            panel_min_strength = min(panel_min_strength, min(xs))
 
-        color = DEFAULT_BASELINE_COLORS.get(baseline, "#000000")
-        marker = DEFAULT_BASELINE_MARKERS.get(baseline, "o")
-        label = DEFAULT_BASELINE_LABELS.get(baseline, baseline)
+        color = DEFAULT_CHANNEL_COLORS.get(channel, "#000000")
+        label = DEFAULT_CHANNEL_LABELS.get(channel, channel)
 
         ax.plot(
             xs,
             ys,
             color=color,
-            marker=marker,
-            markersize=4.0,
-            linewidth=1.2,
+            marker="o",
+            markersize=3.0,
+            linewidth=1.1,
             label=label,
         )
         if all(_is_finite(x) for x in lo) and all(_is_finite(x) for x in hi):
-            ax.fill_between(xs, lo, hi, color=color, alpha=0.18, linewidth=0.0)
+            ax.fill_between(xs, lo, hi, color=color, alpha=0.15, linewidth=0.0)
 
-        if baseline == "olla":
-            olla_points = points
-
-    # Saturation-knee annotation, OLLA only. The knee detector
-    # consumes the OLLA mean curve directly so the per-channel
-    # window is recomputed from the data, not hard-coded.
-    if olla_points:
-        knee = compute_saturation_knee_window(
-            strengths=[p.strength_value for p in olla_points],
-            blers=[p.metric_mean for p in olla_points],
-            bler_ci_lower=[p.metric_ci_lower for p in olla_points],
-            bler_ci_upper=[p.metric_ci_upper for p in olla_points],
+    if show_target_bler:
+        # tau = 0.1 URLLC operating point. Black so it does not collide
+        # with any channel color in DEFAULT_CHANNEL_COLORS.
+        ax.axhline(
+            FIG_2_TARGET_BLER,
+            color="#444444",
+            linestyle=(0, (3, 2)),
+            linewidth=0.8,
+            zorder=0,
         )
-        if knee.label != "no_knee_detected" and _is_finite(knee.lower) and _is_finite(knee.upper):
-            # Vertical span across the knee window. Use a muted
-            # color (light orange) so it does not visually compete
-            # with the OLLA curve color.
-            ax.axvspan(
-                knee.lower,
-                knee.upper,
-                color="#ff7f0e",  # tab:orange
-                alpha=0.12,
-                linewidth=0.0,
-                zorder=0,
-            )
-            # In-panel annotation. Position depends on the regime
-            # (absorbing_barrier text sits inside the wide saturation
-            # band; phase_transition text sits to the right of the
-            # narrow single-step band to avoid overlap with the OLLA
-            # cliff curve).
-            if knee.label == "absorbing_barrier":
-                annotation = "OLLA NACK absorbing barrier"
-                # Anchor inside the band: lower bound + small offset,
-                # at y=0.4 in axes fraction-equivalent data space.
-                text_x = knee.lower + (knee.upper - knee.lower) * 0.05
-                text_y = 0.42
-                ha = "left"
-            else:  # phase_transition
-                annotation = "OLLA NACK phase transition"
-                # Anchor to the right of the band so the text does not
-                # overlap with the OLLA cliff curve which terminates
-                # near the band.
-                text_x = knee.upper + 0.5
-                text_y = 0.55
-                ha = "left"
-            ax.text(
-                text_x,
-                text_y,
-                annotation,
-                fontsize=7,
-                ha=ha,
-                va="center",
-                color="#7f4f00",  # darker orange for legibility
-                bbox={
-                    "boxstyle": "round,pad=0.25",
-                    "facecolor": "white",
-                    "edgecolor": "#ff7f0e",
-                    "linewidth": 0.5,
-                    "alpha": 0.9,
-                },
-            )
 
-    # Axis cosmetics. The strength axis is the same on every panel
-    # so all three panels span 0-30 dB; the BLER axis is bounded to
-    # ``[0, 1.05]`` per the headline-cliff demonstration.
     if panel_max_strength > 0:
         right_pad = panel_max_strength * 0.05
-        ax.set_xlim(0.0, panel_max_strength + right_pad)
+        left_anchor = min(panel_min_strength, 0.0)
+        ax.set_xlim(left_anchor, panel_max_strength + right_pad)
     ax.set_ylim(0.0, 1.05)
-    ax.set_xlabel("report-bias strength (dB)", fontsize=8)
-    ax.set_ylabel("BLER", fontsize=9)
-    ax.set_title(title, fontsize=9)
+    if show_x_label:
+        ax.set_xlabel(x_label, fontsize=8)
+    if show_y_label:
+        ax.set_ylabel("BLER", fontsize=9)
+    if title:
+        ax.set_title(title, fontsize=9)
     ax.grid(True, alpha=0.3, linewidth=0.5)
-    return n_curves_attempted, knee
+    return n_curves_attempted
 
 
 def make_fig_2(
@@ -2532,44 +2474,46 @@ def make_fig_2(
     output_dir: Path,
     formats: tuple[str, ...] = ("svg", "pdf", "png"),
     baselines: tuple[str, ...] = DEFAULT_BASELINES,
-    channels: tuple[str, ...] = DEFAULT_TIER_B_CHANNELS,
-    family: str = "cqi_sinr_bias",
-    attack: str = "over_report",
+    attacks: tuple[str, ...] = FIG_2_CSI_ATTACK_FAMILIES,
+    channels: tuple[str, ...] = FIG_2_CHANNELS,
 ) -> dict[str, Any]:
-    """Render Fig. 2 -- per-Tier-B-channel three-way separation.
+    """Render Fig. 2 -- 3 controllers x 4 CSI-only attack families.
 
-    Sprint 10 Phase B deliverable. 1x3 grid (one panel per Tier-B
-    channel) of the three-way controller separation under the
-    canonical CSI-bias representative ``over_report``. Each panel
-    overlays OLLA / vanilla SALAD / SALAD-with-CQI on the full
-    0-30 dB strength grid with 95 % bootstrap-CI ribbons and
-    annotates the OLLA saturation-knee window per channel:
+    Sprint 6.1 redesign. A 3x4 grid where rows are the three implemented
+    controllers (OLLA, SALAD-CQI, vanilla SALAD) and columns are the
+    four CSI-only attack families (over-report, under-report,
+    oscillatory, targeted-tail). Each panel plots BLER vs strength
+    with one colored line per channel
+    (:data:`DEFAULT_CHANNEL_COLORS`) and a horizontal reference line
+    at the URLLC operating point :data:`FIG_2_TARGET_BLER`. A single
+    legend strip at the bottom of the figure annotates the channel
+    colors; the controller / attack panel labels are encoded as row
+    labels (left margin) and column titles (top row).
 
-    * Panel (a) -- AWGN: ``absorbing_barrier`` regime. BLER climbs
-      to 1.0 by 18 dB and pins at 1.0 across [18, 30] dB. The OLLA
-      NACK-driven offset has saturated; even MCS=0 cannot decode
-      because the channel is flat (no per-slot SNR variation gives
-      the controller new HARQ feedback to recover with).
-    * Panel (b) -- TDL-C: ``phase_transition`` regime. BLER climbs
-      to 0.894 at 15 dB and drops abruptly to 0.149 at 16 dB. The
-      stochastic channel's per-slot SNR variation lets the
-      controller's NACK-driven offset land on a healthier MCS table
-      row across the 15->16 dB step.
-    * Panel (c) -- TDL-D: ``phase_transition`` regime, same shape
-      as TDL-C but lower post-knee BLER (0.081 vs 0.149) because
-      TDL-D's higher mean SNR gives more headroom for the
-      NACK-driven offset to land at a healthy MCS table row.
+    Replaces the Sprint 10 Phase B 1x3 per-Tier-B-channel three-way
+    layout. The pre-Sprint-6.1 layout annotated bug-artifact
+    "absorbing barrier" / "phase transition" regime labels which were
+    artifacts of the v1.1 OLLA ``delta_up`` 9x compression
+    (HARNESS_BUGS.md Bug 1, fixed in v1.2). The redesign drops the
+    regime split entirely.
 
-    CDL-A is excluded because the v1 archive has ``n_seeds=1`` on
-    CDL-A spatial-attack cells (Sprint 9.7 Phase B noted ``n_seeds=5``
-    as the load-bearing anchor for the paired-bootstrap CI to be
-    interpretable).
+    Multi-UE channel handling
+    -------------------------
+    See :func:`build_fig_2_signature_points` docstring. Per the Sprint
+    6.1 spec, ``urban_canyon_multiue`` cells are filtered to
+    ``selective_aggregation='mean_over_target_ue_id'`` and the PF
+    allocator. Lockstep rows are ignored. The rank-2
+    ``urban_canyon_multiue_mimo`` channel is intentionally absent
+    (no v1.2 CSI-only cells live on the rank-2 geometry).
 
-    The saturation-knee detector :func:`compute_saturation_knee_window`
-    is exported from this module so Table 1 (Phase C) and the
-    discussion-metrics log (Phase C) consume the same classification
-    rule the figure annotates with -- the three artifacts therefore
-    cannot disagree about regime label or window bounds.
+    Data holes
+    ----------
+    Coverage gaps in the v1.2 archive are omitted with no
+    interpolation. Known gaps as of v1.2:
+
+    * ``targeted_tail`` on ``urban_canyon_multiue`` -- the attack does
+      not exist on the multi-UE shards in v1.2. The corresponding
+      panel renders the other four channels and omits the purple line.
 
     Parameters
     ----------
@@ -2577,33 +2521,27 @@ def make_fig_2(
         Directory containing ``per_attack_metrics/`` (Sprint 2).
         Typically ``results/rq1/``.
     output_dir
-        Directory to emit ``fig_2.<format>`` into. Created if
-        missing.
+        Directory to emit ``fig_2.<format>`` into. Created if missing.
     formats
         Iterable of formats to emit. Default ``("svg", "pdf", "png")``.
         SVG is the bit-equality anchor.
     baselines
-        Baselines to overlay per panel. Default
-        :data:`DEFAULT_BASELINES`.
+        Controllers to plot, one panel row per controller. Default
+        :data:`DEFAULT_BASELINES` (OLLA, SALAD, SALAD-CQI).
+    attacks
+        Attack operators to plot, one panel column per attack. Default
+        :data:`FIG_2_CSI_ATTACK_FAMILIES`.
     channels
-        Tier-B channels to plot, one panel per channel in the
-        order given. Default :data:`DEFAULT_TIER_B_CHANNELS`.
-    family
-        Attack family. Default ``"cqi_sinr_bias"``.
-    attack
-        Attack operator. Default ``"over_report"``.
+        Channels to plot, one colored line per channel per panel.
+        Default :data:`FIG_2_CHANNELS`.
 
     Returns
     -------
     dict[str, Any]
         ``{"paths": {<format>: <Path>}, "sha256": {<format>: <hex>},
         "n_curves": <int>, "source_per_attack_metrics_index_sha256":
-        <hex>, "knees": {<channel>: KneeWindow, ...}}``. ``n_curves``
-        is the cube-shape attempt count
-        (``len(channels) * len(baselines)``); ``knees`` carries
-        the per-channel KneeWindow records the figure annotated
-        with so a downstream consumer (Table 1, discussion log)
-        can pin against the same classification.
+        <hex>}``. ``n_curves`` is the cube-shape attempt count
+        (``len(baselines) * len(attacks) * len(channels)``).
     """
     import matplotlib.pyplot as plt
 
@@ -2614,79 +2552,101 @@ def make_fig_2(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     per_attack = load_per_attack_metrics_dir(input_dir / "per_attack_metrics")
-    by_channel = build_fig_2_signature_points(
+    by_key = build_fig_2_signature_points(
         per_attack,
-        family=family,
-        attack=attack,
         baselines=baselines,
+        attacks=attacks,
         channels=channels,
     )
 
-    n_channels = len(channels)
-    # 1x3 grid: one panel per Tier-B channel. Wider than tall to
-    # match the BLER cliff's natural aspect (strength axis is the
-    # information-dense one).
+    n_rows = len(baselines)
+    n_cols = len(attacks)
     fig, axes = plt.subplots(
-        nrows=1,
-        ncols=n_channels,
-        figsize=(3.4 * n_channels, 3.2),
+        nrows=n_rows,
+        ncols=n_cols,
+        figsize=(2.6 * n_cols, 2.3 * n_rows),
         sharex=False,
         sharey=True,
     )
-    # 1xN: matplotlib returns an ndarray when ncols > 1, and a bare
-    # Axes when ncols == 1. The 1x1 ndarray indirection mirrors the
-    # convention used elsewhere in this module's plotting helpers.
-    if n_channels == 1:  # noqa: SIM108
-        axes_flat = [axes]
+    # Normalize axes to a 2-D ndarray-like for indexing.
+    if n_rows == 1 and n_cols == 1:
+        axes_grid = [[axes]]
+    elif n_rows == 1:
+        axes_grid = [list(axes)]
+    elif n_cols == 1:
+        axes_grid = [[axes[r]] for r in range(n_rows)]
     else:
-        axes_flat = list(axes.flat)
+        axes_grid = [[axes[r, c] for c in range(n_cols)] for r in range(n_rows)]
 
     n_curves_total = 0
-    knees: dict[str, KneeWindow] = {}
-    for idx, channel in enumerate(channels):
-        if idx >= len(axes_flat):
-            break
-        ax = axes_flat[idx]
-        title = FIG_PANEL_2_CHANNEL_TITLES.get(channel, channel)
-        channel_curves = by_channel.get(channel, {})
-        n_attempted, knee = _plot_fig_2_panel(
-            ax,
-            channel,
-            channel_curves,
-            baselines=baselines,
-            title=title,
-        )
-        n_curves_total += n_attempted
-        knees[channel] = knee
+    for r, baseline in enumerate(baselines):
+        for c, attack in enumerate(attacks):
+            ax = axes_grid[r][c]
+            panel_curves = {ch: by_key.get((baseline, attack, ch), []) for ch in channels}
+            # Column titles only on the top row.
+            title = FIG_2_CSI_FAMILY_LABELS.get(attack, attack) if r == 0 else ""
+            n_curves_total += _plot_fig_2_panel(
+                ax,
+                panel_curves,
+                channels=channels,
+                show_target_bler=True,
+                show_y_label=(c == 0),
+                show_x_label=(r == n_rows - 1),
+                x_label=FIG_2_X_AXIS_LABELS.get(attack, "strength"),
+                title=title,
+            )
 
-    # Legend at the bottom of the figure, shared across the three
-    # panels. Baseline labels deduplicate by string so the legend
-    # reads ``OLLA / vanilla SALAD / SALAD-with-CQI`` once even
-    # though each panel emits the same set of three.
+    # Row labels at the leftmost panel of each row. Drawn with
+    # ax.annotate so they sit outside the axes box without throwing the
+    # tight_layout off balance.
+    for r, baseline in enumerate(baselines):
+        ax = axes_grid[r][0]
+        ax.annotate(
+            DEFAULT_BASELINE_LABELS.get(baseline, baseline),
+            xy=(0.0, 0.5),
+            xytext=(-46, 0),
+            xycoords="axes fraction",
+            textcoords="offset points",
+            ha="right",
+            va="center",
+            fontsize=9,
+            rotation=90,
+        )
+
+    # One shared legend at the bottom. Deduplicate by label so the
+    # legend reads each channel once even though every panel emits
+    # the same set of channel lines.
     handles_by_label: dict[str, Any] = {}
-    for ax in axes_flat[:n_channels]:
-        h, lbl = ax.get_legend_handles_labels()
-        for handle, label in zip(h, lbl, strict=False):
-            handles_by_label.setdefault(label, handle)
+    for row in axes_grid:
+        for ax in row:
+            h, lbl = ax.get_legend_handles_labels()
+            for handle, label in zip(h, lbl, strict=False):
+                handles_by_label.setdefault(label, handle)
     if handles_by_label:
-        sorted_labels = sorted(handles_by_label)
-        sorted_handles = [handles_by_label[k] for k in sorted_labels]
+        # Preserve channel order so the legend reads in the same
+        # left-to-right sequence as the per-channel curves.
+        ordered_labels = [
+            DEFAULT_CHANNEL_LABELS.get(ch, ch)
+            for ch in channels
+            if DEFAULT_CHANNEL_LABELS.get(ch, ch) in handles_by_label
+        ]
+        ordered_handles = [handles_by_label[lbl] for lbl in ordered_labels]
         fig.legend(
-            sorted_handles,
-            sorted_labels,
+            ordered_handles,
+            ordered_labels,
             loc="lower center",
-            ncol=min(3, len(sorted_handles)),
+            ncol=min(len(ordered_handles), 5),
             fontsize=7,
-            bbox_to_anchor=(0.5, -0.04),
+            bbox_to_anchor=(0.5, -0.02),
             frameon=False,
         )
 
     fig.suptitle(
-        "Fig. 2 -- Per-channel three-way separation with saturation-knee window",
+        "Fig. 2 -- BLER vs CSI-only attack strength per controller and channel",
         fontsize=10,
         y=1.00,
     )
-    fig.tight_layout(rect=(0.0, 0.05, 1.0, 0.98))
+    fig.tight_layout(rect=(0.04, 0.05, 1.0, 0.98))
 
     out_stem = output_dir / FIG_2_FILENAME_STEM
     paths = save_figure_canonically(fig, out_stem, formats=formats)
@@ -2697,202 +2657,6 @@ def make_fig_2(
         "sha256": sha,
         "n_curves": n_curves_total,
         "source_per_attack_metrics_index_sha256": per_attack["source_sha256"],
-        "knees": knees,
-    }
-
-
-def make_fig_2_supplementary(
-    *,
-    input_dir: Path,
-    output_dir: Path,
-    formats: tuple[str, ...] = ("svg", "pdf", "png"),
-    families: tuple[str, ...] = DEFAULT_ATTACK_FAMILIES,
-    baselines: tuple[str, ...] = DEFAULT_BASELINES,
-    channels: tuple[str, ...] = DEFAULT_CHANNELS,
-    panels: tuple[str, ...] = DEFAULT_RUE_PANELS,
-) -> dict[str, Any]:
-    """Render Fig. 2 supplementary -- RUE family across attack/defense.
-
-    Sprint 10 Phase B deliverable. A cosmetic relocation of the
-    pre-Sprint-10 Fig. 3(d) content -- the same 2x2 RUE-flavor grid
-    (``rue_sched``, ``rue_good``, ``rue_waste``, ``delta_rue_good``)
-    but renamed for the post-Sprint-10 paper layout: the paper
-    Sec. VI body cites Table 3 (Phase C) for the per-cell RUE
-    evidence, and the supplementary figure stays available for
-    reviewers who want the four RUE flavors plotted directly.
-
-    Built on top of the shared :func:`_make_rue_panels_figure`
-    renderer; the only caller after Sprint 11 cleanup.
-
-    Returns
-    -------
-    dict[str, Any]
-        ``{"paths": {<format>: <Path>}, "sha256": {<format>: <hex>},
-        "n_curves": <int>, "source_rue_table_sha256": <hex>}``.
-        The SHAs are in-memory only; Sprint 11 stripped them from
-        ``fig_metadata.json``.
-    """
-    return _make_rue_panels_figure(
-        input_dir=input_dir,
-        output_dir=output_dir,
-        formats=formats,
-        families=families,
-        baselines=baselines,
-        channels=channels,
-        panels=panels,
-        out_stem_dir=Path(output_dir).resolve(),
-        out_stem_name=FIG_2_SUPPLEMENTARY_FILENAME_STEM,
-        suptitle="Fig. 2 supplementary -- RUE family across attack and defense",
-    )
-
-
-def _make_rue_panels_figure(
-    *,
-    input_dir: Path,
-    output_dir: Path,
-    formats: tuple[str, ...],
-    families: tuple[str, ...],
-    baselines: tuple[str, ...],
-    channels: tuple[str, ...],
-    panels: tuple[str, ...],
-    out_stem_dir: Path,
-    out_stem_name: str,
-    suptitle: str,
-) -> dict[str, Any]:
-    """Render the RUE 2x2 panels grid (shared core).
-
-    The lone caller after Sprint 11 cleanup is
-    :func:`make_fig_2_supplementary`. Returns ``paths``, ``sha256``,
-    ``n_curves``, and ``source_rue_table_sha256``; the SHAs are
-    in-memory only -- they are no longer written to
-    ``fig_metadata.json``.
-    """
-    import matplotlib.pyplot as plt
-
-    configure_matplotlib_for_reproducibility()
-
-    input_dir = Path(input_dir).resolve()
-    output_dir = Path(output_dir).resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    rue_table = load_rue_table(input_dir / "rue_table.json")
-
-    n_panels = len(panels)
-    n_cols = 2
-    n_rows = max(1, (n_panels + n_cols - 1) // n_cols)
-    fig, axes = plt.subplots(
-        nrows=n_rows,
-        ncols=n_cols,
-        figsize=(3.6 * n_cols, 3.0 * n_rows),
-        sharex=False,
-        sharey=False,
-    )
-    if n_rows == 1 and n_cols == 1:  # noqa: SIM108
-        axes_flat = [axes]
-    else:
-        axes_flat = list(axes.flat)
-
-    n_curves_total = 0
-    family_linestyles = {
-        family: style
-        for family, style in zip(
-            families,
-            (
-                (0, ()),  # solid
-                (0, (5, 2)),  # dashed
-                (0, (1, 2)),  # dotted
-                (0, (3, 2, 1, 2)),  # dashdot
-            ),
-            strict=False,
-        )
-    }
-
-    for idx, panel in enumerate(panels):
-        ax = axes_flat[idx]
-        ax.grid(True, alpha=0.3, linewidth=0.5)
-        ax.set_title(DEFAULT_RUE_PANEL_TITLES.get(panel, panel), fontsize=9)
-        panel_max_strength = 0.0
-        for family in families:
-            attack = DEFAULT_FAMILY_REPRESENTATIVE.get(family, family)
-            curves = build_rue_points_for_panels(
-                rue_table,
-                attack=attack,
-                baselines=baselines,
-                channels=channels,
-            )
-            for baseline in baselines:
-                # Count every (panel, baseline, family) triple the
-                # figure attempts to draw, even when the underlying
-                # data is empty. This makes ``n_curves`` a function of
-                # the cube shape alone, which the test suite pins.
-                n_curves_total += 1
-                points = curves.get(baseline, [])
-                if not points:
-                    continue
-                agg = _aggregate_rue_per_strength(points, panel)
-                if not agg:
-                    continue
-                xs = [a["strength"] for a in agg]
-                ys = [a["mean"] for a in agg]
-                lo = [a["ci_lower"] for a in agg]
-                hi = [a["ci_upper"] for a in agg]
-
-                if xs:
-                    panel_max_strength = max(panel_max_strength, max(xs))
-
-                color = DEFAULT_BASELINE_COLORS.get(baseline, "#000000")
-                marker = DEFAULT_BASELINE_MARKERS.get(baseline, "o")
-                linestyle = family_linestyles.get(family, "-")
-                label = (
-                    f"{DEFAULT_BASELINE_LABELS.get(baseline, baseline)} "
-                    f"/ {DEFAULT_FAMILY_TITLES.get(family, family)}"
-                )
-
-                ax.plot(
-                    xs,
-                    ys,
-                    color=color,
-                    marker=marker,
-                    markersize=3.5,
-                    linewidth=1.0,
-                    linestyle=linestyle,
-                    label=label,
-                )
-                if all(_is_finite(x) for x in lo) and all(_is_finite(x) for x in hi):
-                    ax.fill_between(xs, lo, hi, color=color, alpha=0.12, linewidth=0.0)
-        ax.set_xlabel("strength", fontsize=8)
-        ax.set_ylabel(panel, fontsize=8)
-        if panel_max_strength > 0:
-            right_pad = panel_max_strength * 0.05
-            ax.set_xlim(0.0, panel_max_strength + right_pad)
-
-    for idx in range(len(panels), len(axes_flat)):
-        axes_flat[idx].axis("off")
-
-    handles, labels = axes_flat[0].get_legend_handles_labels()
-    if handles:
-        fig.legend(
-            handles,
-            labels,
-            loc="lower center",
-            ncol=min(3, len(handles)),
-            fontsize=7,
-            bbox_to_anchor=(0.5, -0.12),
-            frameon=False,
-        )
-
-    fig.suptitle(suptitle, fontsize=10, y=1.02)
-    fig.tight_layout(rect=(0.0, 0.04, 1.0, 0.98))
-
-    out_stem = out_stem_dir / out_stem_name
-    paths = save_figure_canonically(fig, out_stem, formats=formats)
-    plt.close(fig)
-    sha = {fmt: sha256_of_file(p) for fmt, p in paths.items()}
-    return {
-        "paths": paths,
-        "sha256": sha,
-        "n_curves": n_curves_total,
-        "source_rue_table_sha256": rue_table["source_sha256"],
     }
 
 
@@ -3434,12 +3198,11 @@ def make_fig_3(
       showing vanilla SALAD's CSI-only zeros and the HARQ row
       jump.
 
-    Unlike the pre-redesign :func:`make_fig_2_supplementary`
-    artifact (mechanism-by-axis: one panel per RUE flavor across
-    full strength sweeps), this figure is claim-by-panel: each
-    panel renders a small number of point evaluations at the
-    canonical headline strengths the paper Section VI prose
-    cites.
+    Unlike the pre-redesign Fig. 2 supplementary (the
+    pre-Sprint-6.1 mechanism-by-axis RUE 2x2 grid, deleted in
+    Sprint 6.1), this figure is claim-by-panel: each panel renders
+    a small number of point evaluations at the canonical headline
+    strengths the paper Section VI prose cites.
 
     Parameters
     ----------
@@ -4094,36 +3857,6 @@ def _aggregate_per_strength(
     return out
 
 
-def _aggregate_rue_per_strength(points: list[RUEPoint], panel: str) -> list[dict[str, float]]:
-    """Aggregate Fig. 3(d) points across channels for one RUE panel.
-
-    Returns a list of dicts, one per unique strength_value, sorted
-    ascending. ``panel`` selects the RUE flavor (one of
-    :data:`DEFAULT_RUE_PANELS`).
-    """
-    mean_attr = f"{panel}_mean"
-    lo_attr = f"{panel}_ci_lower"
-    hi_attr = f"{panel}_ci_upper"
-    by_strength: dict[float, list[RUEPoint]] = {}
-    for p in points:
-        by_strength.setdefault(round(p.strength_value, 9), []).append(p)
-    out: list[dict[str, float]] = []
-    for strength in sorted(by_strength):
-        cluster = by_strength[strength]
-        means = [getattr(p, mean_attr) for p in cluster if _is_finite(getattr(p, mean_attr))]
-        lo = [getattr(p, lo_attr) for p in cluster if _is_finite(getattr(p, lo_attr))]
-        hi = [getattr(p, hi_attr) for p in cluster if _is_finite(getattr(p, hi_attr))]
-        out.append(
-            {
-                "strength": strength,
-                "mean": _mean_or_nan(means),
-                "ci_lower": _mean_or_nan(lo),
-                "ci_upper": _mean_or_nan(hi),
-            }
-        )
-    return out
-
-
 def _mean_or_nan(xs: list[float]) -> float:
     """Return the arithmetic mean of ``xs`` or nan if empty."""
     if not xs:
@@ -4219,7 +3952,7 @@ def emit_fig_metadata(
         canonical Sprint-2-through-5 seeds.
     n_curves_total
         Sum of ``n_curves`` returned by :func:`make_fig_1`,
-        :func:`make_fig_2`, and :func:`make_fig_2_supplementary`.
+        :func:`make_fig_2`, :func:`make_fig_3`, and :func:`make_fig_4`.
         Surfaced for the downstream coverage sanity check.
     notes
         Optional free-text annotations the caller wants stamped into

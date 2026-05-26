@@ -305,56 +305,26 @@ def main(argv: list[str] | None = None) -> int:
 
     # -- Discussion metrics -----------------------------------------
     if not args.skip_discussion:
-        # Pull saturation-knee windows from figures.py for the
-        # per-channel knee summary; the helper exists on the figure
-        # builder so we re-use it rather than reimplement. The helper
-        # consumes raw strength / BLER curves, so we extract them
-        # from the per_attack_bundle's (channel, family, baseline)
-        # cells first.
-        try:
-            from attacks.impact.figures import compute_saturation_knee_window
-
-            saturation_knees: dict[str, Any] = {}
-            by_triple = per_attack_bundle.get("by_triple", {}) or {}
-            for channel in ("awgn", "tdl_c", "tdl_d"):
-                triple = (channel, "cqi_sinr_bias", "olla")
-                payload = by_triple.get(triple)
-                if payload is None:
-                    continue
-                grid: list[tuple[float, float]] = []
-                for cell in payload.get("cells", []) or []:
-                    if cell.get("attack") != "over_report":
-                        continue
-                    try:
-                        sv = float(cell.get("strength_value", 0.0))
-                        bm = float(cell.get("bler_mean"))
-                    except (TypeError, ValueError):
-                        continue
-                    grid.append((sv, bm))
-                if not grid:
-                    continue
-                grid.sort(key=lambda x: x[0])
-                strengths = [g[0] for g in grid]
-                blers = [g[1] for g in grid]
-                try:
-                    knee = compute_saturation_knee_window(strengths, blers)
-                    saturation_knees[channel] = knee
-                except Exception as exc:
-                    _LOG.warning(
-                        "skipping saturation-knee window for %s: %s",
-                        channel,
-                        exc,
-                    )
-        except ImportError:
-            saturation_knees = {}
-
+        # Sprint 6.1: the saturation-knee window helper
+        # (compute_saturation_knee_window) was retired from the Fig. 2
+        # render pipeline because the "absorbing barrier" / "phase
+        # transition" regime split was a v1.1 OLLA delta_up bug
+        # artifact (HARNESS_BUGS.md Bug 1, fixed in v1.2). The
+        # KneeWindow dataclass and the helper remain importable as
+        # deprecated stubs in figures.py until Sprint 6.3 retires the
+        # discussion-metrics knee section and the Table 1
+        # saturation_knee_window column. For now this driver passes
+        # saturation_knees=None so the section in the emitted
+        # discussion_metrics.json is an empty dict (the discussion.py
+        # extract_discussion_metrics docstring documents this as the
+        # supported "no knee section" path).
         dm = extract_discussion_metrics(
             rue_payload=rue_payload,
             jain_payload=jain_payload,
             flat_cell_payload=flat_cell_payload,
             three_way_payload=three_way_payload,
             per_attack_bundle=per_attack_bundle,
-            saturation_knees=saturation_knees,
+            saturation_knees=None,
         )
         dm_path = write_discussion_metrics(dm, output_dir=output_dir)
         emit_results["discussion_metrics"] = {

@@ -45,9 +45,12 @@ def test_help_lists_known_figures() -> None:
     out = result.stdout
     assert "--skip-fig-1" in out
     assert "--skip-fig-2" in out
-    assert "--skip-fig-2-sup" in out
     assert "--skip-fig-3" in out
     assert "--skip-fig-4" in out
+    # Sprint 6.1 deleted --skip-fig-2-sup along with the Fig. 2
+    # supplementary itself. Pin the absence so a future re-add
+    # surfaces here.
+    assert "--skip-fig-2-sup" not in out
 
 
 @pytest.mark.parametrize(
@@ -58,11 +61,14 @@ def test_help_lists_known_figures() -> None:
         "--skip-3d-v95",
         "--skip-v95",
         "--check-bit-equality",
+        # Sprint 6.1 deletion: the Fig. 2 supplementary was removed
+        # along with its CLI flag.
+        "--skip-fig-2-sup",
     ],
 )
 def test_deleted_flags_rejected(deleted_flag: str) -> None:
-    """Sprint 11 cleanup deleted these CLI flags. Argparse should
-    reject them as unknown.
+    """Sprint 11 and Sprint 6.1 cleanups deleted these CLI flags.
+    Argparse should reject them as unknown.
     """
     result = subprocess.run(
         [sys.executable, str(_SCRIPT), deleted_flag],
@@ -106,11 +112,12 @@ def test_no_emit_does_not_touch_output_dir(tmp_path: Path) -> None:
 
 def test_module_exposes_known_figure_builders() -> None:
     """The script's figure-builder dispatch table should expose
-    ``make_fig_1``, ``make_fig_2``, ``make_fig_2_supplementary``,
+    ``make_fig_1``, ``make_fig_2`` (Sprint 6.1 redesign),
     ``make_fig_3`` (the Phase ASR Analysis RUE-sprint deliverable),
-    and the Phase 8 stubs ``make_fig_3b`` / ``make_fig_3c``. It
-    should NOT expose the deleted pre-Sprint-11 ``make_fig_3a*`` /
-    ``make_fig_3d*`` builders.
+    ``make_fig_4``, and the Phase 8 stubs ``make_fig_3b`` /
+    ``make_fig_3c``. It should NOT expose the deleted pre-Sprint-11
+    ``make_fig_3a*`` / ``make_fig_3d*`` builders, or the pre-Sprint-6.1
+    ``make_fig_2_supplementary`` shim.
     """
     sys.path.insert(0, str(_REPO_ROOT / "scripts"))
     try:
@@ -122,15 +129,17 @@ def test_module_exposes_known_figure_builders() -> None:
         spec.loader.exec_module(mod)
         assert hasattr(mod, "make_fig_1")
         assert hasattr(mod, "make_fig_2")
-        assert hasattr(mod, "make_fig_2_supplementary")
         assert hasattr(mod, "make_fig_3")
         assert hasattr(mod, "make_fig_4")
         assert hasattr(mod, "make_fig_3b")
         assert hasattr(mod, "make_fig_3c")
         for deleted in (
+            # Sprint 11 deletions.
             "make_fig_3a_v95",
             "make_fig_3d_v95",
             "make_fig_3d",
+            # Sprint 6.1 deletion.
+            "make_fig_2_supplementary",
         ):
             assert not hasattr(mod, deleted), f"script still exposes deleted symbol {deleted}"
     finally:
@@ -138,6 +147,147 @@ def test_module_exposes_known_figure_builders() -> None:
 
         with contextlib.suppress(ValueError):
             sys.path.remove(str(_REPO_ROOT / "scripts"))
+
+
+# ---------------------------------------------------------------------------
+# Sprint 6.1 -- Fig. 2 redesign test family
+# ---------------------------------------------------------------------------
+
+
+def _per_attack_metrics_dir_populated() -> bool:
+    """Whether the frozen v1 archive has a per_attack_metrics tree the
+    Fig. 2 builder can read. Used as a skipif gate so the smoke test
+    is robust to git-lfs-pointer-only clones.
+    """
+    pa = _FROZEN_RQ1 / "per_attack_metrics"
+    if not pa.is_dir():
+        return False
+    # Sniff one JSON to confirm it is real content (not an LFS pointer).
+    for path in pa.glob("*.json"):
+        try:
+            head = path.read_text(encoding="utf-8")[:64]
+        except OSError:
+            return False
+        return not head.startswith("version https://git-lfs")
+    return False
+
+
+@pytest.mark.skipif(
+    not _per_attack_metrics_dir_populated(),
+    reason="frozen v1 per_attack_metrics directory missing or LFS-pointer-only",
+)
+def test_make_fig_2_smoke(tmp_path: Path) -> None:
+    """Sprint 6.1 redesign smoke. Run ``make_fig_2`` against the frozen
+    v1 archive and assert the three output formats land. ``n_curves``
+    is pinned to the cube shape (rows x cols x channels) the builder
+    attempts: 3 controllers (OLLA, SALAD, SALAD-CQI) x 4 CSI-only
+    attacks (over_report, under_report, oscillatory, targeted_tail) x
+    5 channels (AWGN, TDL-C, TDL-D, CDL-A, urban_canyon_multiue) = 60.
+    Data holes (e.g. targeted_tail on urban_canyon_multiue) are
+    counted as attempts but produce empty curves; the accumulator is
+    invariant to data density per the build_fig_2_signature_points
+    contract.
+    """
+    figures = _import_figures_module()
+    result = figures.make_fig_2(input_dir=_FROZEN_RQ1, output_dir=tmp_path)
+    for fmt in ("svg", "pdf", "png"):
+        assert fmt in result["paths"]
+        assert result["paths"][fmt].is_file()
+        assert result["paths"][fmt].stat().st_size > 0
+    assert int(result["n_curves"]) == 60, (
+        f"Fig. 2 cube shape drifted: n_curves={result['n_curves']} "
+        "(expected 60: 3 controllers x 4 CSI attacks x 5 channels). "
+        "If the Fig. 2 axis constants changed, update the expected "
+        "count and the paper Section IV.A prose in lockstep."
+    )
+    # Source SHA is the per_attack_metrics bundle SHA the renderer
+    # consumed; it lives in the returned dict for downstream provenance.
+    assert isinstance(result["source_per_attack_metrics_index_sha256"], str)
+    assert len(result["source_per_attack_metrics_index_sha256"]) == 64
+    # Sprint 6.1 deletion: the pre-Sprint-6.1 return dict carried a
+    # "knees" field populated by compute_saturation_knee_window. The
+    # redesigned builder drops that field entirely; pin the absence so
+    # a regression re-add surfaces here.
+    assert "knees" not in result, (
+        "Sprint 6.1 redesign removed the per-channel 'knees' field "
+        "from make_fig_2's return dict (the absorbing_barrier / "
+        "phase_transition regime split was a v1.1 OLLA delta_up bug "
+        "artifact, fixed in v1.2)."
+    )
+
+
+@pytest.mark.skipif(
+    not _per_attack_metrics_dir_populated(),
+    reason="frozen v1 per_attack_metrics directory missing or LFS-pointer-only",
+)
+def test_bit_equality_fig_2(tmp_path: Path) -> None:
+    """Two back-to-back ``make_fig_2`` calls against the frozen v1
+    archive must produce byte-equal SVGs. The redesigned renderer
+    inherits the ``BIT_EQUALITY_TIMESTAMP`` / ``MATPLOTLIB_HASHSALT``
+    discipline from the Phase 4 figure pipeline; this test pins that
+    the new figure honors it. A re-run that flips a non-deterministic
+    field (e.g. a wall-clock metadata key) surfaces here rather than
+    as a downstream LaTeX-rebuild churn.
+    """
+    figures = _import_figures_module()
+    out_a = tmp_path / "a"
+    out_b = tmp_path / "b"
+    r_a = figures.make_fig_2(input_dir=_FROZEN_RQ1, output_dir=out_a)
+    r_b = figures.make_fig_2(input_dir=_FROZEN_RQ1, output_dir=out_b)
+    svg_a = r_a["paths"]["svg"].read_bytes()
+    svg_b = r_b["paths"]["svg"].read_bytes()
+    assert svg_a == svg_b, (
+        "Fig. 2 SVG is not byte-equal across two back-to-back runs "
+        "from the same frozen archive. Check that the renderer "
+        "honors configure_matplotlib_for_reproducibility() and that "
+        "no wall-clock timestamps slipped into the output."
+    )
+    # The SHA-256 in the in-memory dict must agree with the on-disk
+    # bytes; if it does not, the renderer's accounting is out of sync
+    # with what it wrote.
+    import hashlib
+
+    assert hashlib.sha256(svg_a).hexdigest() == r_a["sha256"]["svg"]
+
+
+@pytest.mark.skipif(
+    not _per_attack_metrics_dir_populated(),
+    reason="frozen v1 per_attack_metrics directory missing or LFS-pointer-only",
+)
+def test_fig_2_urban_canyon_filter_is_selective_pf_only(tmp_path: Path) -> None:
+    """Per the Sprint 6.1 spec, multi-UE channel cells must be filtered
+    to ``selective_aggregation='mean_over_target_ue_id'`` and the PF
+    allocator. Verify by extracting the signature points directly and
+    asserting every emitted urban_canyon_multiue point carries the
+    expected allocator string; the lockstep
+    (``allocator=None, selective_aggregation=None``) rows must not
+    leak in.
+    """
+    figures = _import_figures_module()
+    per_attack = figures.load_per_attack_metrics_dir(_FROZEN_RQ1 / "per_attack_metrics")
+    by_key = figures.build_fig_2_signature_points(per_attack)
+    # Walk every (baseline, attack, urban_canyon_multiue) cell that
+    # the builder emitted and assert it carries allocator='pf'. If
+    # the lockstep rows leaked in, their allocator field would be
+    # the empty string (see SignaturePoint construction).
+    n_seen = 0
+    for (baseline, attack, channel), pts in by_key.items():
+        if channel != "urban_canyon_multiue":
+            continue
+        for p in pts:
+            assert p.allocator == "pf", (
+                f"urban_canyon_multiue cell leaked non-PF allocator: "
+                f"baseline={baseline} attack={attack} allocator={p.allocator!r}"
+            )
+            n_seen += 1
+    # Sanity-check we actually exercised the filter (the v1.2 archive
+    # carries selective cells for over_report / under_report /
+    # oscillatory; targeted_tail is a data hole).
+    assert n_seen > 0, (
+        "test_fig_2_urban_canyon_filter exercised zero cells -- "
+        "either the v1.2 archive lost its selective urban_canyon "
+        "shards or the filter is over-aggressive."
+    )
 
 
 # ---------------------------------------------------------------------------

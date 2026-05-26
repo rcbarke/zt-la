@@ -105,9 +105,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Phase 4 paper-figure driver. Renders Fig. 1, Fig. 2, "
-            "Fig. 2 supplementary, and the Phase ASR Analysis Fig. 3 "
-            "from the Sprint 1-5 result tables. Fig. 3(b) and "
-            "Fig. 3(c) are Phase 8 deliverables."
+            "Fig. 3, and Fig. 4 from the Sprint 1-5 result tables. "
+            "Fig. 3(b) and Fig. 3(c) are Phase 8 deliverables."
         )
     )
     parser.add_argument(
@@ -162,11 +161,6 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--skip-fig-2",
         action="store_true",
         help="Do not emit Fig. 2.",
-    )
-    parser.add_argument(
-        "--skip-fig-2-sup",
-        action="store_true",
-        help=("Do not emit the Fig. 2 supplementary (deprecated; superseded by Fig. 3)."),
     )
     parser.add_argument(
         "--skip-fig-3",
@@ -238,24 +232,6 @@ def make_fig_2(
     from attacks.impact.figures import make_fig_2 as _make_fig_2
 
     return _make_fig_2(
-        input_dir=input_dir,
-        output_dir=output_dir,
-        formats=formats,
-    )
-
-
-def make_fig_2_supplementary(
-    *,
-    input_dir: Path,
-    output_dir: Path,
-    formats: tuple[str, ...] = _DEFAULT_FORMATS,
-) -> dict[str, Any]:
-    """Emit the Fig. 2 supplementary (RUE 2x2 grid) into ``output_dir``."""
-    from attacks.impact.figures import (
-        make_fig_2_supplementary as _make_fig_2_supplementary,
-    )
-
-    return _make_fig_2_supplementary(
         input_dir=input_dir,
         output_dir=output_dir,
         formats=formats,
@@ -355,7 +331,6 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     skip_fig_1 = bool(args.skip_fig_1)
     skip_fig_2 = bool(args.skip_fig_2)
-    skip_fig_2_sup = bool(args.skip_fig_2_sup)
     skip_fig_3 = bool(args.skip_fig_3)
     skip_fig_4 = bool(args.skip_fig_4)
 
@@ -411,37 +386,9 @@ def main(argv: list[str] | None = None) -> int:
             }
             n_curves_total += int(r2["n_curves"])
             if not args.quiet:
-                knee_summary = ", ".join(
-                    f"{ch}={k.label}[{k.lower:g},{k.upper:g}]"
-                    for ch, k in r2.get("knees", {}).items()
-                )
                 print(
                     f"[10_make_paper_figures] Fig 2 emitted "
                     f"({r2['n_curves']} curves) -> {output_dir}"
-                )
-                if knee_summary:
-                    print(f"[10_make_paper_figures] Fig 2 knees: {knee_summary}")
-        if not skip_fig_2_sup:
-            try:
-                r2sup = make_fig_2_supplementary(
-                    input_dir=input_dir,
-                    output_dir=output_dir,
-                    formats=formats,
-                )
-            except FileNotFoundError as exc:
-                print(
-                    f"[10_make_paper_figures] missing input for Fig 2 sup: {exc}",
-                    file=sys.stderr,
-                )
-                return 2
-            figures_record["fig_2_supplementary"] = {
-                fmt: {"filename": r2sup["paths"][fmt].name} for fmt in r2sup["paths"]
-            }
-            n_curves_total += int(r2sup["n_curves"])
-            if not args.quiet:
-                print(
-                    f"[10_make_paper_figures] Fig 2 sup emitted "
-                    f"({r2sup['n_curves']} curves) -> {output_dir}"
                 )
         if not skip_fig_3:
             try:
@@ -497,8 +444,6 @@ def main(argv: list[str] | None = None) -> int:
             notes.append("Fig 1 skipped via --skip-fig-1")
         if skip_fig_2:
             notes.append("Fig 2 skipped via --skip-fig-2")
-        if skip_fig_2_sup:
-            notes.append("Fig 2 supplementary skipped via --skip-fig-2-sup")
         if skip_fig_3:
             notes.append("Fig 3 skipped via --skip-fig-3")
         if skip_fig_4:
