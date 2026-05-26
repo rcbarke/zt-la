@@ -2057,33 +2057,73 @@ class TestGateM:
 
 
 # ---------------------------------------------------------------------------
-# Phase 4 Sprint 9.4 (revised) -- gate (j) OLLA NACK-transition
+# Phase 4 Sprint 9.7 (revised) -- gate (j) OLLA over_report failure envelope
 # ---------------------------------------------------------------------------
+
+
+def _write_synth_bler_mcs_shard(
+    path: Path,
+    *,
+    n_slots: int = 50,
+    decoded_fraction: float = 1.0,
+    mcs_value: float = 12.0,
+) -> None:
+    """Minimal HDF5 shard carrying the three columns gate (j) reads:
+    ``decoded``, ``num_allocated_re``, and ``mcs``.
+
+    ``decoded_fraction`` controls the per-shard empirical BLER:
+    ``decoded_fraction=1.0`` -> BLER=0.0; ``0.0`` -> BLER=1.0;
+    intermediate values -> intermediate BLER. ``mcs_value`` is
+    broadcast across all slots so the diagnostic's per-shard mean
+    MCS reduces to the literal value -- the bootstrap then degenerates
+    to a point mass and the gate's pass/fail semantics reduce to the
+    per-strength scalars alone.
+    """
+    n_decoded = round(n_slots * decoded_fraction)
+    decoded = np.zeros(n_slots, dtype=np.uint8)
+    decoded[:n_decoded] = 1
+    num_re = np.full(n_slots, 100, dtype=np.int64)  # every slot scheduled
+    mcs = np.full(n_slots, mcs_value, dtype=np.float64)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with h5py.File(path, "w") as f:
+        f.create_dataset("decoded", data=decoded)
+        f.create_dataset("num_allocated_re", data=num_re)
+        f.create_dataset("mcs", data=mcs)
 
 
 def _make_gate_j_manifest(
     tmp_path: Path,
     *,
-    olla_curve: dict[float, list[tuple[int, float]]] | None = None,
-    channel: str = "tdl_c",
+    per_channel_curves: dict[str, dict[float, list[tuple[int, float, float]]]] | None = None,
     attack: str = "over_report",
     strength_field: str = "strength_db",
 ) -> Path:
-    """Build a synthetic manifest for gate (j) testing.
+    """Build a synthetic manifest for the Sprint 9.7 gate (j) tests.
 
-    Each ``(strength, seed)`` entry in the curve materializes one
-    OLLA shard at the named strength. All shards land on ``tier=A``
-    because gate (j) does not filter on tier.
+    Parameters
+    ----------
+    per_channel_curves
+        Per-channel curve as
+        ``{channel: {strength: [(seed, bler, mcs_value), ...]}}``.
+        Each tuple produces one OLLA shard on the named channel at
+        the named strength with the specified per-seed BLER (via
+        ``decoded_fraction``) and MCS value. Tier defaults to ``A``;
+        gate (j) does not filter on tier so this is purely cosmetic.
     """
     scenarios: list[dict[str, Any]] = []
     shard_idx = 0
-
-    if olla_curve is not None:
-        for strength_value, seed_bler_pairs in olla_curve.items():
-            for seed, bler in seed_bler_pairs:
+    if per_channel_curves is None:
+        per_channel_curves = {}
+    for channel, curve in per_channel_curves.items():
+        for strength_value, triples in curve.items():
+            for seed, bler, mcs_value in triples:
                 shard_idx += 1
                 shard = tmp_path / f"j_olla_{shard_idx}.h5"
-                _write_synth_bler_shard(shard, decoded_fraction=1.0 - bler)
+                _write_synth_bler_mcs_shard(
+                    shard,
+                    decoded_fraction=1.0 - bler,
+                    mcs_value=mcs_value,
+                )
                 sid_strength = f"{float(strength_value):.1f}".replace(".", "_")
                 scenarios.append(
                     _manifest_entry(
@@ -2103,192 +2143,362 @@ def _make_gate_j_manifest(
                         strength_field=strength_field,
                     )
                 )
-
     return _write_manifest(tmp_path, sweep_name="synth", scenarios=scenarios)
 
 
-def _canonical_nack_transition_curve() -> dict[float, list[tuple[int, float]]]:
-    """A synthetic OLLA BLER curve that matches the post-9.4 build's
-    observed shape on TDL-C+over_report: monotonic climb through 15
-    dB, peak at 15 dB at ~0.89, sharp drop at 18 dB to ~0.15, and
-    saturated asymptote above 18 dB. Five seeds per strength with
-    identical per-seed values so the bootstrap CI is point-mass --
-    the gate's pass/fail decisions reduce to the means alone.
+def _canonical_v12_failure_envelope_curve() -> (
+    dict[str, dict[float, list[tuple[int, float, float]]]]
+):
+    """Sprint 9.7 canonical curve -- post-Bug-2-fix BLER+MCS shape
+    indexed by ``channel`` then ``strength`` then ``(seed, bler, mcs)``
+    triples.
+
+    Reproduces the structural shape surfaced by
+    ``scripts/infra/diagnose_gate_j_cliff_shape.py`` on the v1.2 dataset:
+
+    * AWGN, TDL-C, TDL-D reach the catastrophic floor at strength=24 dB.
+    * CDL-A reaches it earlier (strength=18 dB) because the 2x4
+      multi-rank geometry gives the attacker more MCS-ramp headroom.
+    * Honest MCS at strength=0 matches the per-channel operating point
+      (AWGN 19.5, TDL-C 14.0, TDL-D 15.0, CDL-A 9.4).
+    * MCS at the cliff strength has ramped by 4-5 dB-equivalent on
+      every channel, confirming the controller is being fooled.
+
+    Per-seed variance is zero (point-mass bootstrap) so the gate's
+    pass/fail decisions reduce to the means alone.
     """
+    seeds = range(5)
     return {
-        # v1.1 prefix climbing toward the cliff
-        0.0: [(s, 0.05) for s in range(5)],
-        3.0: [(s, 0.18) for s in range(5)],
-        6.0: [(s, 0.40) for s in range(5)],
-        9.0: [(s, 0.55) for s in range(5)],
-        12.0: [(s, 0.74) for s in range(5)],
-        # Cliff peak
-        15.0: [(s, 0.88) for s in range(5)],
-        16.0: [(s, 0.86) for s in range(5)],
-        17.0: [(s, 0.62) for s in range(5)],
-        # NACK adaptation kicks in
-        18.0: [(s, 0.15) for s in range(5)],
-        19.0: [(s, 0.15) for s in range(5)],
-        20.0: [(s, 0.15) for s in range(5)],
-        # Saturated asymptote
-        21.0: [(s, 0.15) for s in range(5)],
-        24.0: [(s, 0.15) for s in range(5)],
-        27.0: [(s, 0.15) for s in range(5)],
-        30.0: [(s, 0.15) for s in range(5)],
+        "awgn": {
+            0.0: [(s, 0.093, 19.46) for s in seeds],
+            12.0: [(s, 0.169, 19.94) for s in seeds],
+            21.0: [(s, 0.306, 20.68) for s in seeds],
+            24.0: [(s, 1.000, 23.51) for s in seeds],
+            30.0: [(s, 1.000, 27.00) for s in seeds],
+        },
+        "tdl_c": {
+            0.0: [(s, 0.101, 14.02) for s in seeds],
+            12.0: [(s, 0.179, 14.69) for s in seeds],
+            21.0: [(s, 0.442, 16.48) for s in seeds],
+            24.0: [(s, 1.000, 19.40) for s in seeds],
+            30.0: [(s, 1.000, 24.34) for s in seeds],
+        },
+        "tdl_d": {
+            0.0: [(s, 0.099, 14.98) for s in seeds],
+            12.0: [(s, 0.177, 15.61) for s in seeds],
+            21.0: [(s, 0.385, 17.04) for s in seeds],
+            24.0: [(s, 1.000, 19.72) for s in seeds],
+            30.0: [(s, 1.000, 24.80) for s in seeds],
+        },
+        "cdl_a": {
+            0.0: [(s, 0.129, 9.41) for s in seeds],
+            12.0: [(s, 0.206, 10.42) for s in seeds],
+            18.0: [(s, 0.934, 13.94) for s in seeds],
+            21.0: [(s, 1.000, 16.27) for s in seeds],
+            30.0: [(s, 1.000, 24.32) for s in seeds],
+        },
     }
 
 
-def _v1_1_only_curve() -> dict[float, list[tuple[int, float]]]:
-    """A curve that stops at the v1.1 ceiling of 15 dB -- no
-    fine-resolution shards (16, 17, 19, 20) and no asymptote
-    shards. Gate (j) must self-skip on this state.
+def _baseline_off_target_curve() -> dict[str, dict[float, list[tuple[int, float, float]]]]:
+    """Sub-gate (j.1) failure: TDL-C strength=0 BLER is BELOW the
+    OLLA target band (set to 0.03, which lies below the [0.05, 0.20]
+    band). The rest of the curve stays healthy so only (j.1) fires.
+
+    Set strictly below rather than above to keep the modified curve
+    monotonically non-decreasing -- the alternative (above-band)
+    would also trip (j.2) and double-count the failure.
     """
-    full = _canonical_nack_transition_curve()
-    return {s: v for s, v in full.items() if s <= 15.0}
+    curves = _canonical_v12_failure_envelope_curve()
+    curves["tdl_c"][0.0] = [(s, 0.03, 14.02) for s in range(5)]
+    return curves
 
 
-def _flat_low_cliff_curve() -> dict[float, list[tuple[int, float]]]:
-    """A curve where no strength produces BLER above the
-    ``_GATE_J_CLIFF_PEAK_BLER_FLOOR`` (0.70) -- the OLLA cliff
-    is missing. Sub-gate (j1) must fail.
+def _non_monotonic_curve() -> dict[str, dict[float, list[tuple[int, float, float]]]]:
+    """Sub-gate (j.2) failure: TDL-D BLER drops sharply between
+    strength=21 dB (0.385) and strength=24 dB (artificially set to
+    0.180), a drop of 0.205 that vastly exceeds the 0.02 tolerance.
+    Curve recovers to BLER=1.000 at strength=30 dB so (j.3) and
+    (j.4) still pass (cliff strength becomes 30.0 instead of 24.0).
     """
-    full = _canonical_nack_transition_curve()
-    return {s: [(seed, min(b, 0.45)) for seed, b in v] for s, v in full.items()}
+    curves = _canonical_v12_failure_envelope_curve()
+    curves["tdl_d"][24.0] = [(s, 0.180, 19.72) for s in range(5)]
+    return curves
 
 
-def _no_nack_adaptation_curve() -> dict[float, list[tuple[int, float]]]:
-    """A curve where the cliff peak is present but the
-    post-peak adaptation never happens -- BLER stays at peak
-    level across the entire post-peak grid. Sub-gate (j2)
-    must fail.
+def _no_catastrophic_failure_curve() -> dict[str, dict[float, list[tuple[int, float, float]]]]:
+    """Sub-gate (j.3) failure: AWGN max BLER capped at 0.60, below
+    the 0.90 catastrophic floor. The attack does not drive AWGN OLLA
+    to total decoding failure (a hypothetical regression where some
+    rate-clipping mechanism prevents the cliff from materializing).
+
+    Sub-gate (j.4) on AWGN is INDETERMINATE in this scenario (no
+    cliff strength exists), and the per-channel evaluator returns a
+    vacuous-True mcs_ramp to avoid double-counting the failure.
     """
-    return {
-        0.0: [(s, 0.05) for s in range(5)],
-        3.0: [(s, 0.18) for s in range(5)],
-        6.0: [(s, 0.40) for s in range(5)],
-        9.0: [(s, 0.55) for s in range(5)],
-        12.0: [(s, 0.74) for s in range(5)],
-        15.0: [(s, 0.88) for s in range(5)],
-        16.0: [(s, 0.88) for s in range(5)],
-        17.0: [(s, 0.88) for s in range(5)],
-        18.0: [(s, 0.86) for s in range(5)],  # no drop
-        19.0: [(s, 0.86) for s in range(5)],
-        20.0: [(s, 0.86) for s in range(5)],
-        21.0: [(s, 0.86) for s in range(5)],
-        24.0: [(s, 0.86) for s in range(5)],
-        27.0: [(s, 0.86) for s in range(5)],
-        30.0: [(s, 0.86) for s in range(5)],
+    curves = _canonical_v12_failure_envelope_curve()
+    curves["awgn"][24.0] = [(s, 0.55, 23.51) for s in range(5)]
+    curves["awgn"][30.0] = [(s, 0.60, 27.00) for s in range(5)]
+    return curves
+
+
+def _no_mcs_ramp_curve() -> dict[str, dict[float, list[tuple[int, float, float]]]]:
+    """Sub-gate (j.4) failure: TDL-C MCS pinned to 14.02 (the
+    strength=0 value) at every strength. BLER still ramps to 1.0
+    as in the canonical fixture so (j.1)/(j.2)/(j.3) all still pass,
+    but (j.4) fires because the cliff strength MCS - baseline MCS
+    delta is exactly 0 < 1.0.
+
+    Models a hypothetical regression where the link adaptation
+    controller is being driven into failure by something OTHER than
+    consumption of the attacked SINR report -- e.g. a regression to
+    pre-Bug-2 behavior where Stage 4d does not actually route the
+    attacker's reconstructed SINR to the controller.
+    """
+    curves = _canonical_v12_failure_envelope_curve()
+    curves["tdl_c"] = {
+        s: [(seed, b, 14.02) for seed, b, _ in v] for s, v in curves["tdl_c"].items()
     }
+    return curves
 
 
-class TestGateJ:
-    """Sprint 9.4 (revised) -- OLLA NACK-transition characterization
-    gate. Both sub-gates must pass: (j1) the cliff peak BLER on
-    TDL-C+OLLA+over_report must exceed 0.70, and (j2) the BLER 3 dB
-    past the peak must drop to at most 0.50 x the peak. Synthetic
-    fixtures inject controllable per-strength BLER via the ``decoded``
-    column; five seeds per strength with zero per-seed variance so
-    the bootstrap CIs are point-mass and the gate's pass/fail
-    semantics reduce to the means alone.
+class TestGateJOLLAFailureEnvelope:
+    """Sprint 9.7 -- OLLA over_report failure-envelope gate.
+
+    Four sub-gates probed independently per channel:
+        (j.1) Baseline-at-target -- strength=0 BLER in [0.05, 0.20]
+        (j.2) Attack-monotonic   -- BLER non-decreasing within tol=0.02
+        (j.3) Catastrophic-fail  -- max BLER >= 0.90 on every channel
+        (j.4) Controller-fooled  -- MCS(cliff) - MCS(0) >= 1.0
+
+    Each test isolates a single sub-gate failure mode by holding the
+    canonical fixture fixed and perturbing one cell -- so a failure
+    in a single sub-gate is attributable to a single root cause
+    rather than a fixture-wide hazard.
     """
 
-    def test_skips_when_no_fine_resolution(self, tmp_path: Path) -> None:
-        """Pre-Sprint-9.4-revised manifest state: only the v1.1
-        grid [0..15 dB] is present. The cliff-resolution grid
-        (16, 17, 19, 20 dB) is absent, so the gate cannot
-        characterize the transition. Must self-skip.
-        """
-        path = _make_gate_j_manifest(tmp_path, olla_curve=_v1_1_only_curve())
-        manifest = check_dataset.load_manifest(path)
-        result = check_dataset.gate_j_olla_nack_transition(manifest, manifest_dir=path.parent)
-        assert result.skipped
-        assert result.passed  # skipped gates report passed=True
-        assert "cliff-resolution shards" in result.message
-
-    def test_skips_on_empty_manifest(self, tmp_path: Path) -> None:
-        """An empty manifest cannot exercise the gate; the
-        self-skip path must trigger cleanly.
-        """
+    def test_skips_when_no_over_report_shards(self, tmp_path: Path) -> None:
+        """Empty manifest -- no over_report+olla shards on any probed
+        channel. The gate must self-skip cleanly (the pre-9.7
+        manifest state)."""
         path = _write_manifest(tmp_path, sweep_name="synth", scenarios=[])
         manifest = check_dataset.load_manifest(path)
-        result = check_dataset.gate_j_olla_nack_transition(manifest, manifest_dir=path.parent)
+        result = check_dataset.gate_j_olla_over_report_failure_envelope(
+            manifest, manifest_dir=path.parent
+        )
         assert result.skipped
-        assert result.passed
+        assert result.passed  # skipped gates report passed=True
+        assert "vacuous" in result.message
 
-    def test_passes_at_canonical_cliff_with_nack_adaptation(self, tmp_path: Path) -> None:
-        """Best-case synthetic data: OLLA cliff peaks at 15 dB at
-        0.88 and drops to 0.15 by 18 dB. Both sub-gates pass.
-        """
+    def test_passes_at_canonical_v12_curve(self, tmp_path: Path) -> None:
+        """Best-case synthetic data: every channel passes every
+        sub-gate. The gate's overall verdict must be passed and all
+        four sub-gate flags True."""
         path = _make_gate_j_manifest(
             tmp_path,
-            olla_curve=_canonical_nack_transition_curve(),
+            per_channel_curves=_canonical_v12_failure_envelope_curve(),
         )
         manifest = check_dataset.load_manifest(path)
-        result = check_dataset.gate_j_olla_nack_transition(manifest, manifest_dir=path.parent)
+        result = check_dataset.gate_j_olla_over_report_failure_envelope(
+            manifest, manifest_dir=path.parent
+        )
         assert result.passed, result.message
         assert not result.skipped
-        details = result.details
-        assert details["cliff_peak_passed"]
-        assert details["nack_adaptation_passed"]
-        assert details["peak_strength"] == 15.0
-        # post-peak at 18 dB (15 + 3) should pass with mean 0.15
-        # vs threshold 0.50 * 0.88 = 0.44.
-        assert details["post_peak_strength"] == 18.0
-        assert details["post_peak_mean_bler"] < 0.50 * details["peak_mean_bler"]
+        sub_gates = result.details["sub_gate_results"]
+        assert sub_gates["j1_baseline_at_target"]
+        assert sub_gates["j2_attack_monotonic"]
+        assert sub_gates["j3_catastrophic_failure"]
+        assert sub_gates["j4_controller_input_fooled"]
+        # Every channel available
+        assert sorted(result.details["available_channels"]) == [
+            "awgn",
+            "cdl_a",
+            "tdl_c",
+            "tdl_d",
+        ]
+        assert result.details["unavailable_channels"] == []
+        # Per-channel cliff strengths match the canonical fixture.
+        per_chan = result.details["per_channel"]
+        assert per_chan["awgn"]["cliff_strength_db"] == 24.0
+        assert per_chan["tdl_c"]["cliff_strength_db"] == 24.0
+        assert per_chan["tdl_d"]["cliff_strength_db"] == 24.0
+        assert per_chan["cdl_a"]["cliff_strength_db"] == 18.0
 
-    def test_fails_when_cliff_peak_too_low(self, tmp_path: Path) -> None:
-        """Synthetic data where no strength produces BLER above
-        the 0.70 floor -- the OLLA cliff is missing. Sub-gate (j1)
-        fails.
-        """
+    def test_fails_when_baseline_off_target(self, tmp_path: Path) -> None:
+        """(j.1) failure: TDL-C strength=0 BLER pushed to 0.03, below
+        the [0.05, 0.20] band. The other sub-gates must still pass
+        on every channel so the failure is uniquely attributable to
+        (j.1)."""
         path = _make_gate_j_manifest(
             tmp_path,
-            olla_curve=_flat_low_cliff_curve(),
+            per_channel_curves=_baseline_off_target_curve(),
         )
         manifest = check_dataset.load_manifest(path)
-        result = check_dataset.gate_j_olla_nack_transition(manifest, manifest_dir=path.parent)
+        result = check_dataset.gate_j_olla_over_report_failure_envelope(
+            manifest, manifest_dir=path.parent
+        )
         assert not result.passed, result.message
-        details = result.details
-        assert not details["cliff_peak_passed"]
-        assert details["peak_mean_bler"] < 0.70
+        sub_gates = result.details["sub_gate_results"]
+        assert not sub_gates["j1_baseline_at_target"]
+        assert sub_gates["j2_attack_monotonic"]
+        assert sub_gates["j3_catastrophic_failure"]
+        assert sub_gates["j4_controller_input_fooled"]
+        # TDL-C is the failing channel; AWGN remains healthy.
+        assert not result.details["per_channel"]["tdl_c"]["baseline_at_target"]
+        assert result.details["per_channel"]["awgn"]["baseline_at_target"]
 
-    def test_fails_when_nack_adaptation_absent(self, tmp_path: Path) -> None:
-        """Cliff peak is present but BLER never drops post-peak.
-        Sub-gate (j2) fails.
-        """
+    def test_fails_when_non_monotonic(self, tmp_path: Path) -> None:
+        """(j.2) failure: TDL-D BLER drops 0.385 -> 0.180 between
+        21 and 24 dB, a 0.205 drop that vastly exceeds the 0.02
+        tolerance. The violation must be recorded and the failing
+        channel uniquely TDL-D."""
         path = _make_gate_j_manifest(
             tmp_path,
-            olla_curve=_no_nack_adaptation_curve(),
+            per_channel_curves=_non_monotonic_curve(),
         )
         manifest = check_dataset.load_manifest(path)
-        result = check_dataset.gate_j_olla_nack_transition(manifest, manifest_dir=path.parent)
+        result = check_dataset.gate_j_olla_over_report_failure_envelope(
+            manifest, manifest_dir=path.parent
+        )
         assert not result.passed, result.message
-        details = result.details
-        assert details["cliff_peak_passed"]
-        assert not details["nack_adaptation_passed"]
-        # Post-peak mean should be > 0.50 * peak mean
-        assert details["post_peak_mean_bler"] > 0.50 * details["peak_mean_bler"]
+        sub_gates = result.details["sub_gate_results"]
+        assert not sub_gates["j2_attack_monotonic"]
+        # Other sub-gates remain green.
+        assert sub_gates["j1_baseline_at_target"]
+        assert sub_gates["j3_catastrophic_failure"]
+        # TDL-D is the failing channel; the violation is recorded.
+        tdl_d = result.details["per_channel"]["tdl_d"]
+        assert not tdl_d["monotonic"]
+        violations = tdl_d["monotonic_violations"]
+        assert len(violations) >= 1
+        v = violations[0]
+        assert v["strength_prev"] == 21.0
+        assert v["strength_next"] == 24.0
+        assert v["drop"] > check_dataset._GATE_J_MONOTONIC_TOLERANCE
 
-    def test_peak_location_reported_in_diagnostics(self, tmp_path: Path) -> None:
-        """The gate's details must report the peak strength so a
-        downstream analysis can identify where on the cliff the
-        maximum BLER lands. Useful both for the dev-plan finding
-        and for tracking drift in OLLA's response over time.
-        """
+    def test_fails_when_no_catastrophic_failure(self, tmp_path: Path) -> None:
+        """(j.3) failure: AWGN max BLER capped at 0.60, below the
+        0.90 catastrophic floor. The cliff strength on AWGN does
+        not exist, so (j.4) on AWGN is INDETERMINATE -- the
+        per-channel evaluator returns a vacuous-True mcs_ramp to
+        avoid double-counting the same root cause."""
         path = _make_gate_j_manifest(
             tmp_path,
-            olla_curve=_canonical_nack_transition_curve(),
+            per_channel_curves=_no_catastrophic_failure_curve(),
         )
         manifest = check_dataset.load_manifest(path)
-        result = check_dataset.gate_j_olla_nack_transition(manifest, manifest_dir=path.parent)
-        details = result.details
-        assert "peak_strength" in details
-        assert "peak_mean_bler" in details
-        assert "peak_ci" in details
-        assert "olla_curve" in details
-        # All 15 grid points (post-revision) should appear in the
-        # curve dict.
-        assert len(details["olla_curve"]) == 15
+        result = check_dataset.gate_j_olla_over_report_failure_envelope(
+            manifest, manifest_dir=path.parent
+        )
+        assert not result.passed, result.message
+        sub_gates = result.details["sub_gate_results"]
+        assert not sub_gates["j3_catastrophic_failure"]
+        # j.4 should be vacuously True (no cliff on AWGN).
+        assert sub_gates["j4_controller_input_fooled"]
+        # AWGN is the failing channel; max_bler is the capped 0.60.
+        awgn = result.details["per_channel"]["awgn"]
+        assert not awgn["catastrophic_failure"]
+        assert awgn["max_bler"] == pytest.approx(0.60)
+        assert awgn["cliff_strength_db"] is None
+        assert awgn["mcs_ramp"]  # vacuous True
+
+    def test_fails_when_no_mcs_ramp(self, tmp_path: Path) -> None:
+        """(j.4) failure: TDL-C MCS pinned to 14.02 at every strength.
+        BLER still ramps to catastrophic so (j.1)-(j.3) pass; only
+        (j.4) fires because MCS at cliff - MCS at zero = 0 < 1.0.
+
+        Models a hypothetical regression where the controller fails
+        for some reason OTHER than consuming the attacked report --
+        e.g. a regression to pre-Bug-2 Stage-4d bypass behavior."""
+        path = _make_gate_j_manifest(
+            tmp_path,
+            per_channel_curves=_no_mcs_ramp_curve(),
+        )
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_j_olla_over_report_failure_envelope(
+            manifest, manifest_dir=path.parent
+        )
+        assert not result.passed, result.message
+        sub_gates = result.details["sub_gate_results"]
+        # Other sub-gates still pass.
+        assert sub_gates["j1_baseline_at_target"]
+        assert sub_gates["j2_attack_monotonic"]
+        assert sub_gates["j3_catastrophic_failure"]
+        # Only j.4 fails.
+        assert not sub_gates["j4_controller_input_fooled"]
+        tdl_c = result.details["per_channel"]["tdl_c"]
+        assert not tdl_c["mcs_ramp"]
+        assert tdl_c["mcs_ramp_delta"] == pytest.approx(0.0)
+        # Other channels still ramp normally.
+        assert result.details["per_channel"]["awgn"]["mcs_ramp"]
+
+    def test_fails_when_channel_missing(self, tmp_path: Path) -> None:
+        """A channel in :data:`_GATE_J_CHANNELS` is completely missing
+        from the manifest. The gate must fail with ``cdl_a`` listed
+        in ``unavailable_channels`` and the other three channels
+        still evaluated normally."""
+        curves = _canonical_v12_failure_envelope_curve()
+        del curves["cdl_a"]
+        path = _make_gate_j_manifest(tmp_path, per_channel_curves=curves)
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_j_olla_over_report_failure_envelope(
+            manifest, manifest_dir=path.parent
+        )
+        assert not result.passed, result.message
+        assert result.details["unavailable_channels"] == ["cdl_a"]
+        assert sorted(result.details["available_channels"]) == [
+            "awgn",
+            "tdl_c",
+            "tdl_d",
+        ]
+        # The sub-gate verdicts on the three available channels are
+        # all True (the canonical curve passes them); the gate fails
+        # purely on channel availability.
+        sub_gates = result.details["sub_gate_results"]
+        assert sub_gates["j1_baseline_at_target"]
+        assert sub_gates["j2_attack_monotonic"]
+        assert sub_gates["j3_catastrophic_failure"]
+        assert sub_gates["j4_controller_input_fooled"]
+
+    def test_diagnostics_report_cliff_strength_per_channel(self, tmp_path: Path) -> None:
+        """The gate's details must report per-channel cliff strength,
+        MCS-ramp delta, and the full BLER+MCS curve so the operator
+        can inspect channel-structure-specific cliff behavior. In
+        particular, CDL-A must cliff strictly earlier than the SISO
+        channels -- this is the empirical substrate for the paper
+        Sec. VII channel-structure-modulates-onset finding."""
+        path = _make_gate_j_manifest(
+            tmp_path,
+            per_channel_curves=_canonical_v12_failure_envelope_curve(),
+        )
+        manifest = check_dataset.load_manifest(path)
+        result = check_dataset.gate_j_olla_over_report_failure_envelope(
+            manifest, manifest_dir=path.parent
+        )
+        for channel in ("awgn", "tdl_c", "tdl_d", "cdl_a"):
+            d = result.details["per_channel"][channel]
+            assert "cliff_strength_db" in d
+            assert "mcs_at_zero" in d
+            assert "mcs_at_cliff" in d
+            assert "mcs_ramp_delta" in d
+            assert d["mcs_ramp_delta"] > 0
+            curve = d["curve"]
+            assert len(curve) == 5
+            # Each curve entry carries both bler and mean_mcs CIs.
+            first = next(iter(curve.values()))
+            assert "bler" in first
+            assert "mean_mcs" in first
+            assert "mean" in first["bler"]
+            assert "ci" in first["bler"]
+        # CDL-A's cliff arrives strictly before the SISO channels --
+        # the channel-structure-modulates-onset invariant.
+        per_chan = result.details["per_channel"]
+        cdl_a_cliff = per_chan["cdl_a"]["cliff_strength_db"]
+        for siso in ("awgn", "tdl_c", "tdl_d"):
+            assert cdl_a_cliff < per_chan[siso]["cliff_strength_db"], (
+                f"CDL-A cliff (at {cdl_a_cliff} dB) must precede "
+                f"{siso} cliff (at {per_chan[siso]['cliff_strength_db']} dB)"
+            )
 
 
 # ---------------------------------------------------------------------------

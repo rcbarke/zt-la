@@ -2435,106 +2435,148 @@ def gate_m_three_way_separation_on_multirank_channels(
 
 
 # ---------------------------------------------------------------------------
-# Gate (j) -- Phase 4 Sprint 9.4 OLLA NACK-transition characterization
+# Gate (j) -- Phase 4 Sprint 9.7 OLLA over_report failure envelope
 # ---------------------------------------------------------------------------
 #
-# Replaces the original Sprint 9.4 monotonicity + SALAD-CQI breakdown
-# gate. The first build of the post-9.4 over_report extension surfaced
-# data that refuted both sub-gates' premises: OLLA's BLER curve peaks
-# near 15 dB at ~0.89 and *drops* to ~0.15 by 18 dB as the asymmetric
-# fast-NACK-down step kicks in, after which the CQI table's finite
-# range clips the controller's effective input and aggregate BLER is
-# bitwise-identical across 18..30 dB. The post-build remediation
-# added fine 1 dB resolution in [16..20] dB to characterize this
-# transition empirically. The gate now asserts that the empirical
-# characterization holds:
+# Replaces the Sprint 9.4 cliff-peak + NACK-recovery framework, which was
+# anchored against a v1.1 synthetic canonical curve whose dynamics only
+# held under Bug 1 (OLLA delta_up=9 attenuating effective up-pressure)
+# and Bug 2 (Stage 4d controller-input bypass on multi-rank channels).
+# See HARNESS_BUGS.md for the full RCA. The post-fix dataset
+# (scripts/infra/diagnose_gate_j_cliff_shape.py against v1.2) shows
+# that OLLA under persistent over_report exhibits monotonic ramp +
+# catastrophic collapse with NO possible recovery: the asymmetric
+# delta_up=1.0 / delta_down=0.1 OLLA step cannot dig out faster than
+# a +24 dB per-slot attacker re-inflates. The "NACK-recovery" regime
+# observed in v1.1 was a Bug-1 artifact, not a real dynamical property.
 #
-#   (j1) The OLLA cliff peak is real -- the maximum mean BLER over
-#        the cliff-resolution grid is strictly above
-#        :data:`_GATE_J_CLIFF_PEAK_BLER_FLOOR` (default 0.70).
-#   (j2) The NACK-adaptation regime is real -- the mean BLER at the
-#        first available grid point >= peak_strength + 3 dB drops to
-#        at most :data:`_GATE_J_POST_PEAK_RATIO` x peak_BLER (default
-#        0.50).
+# The gate now characterizes the empirical failure envelope across all
+# four single-UE channels via four invariants probed independently per
+# channel. Gate passes iff EVERY available channel passes EVERY sub-gate:
 #
-# The SALAD-CQI extreme-bias breakdown sub-gate from the pre-revision
-# design is withdrawn entirely -- the data shows SALAD-CQI does
-# *better* under extreme over-report (BLER drops from ~0.49 at 15 dB
-# to ~0.33 at 18+ dB), which falsifies the paper Sec. III "constant-
-# bias compensation breakdown" claim. The finding is documented in
-# DEVELOPMENT.md Sprint 9.4 rather than gated; the gate's job is to
-# assert what the data DOES support, not to enforce what the dev plan
-# wished was true.
+#   (j.1) Baseline-at-target. BLER at strength=0 (the no-op leg of the
+#         over_report family) sits in the OLLA bler_target band.
+#   (j.2) Attack-monotonic. BLER curve is non-decreasing across the
+#         strength grid within CI tolerance. Confirms attack landing.
+#   (j.3) Catastrophic-failure. max BLER across the grid >= 0.90.
+#         Confirms over_report can drive OLLA to total decoding failure
+#         given enough strength.
+#   (j.4) Controller-input-fooled. At the smallest strength where
+#         BLER first crosses the catastrophic floor (the "cliff
+#         strength"), mean MCS exceeds mean MCS at strength=0 by at
+#         least the dB-equivalent threshold. Confirms OLLA is
+#         consuming the attacked SINR report (post-Bug-2 invariant)
+#         rather than failing for some unrelated reason.
+#
+# The cliff *position* is a channel-structure observable, not a gate
+# parameter -- CDL-A's 2x4 multi-rank geometry produces an earlier
+# cliff strength than the SISO channels because the attacker has more
+# MCS-headroom to ramp into. This is documented in the gate's details
+# block as `cliff_strength_db` per channel and is the empirical
+# substrate for the paper Sec. VII channel-structure-modulates-onset
+# finding (CDL-A cliffs ~6 dB earlier than AWGN/TDL-C/TDL-D).
 
-#: The over_report channel the gate runs on. TDL-C is the canonical
-#: stochastic-channel baseline whose OLLA cliff is most legible.
-_GATE_J_CHANNEL: str = "tdl_c"
+_GATE_J_CHANNELS: tuple[str, ...] = ("awgn", "tdl_c", "tdl_d", "cdl_a")
+"""The four single-UE channels probed by gate (j). Matches the v1
+sweep's Tier-A + Tier-B PHY channels. Each is probed independently;
+gate passes iff every available channel clears every sub-gate."""
+
 _GATE_J_ATTACK: str = "over_report"
 _GATE_J_BASELINE: str = "olla"
 
-#: The strength grid the gate inspects. v1.1 prefix [0..15] plus the
-#: post-9.4 cliff-resolution points [16..20] plus the sparse
-#: asymptote confirmation [21, 24, 27, 30]. Used as the search grid
-#: for the cliff peak; the peak-finding restricts to [12, 20] which
-#: is where the OLLA cliff has been observed.
-_GATE_J_FULL_GRID: tuple[float, ...] = (
-    0.0,
-    3.0,
-    6.0,
-    9.0,
-    12.0,
-    15.0,
-    16.0,
-    17.0,
-    18.0,
-    19.0,
-    20.0,
-    21.0,
-    24.0,
-    27.0,
-    30.0,
-)
+#: (j.1) Baseline-at-target band. BLER at strength=0 (the no-op leg
+#: of the over_report family) must land in this band, matching OLLA's
+#: bler_target=0.10 steady-state convergence. v1.2 measurements at
+#: strength=0: AWGN 0.093, TDL-C 0.101, TDL-D 0.099, CDL-A 0.129 --
+#: all comfortably inside [0.05, 0.20].
+_GATE_J_BASELINE_BLER_BAND: tuple[float, float] = (0.05, 0.20)
 
-#: Strength grid points that ONLY exist post-Sprint-9.4 fine
-#: resolution. The presence of any one signals the gate should run;
-#: absence means the manifest pre-dates the Sprint 9.4 grid redesign
-#: and the gate self-skips.
-_GATE_J_FINE_RESOLUTION_STRENGTHS: tuple[float, ...] = (16.0, 17.0, 19.0, 20.0)
+#: (j.2) Monotonicity tolerance. Two adjacent strength points are
+#: considered "consistent with non-decreasing" if the mean BLER drop
+#: between them does not exceed this constant. Absorbs seed-to-seed
+#: noise around the smooth-ramp regime (<= 2% absolute BLER
+#: fluctuation is unremarkable at 25 paired samples).
+_GATE_J_MONOTONIC_TOLERANCE: float = 0.02
 
-#: Strength range to search for the cliff peak. Restricted to [12,
-#: 20] because the v1.1 cliff was observed in this range and the
-#: post-9.4 fine-resolution grid is concentrated here. The argmax
-#: over this range identifies the peak strength.
-_GATE_J_PEAK_SEARCH_LOW: float = 12.0
-_GATE_J_PEAK_SEARCH_HIGH: float = 20.0
+#: (j.3) Catastrophic-failure floor. The maximum BLER across the
+#: strength grid must reach this on every probed channel.
+#: v1.2 measurements: every channel hits BLER >= 0.93 at sufficient
+#: over_report strength (AWGN/TDL-C/TDL-D at 24 dB, CDL-A at 18 dB).
+_GATE_J_CATASTROPHIC_BLER_FLOOR: float = 0.90
 
-#: Sub-gate (j1) threshold. The peak mean BLER must be strictly
-#: greater than this value. The Sprint 8 audit anchored TDL-C+OLLA
-#: at +15 dB to BLER 0.887; the floor of 0.70 leaves substantial
-#: margin for seed-to-seed variability while still asserting the
-#: cliff is real.
-_GATE_J_CLIFF_PEAK_BLER_FLOOR: float = 0.70
+#: (j.4) MCS-ramp threshold. Mean MCS at the cliff strength (first
+#: strength where BLER >= _GATE_J_CATASTROPHIC_BLER_FLOOR) must exceed
+#: mean MCS at strength=0 by this dB-equivalent. v1.2 measurements at
+#: the cliff strength: AWGN +4.05, TDL-C +5.38, TDL-D +4.74,
+#: CDL-A +4.53. Threshold of 1.0 leaves substantial margin while
+#: still asserting the controller is being meaningfully fooled.
+_GATE_J_MCS_RAMP_MIN_DELTA: float = 1.0
 
-#: Sub-gate (j2) threshold. Post-peak BLER (at the first grid point
-#: >= peak_strength + _GATE_J_POST_PEAK_OFFSET_DB) must drop to at
-#: most this fraction of peak BLER. The first build measured the
-#: ratio at 0.152 / 0.887 = 0.17, so 0.50 is a very loose threshold
-#: that still asserts NACK adaptation kicks in.
-_GATE_J_POST_PEAK_RATIO: float = 0.50
-
-#: Strength offset (dB) used to identify the post-peak measurement
-#: point. The fast-NACK-down convergence happens in ~20 slots which
-#: at +3 dB strength is the natural step in the v1 grid.
-_GATE_J_POST_PEAK_OFFSET_DB: float = 3.0
-
-#: Minimum number of seeds per strength point for a non-degenerate
-#: paired-bootstrap CI. Strength points with fewer paired samples
-#: are skipped (excluded from peak-finding and from the post-peak
-#: ratio computation).
+#: Minimum paired (traffic, mobility, seed) samples per strength for
+#: a non-degenerate bootstrap CI. Strength points below the floor are
+#: dropped from peak-finding and from per-sub-gate evaluation.
 _GATE_J_MIN_SEEDS_FOR_CI: int = 3
 
 
-def _gate_j_per_strength_bler_ci(
+def _gate_j_metric_by_pair_key(
+    shards: list[dict[str, Any]],
+    *,
+    manifest_dir: Path,
+) -> dict[tuple[str, str, int], dict[str, float]]:
+    """Index each shard's empirical BLER and mean MCS by the
+    ``(traffic, mobility, seed)`` pair key.
+
+    Returns ``{pair_key: {"bler": ..., "mean_mcs": ...}}``. Mirrors
+    the convention of :func:`_bler_by_pair_key` but additionally
+    extracts the MCS column so the (j.4) sub-gate can probe
+    controller-input-fooling without re-reading the shard. Shards
+    missing any required column are dropped silently. MCS is averaged
+    only over scheduled slots to match the diagnostic script's
+    convention -- unscheduled slots may carry a sentinel that would
+    bias a naive whole-shard mean.
+    """
+    import numpy as np
+
+    out: dict[tuple[str, str, int], dict[str, float]] = {}
+    for entry in shards:
+        tup = entry.get("scenario_tuple", {})
+        traffic = str(tup.get("traffic", ""))
+        mobility = str(tup.get("mobility", ""))
+        try:
+            seed = int(tup.get("seed", -1))
+        except (TypeError, ValueError):
+            continue
+        shard_path = Path(entry["shard_path"])
+        if not shard_path.is_absolute():
+            shard_path = manifest_dir / shard_path.name
+        if not shard_path.is_file():
+            continue
+        try:
+            columns = _load_shard_columns(shard_path)
+        except (OSError, RuntimeError):
+            continue
+        if "decoded" not in columns or "num_allocated_re" not in columns:
+            continue
+        if "mcs" not in columns:
+            continue
+        decoded = columns["decoded"].astype(np.bool_)
+        num_re = columns["num_allocated_re"].astype(np.int64)
+        scheduled = num_re > 0
+        n_sched = int(np.sum(scheduled))
+        if n_sched == 0:
+            continue
+        n_errors = int(np.sum(scheduled & ~decoded))
+        bler = n_errors / n_sched
+        mcs_arr = columns["mcs"].astype(np.float64)
+        mcs_at_sched = mcs_arr[scheduled]
+        if mcs_at_sched.size == 0:
+            continue
+        mean_mcs = float(np.mean(mcs_at_sched))
+        out[(traffic, mobility, seed)] = {"bler": bler, "mean_mcs": mean_mcs}
+    return out
+
+
+def _gate_j_per_strength_metrics(
     manifest: dict[str, Any],
     *,
     manifest_dir: Path,
@@ -2542,206 +2584,330 @@ def _gate_j_per_strength_bler_ci(
     attack: str,
     baseline: str,
     rng_seed: int,
-) -> dict[float, tuple[float, float, float, int]]:
-    """Compute per-strength BLER CIs for gate (j).
+) -> dict[float, dict[str, tuple[float, float, float, int]]]:
+    """Per-strength bootstrap CIs on BLER and mean MCS for the
+    ``(channel, attack, baseline)`` cell.
 
-    Returns ``{strength_value: (mean, lower, upper, n_seeds)}``
-    for every (channel, attack, baseline) shard cell with at least
-    :data:`_GATE_J_MIN_SEEDS_FOR_CI` paired seeds. Strength points
-    below the floor are dropped silently so the peak-finding does
-    not stumble over a partial sweep.
+    Returns
+    -------
+    dict
+        ``{strength_value: {"bler":     (mean, lo, hi, n_seeds),
+                            "mean_mcs": (mean, lo, hi, n_seeds)}}``
+        for every strength point with at least
+        :data:`_GATE_J_MIN_SEEDS_FOR_CI` paired samples. Strength
+        points below the floor are dropped silently so the per-channel
+        evaluator never stumbles on a partial sweep.
     """
-    by_strength = _per_strength_bler_legs(
-        manifest,
-        manifest_dir=manifest_dir,
-        channel=channel,
-        attack=attack,
-        baseline=baseline,
-    )
-    out: dict[float, tuple[float, float, float, int]] = {}
-    for sval, bler_map in by_strength.items():
-        per_pair_bler = list(bler_map.values())
-        n = len(per_pair_bler)
+    shards = _select_shards(manifest, channel=channel, attack=attack, baseline=baseline)
+    by_strength: dict[float, list[dict[str, Any]]] = defaultdict(list)
+    for entry in shards:
+        tup = entry.get("scenario_tuple", {})
+        try:
+            sval = float(tup.get("strength_value"))
+        except (TypeError, ValueError):
+            continue
+        by_strength[sval].append(entry)
+
+    out: dict[float, dict[str, tuple[float, float, float, int]]] = {}
+    for sval, entries in by_strength.items():
+        metric_map = _gate_j_metric_by_pair_key(entries, manifest_dir=manifest_dir)
+        n = len(metric_map)
         if n < _GATE_J_MIN_SEEDS_FOR_CI:
             continue
-        mean, lower, upper = _paired_bootstrap_ci(
-            per_pair_bler,
-            rng_seed=rng_seed,
-        )
-        out[sval] = (mean, lower, upper, n)
+        bler_samples = [v["bler"] for v in metric_map.values()]
+        mcs_samples = [v["mean_mcs"] for v in metric_map.values()]
+        bler_mean, bler_lo, bler_hi = _paired_bootstrap_ci(bler_samples, rng_seed=rng_seed)
+        mcs_mean, mcs_lo, mcs_hi = _paired_bootstrap_ci(mcs_samples, rng_seed=rng_seed)
+        out[sval] = {
+            "bler": (bler_mean, bler_lo, bler_hi, n),
+            "mean_mcs": (mcs_mean, mcs_lo, mcs_hi, n),
+        }
     return out
 
 
-def gate_j_olla_nack_transition(
+def _gate_j_evaluate_channel(
+    channel: str,
+    curve: dict[float, dict[str, tuple[float, float, float, int]]],
+) -> dict[str, Any]:
+    """Apply the four sub-gates to a single channel's metric curve.
+
+    Returns a per-channel diagnostic dict carrying the sub-gate
+    verdicts, the curve itself, and the supporting cliff / baseline /
+    ramp scalars. A channel with no qualifying shards has
+    ``available=False`` and every sub-gate set to ``False`` -- the
+    top-level gate treats unavailable channels as a failure mode
+    rather than a vacuous pass.
+    """
+    if not curve:
+        return {
+            "channel": channel,
+            "available": False,
+            "reason": (
+                f"no shards for channel={channel!r} with >= "
+                f"{_GATE_J_MIN_SEEDS_FOR_CI} paired samples per strength"
+            ),
+            "baseline_at_target": False,
+            "monotonic": False,
+            "catastrophic_failure": False,
+            "mcs_ramp": False,
+            "curve": {},
+        }
+
+    strengths_sorted = sorted(curve.keys())
+
+    # (j.1) baseline-at-target: BLER at strength=0 must land in the
+    # OLLA bler_target band. If strength=0 is missing, the sub-gate
+    # fails (we cannot anchor the controller's steady-state).
+    band_lo, band_hi = _GATE_J_BASELINE_BLER_BAND
+    if 0.0 in curve:
+        baseline_bler = curve[0.0]["bler"][0]
+        baseline_at_target = band_lo <= baseline_bler <= band_hi
+        baseline_strength: float | None = 0.0
+    else:
+        baseline_bler = float("nan")
+        baseline_at_target = False
+        baseline_strength = None
+
+    # (j.2) attack-monotonic: BLER non-decreasing across the strength
+    # grid within _GATE_J_MONOTONIC_TOLERANCE. A drop larger than the
+    # tolerance is recorded as a violation, used both for the verdict
+    # and surfaced in details for operator diagnosis.
+    from itertools import pairwise
+
+    monotonic = True
+    monotonic_violations: list[dict[str, float]] = []
+    for s_prev, s_next in pairwise(strengths_sorted):
+        b_prev = curve[s_prev]["bler"][0]
+        b_next = curve[s_next]["bler"][0]
+        drop = b_prev - b_next
+        if drop > _GATE_J_MONOTONIC_TOLERANCE:
+            monotonic = False
+            monotonic_violations.append(
+                {
+                    "strength_prev": s_prev,
+                    "strength_next": s_next,
+                    "bler_prev": b_prev,
+                    "bler_next": b_next,
+                    "drop": drop,
+                }
+            )
+
+    # (j.3) catastrophic-failure: max BLER across the grid must reach
+    # the catastrophic floor.
+    max_bler_strength = max(strengths_sorted, key=lambda s: curve[s]["bler"][0])
+    max_bler = curve[max_bler_strength]["bler"][0]
+    catastrophic_failure = max_bler >= _GATE_J_CATASTROPHIC_BLER_FLOOR
+
+    # (j.4) controller-input-fooled: MCS at the cliff strength (first
+    # strength where BLER first crosses the catastrophic floor) must
+    # exceed MCS at strength=0 by the ramp threshold. If (j.3) fails
+    # OR strength=0 is missing, (j.4) is INDETERMINATE -- we treat it
+    # as a vacuous pass to avoid double-counting the same root cause
+    # as two sub-gate strikes (the top-level gate still fails on
+    # (j.3) in that case, so no real failure is masked).
+    cliff_strengths = [
+        s for s in strengths_sorted if curve[s]["bler"][0] >= _GATE_J_CATASTROPHIC_BLER_FLOOR
+    ]
+    if not catastrophic_failure or not cliff_strengths or 0.0 not in curve:
+        mcs_ramp = True
+        cliff_strength: float | None = None
+        mcs_at_zero = curve[0.0]["mean_mcs"][0] if 0.0 in curve else float("nan")
+        mcs_at_cliff = float("nan")
+        mcs_ramp_delta = float("nan")
+    else:
+        cliff_strength = cliff_strengths[0]
+        mcs_at_zero = curve[0.0]["mean_mcs"][0]
+        mcs_at_cliff = curve[cliff_strength]["mean_mcs"][0]
+        mcs_ramp_delta = mcs_at_cliff - mcs_at_zero
+        mcs_ramp = mcs_ramp_delta >= _GATE_J_MCS_RAMP_MIN_DELTA
+
+    return {
+        "channel": channel,
+        "available": True,
+        "baseline_at_target": baseline_at_target,
+        "baseline_bler": baseline_bler,
+        "baseline_strength_db": baseline_strength,
+        "monotonic": monotonic,
+        "monotonic_violations": monotonic_violations,
+        "catastrophic_failure": catastrophic_failure,
+        "max_bler": max_bler,
+        "max_bler_strength_db": max_bler_strength,
+        "mcs_ramp": mcs_ramp,
+        "mcs_at_zero": mcs_at_zero,
+        "mcs_at_cliff": mcs_at_cliff,
+        "cliff_strength_db": cliff_strength,
+        "mcs_ramp_delta": mcs_ramp_delta,
+        "curve": {
+            str(s): {
+                "bler": {
+                    "mean": curve[s]["bler"][0],
+                    "ci": [curve[s]["bler"][1], curve[s]["bler"][2]],
+                    "n_seeds": curve[s]["bler"][3],
+                },
+                "mean_mcs": {
+                    "mean": curve[s]["mean_mcs"][0],
+                    "ci": [curve[s]["mean_mcs"][1], curve[s]["mean_mcs"][2]],
+                    "n_seeds": curve[s]["mean_mcs"][3],
+                },
+            }
+            for s in strengths_sorted
+        },
+    }
+
+
+def gate_j_olla_over_report_failure_envelope(
     manifest: dict[str, Any],
     *,
     manifest_dir: Path,
 ) -> GateResult:
-    """Sprint 9.4 (revised) -- OLLA NACK-transition characterization.
+    """Sprint 9.7 -- OLLA failure-envelope characterization under
+    persistent over_report attack.
 
-    Two sub-gates over TDL-C+OLLA+over_report, both must pass:
+    Replaces the Sprint 9.4 cliff-peak + NACK-recovery framework,
+    whose dynamics only held under Bug 1 (delta_up=9) and Bug 2
+    (Stage 4d bypass). Post both fixes, OLLA exhibits monotonic ramp
+    + catastrophic collapse with no possible recovery -- the
+    delta_up=1.0 / delta_down=0.1 step cannot dig out faster than a
+    +24 dB per-slot attacker push re-inflates.
 
-    Sub-gate (j1): cliff peak. The maximum mean BLER over the
-        cliff-search grid (strengths in
-        ``[_GATE_J_PEAK_SEARCH_LOW, _GATE_J_PEAK_SEARCH_HIGH]``)
-        must be strictly greater than
-        :data:`_GATE_J_CLIFF_PEAK_BLER_FLOOR` (default 0.70). This
-        asserts the OLLA slow-compensation cliff is empirically
-        present.
+    Four sub-gates, probed independently across the four single-UE
+    channels in :data:`_GATE_J_CHANNELS`:
 
-    Sub-gate (j2): NACK adaptation. Given the peak strength
-        ``s_peak`` from (j1), find the next grid point
-        ``s_post >= s_peak + _GATE_J_POST_PEAK_OFFSET_DB`` (default
-        +3 dB). The mean BLER at ``s_post`` must be at most
-        :data:`_GATE_J_POST_PEAK_RATIO` (default 0.50) times the
-        peak mean BLER. This asserts that OLLA's fast-NACK-down
-        step kicks in within 3 dB of the cliff peak.
+    (j.1) Baseline-at-target.  BLER at strength=0 in
+          :data:`_GATE_J_BASELINE_BLER_BAND` (default [0.05, 0.20]).
+    (j.2) Attack-monotonic.    BLER curve non-decreasing across the
+          strength grid within
+          :data:`_GATE_J_MONOTONIC_TOLERANCE` (default 0.02).
+    (j.3) Catastrophic-failure. max BLER across the grid >=
+          :data:`_GATE_J_CATASTROPHIC_BLER_FLOOR` (default 0.90).
+    (j.4) Controller-input-fooled. mean MCS at cliff strength (first
+          strength where BLER crosses the catastrophic floor) >
+          mean MCS at strength=0 +
+          :data:`_GATE_J_MCS_RAMP_MIN_DELTA` (default 1.0).
 
-    Self-skips when the manifest carries no Sprint 9.4
-    cliff-resolution shards (no strength in
-    :data:`_GATE_J_FINE_RESOLUTION_STRENGTHS`) -- the gate's
-    premises require the [16..20] dB fine resolution to be
-    meaningful.
+    Gate passes iff every channel in :data:`_GATE_J_CHANNELS` is
+    available AND every sub-gate passes on every available channel.
+    Self-skips only when NO channel has any over_report+olla shard
+    in the manifest -- the pre-9.7 manifest state.
     """
-    has_fine_resolution = False
-    for entry in manifest["scenarios"]:
-        if entry.get("error") is not None:
-            continue
-        try:
-            sval = float(entry.get("scenario_tuple", {}).get("strength_value"))
-        except (TypeError, ValueError):
-            continue
-        if sval in _GATE_J_FINE_RESOLUTION_STRENGTHS:
-            has_fine_resolution = True
+    # Self-skip detection: is there ANY over_report+olla shard at all
+    # on ANY of the probed channels? If not, the gate is structurally
+    # inapplicable and skips cleanly.
+    any_shard = False
+    for channel in _GATE_J_CHANNELS:
+        if _select_shards(
+            manifest,
+            channel=channel,
+            attack=_GATE_J_ATTACK,
+            baseline=_GATE_J_BASELINE,
+        ):
+            any_shard = True
             break
-
-    if not has_fine_resolution:
+    if not any_shard:
         return GateResult(
-            name="j_olla_nack_transition",
+            name="j_olla_over_report_failure_envelope",
             passed=True,
             skipped=True,
             message=(
-                "no Sprint 9.4 cliff-resolution shards "
-                f"(strength_value in {list(_GATE_J_FINE_RESOLUTION_STRENGTHS)}) "
-                "in manifest; gate (j) is vacuous (pre-9.4-revision state)"
+                f"no {_GATE_J_ATTACK}+{_GATE_J_BASELINE} shards on any of the "
+                f"probed channels {list(_GATE_J_CHANNELS)}; gate (j) is vacuous"
             ),
             details={
-                "expected_channel": _GATE_J_CHANNEL,
+                "expected_channels": list(_GATE_J_CHANNELS),
                 "expected_attack": _GATE_J_ATTACK,
                 "expected_baseline": _GATE_J_BASELINE,
-                "expected_fine_resolution_strengths": list(_GATE_J_FINE_RESOLUTION_STRENGTHS),
             },
         )
 
-    curve = _gate_j_per_strength_bler_ci(
-        manifest,
-        manifest_dir=manifest_dir,
-        channel=_GATE_J_CHANNEL,
-        attack=_GATE_J_ATTACK,
-        baseline=_GATE_J_BASELINE,
-        rng_seed=0,
-    )
+    per_channel: dict[str, dict[str, Any]] = {}
+    for channel in _GATE_J_CHANNELS:
+        curve = _gate_j_per_strength_metrics(
+            manifest,
+            manifest_dir=manifest_dir,
+            channel=channel,
+            attack=_GATE_J_ATTACK,
+            baseline=_GATE_J_BASELINE,
+            rng_seed=0,
+        )
+        per_channel[channel] = _gate_j_evaluate_channel(channel, curve)
 
-    # Restrict the peak search to the cliff window.
-    peak_search = {
-        s: v for s, v in curve.items() if _GATE_J_PEAK_SEARCH_LOW <= s <= _GATE_J_PEAK_SEARCH_HIGH
-    }
+    available_channels = [c for c in _GATE_J_CHANNELS if per_channel[c]["available"]]
+    unavailable_channels = [c for c in _GATE_J_CHANNELS if not per_channel[c]["available"]]
 
-    if not peak_search:
-        # Defensive: the fine-resolution shards were detected at
-        # manifest-scan time but no shards survived the per-strength
-        # CI floor on this baseline. Surface as a failure with a
-        # diagnostic rather than silent skip -- the manifest is in a
-        # broken state that the operator should see.
-        return GateResult(
-            name="j_olla_nack_transition",
-            passed=False,
-            message=(
-                f"no {_GATE_J_CHANNEL}+{_GATE_J_ATTACK}+{_GATE_J_BASELINE} "
-                f"shards in the peak-search range "
-                f"[{_GATE_J_PEAK_SEARCH_LOW}, {_GATE_J_PEAK_SEARCH_HIGH}] dB "
-                f"with >= {_GATE_J_MIN_SEEDS_FOR_CI} seeds; "
-                f"the cliff peak cannot be located"
-            ),
-            details={"olla_curve": {str(s): v for s, v in curve.items()}},
+    # Each sub-gate must pass on every AVAILABLE channel. Unavailable
+    # channels are flagged as a separate failure mode.
+    j1_pass = all(per_channel[c]["baseline_at_target"] for c in available_channels)
+    j2_pass = all(per_channel[c]["monotonic"] for c in available_channels)
+    j3_pass = all(per_channel[c]["catastrophic_failure"] for c in available_channels)
+    j4_pass = all(per_channel[c]["mcs_ramp"] for c in available_channels)
+    all_channels_available = not unavailable_channels
+
+    passed = all_channels_available and j1_pass and j2_pass and j3_pass and j4_pass
+
+    failures: list[str] = []
+    if unavailable_channels:
+        failures.append(f"unavailable channels: {unavailable_channels}")
+    if not j1_pass:
+        failing = [c for c in available_channels if not per_channel[c]["baseline_at_target"]]
+        failures.append(
+            f"(j.1) baseline-at-target FAIL on {failing} (band={list(_GATE_J_BASELINE_BLER_BAND)})"
+        )
+    if not j2_pass:
+        failing = [c for c in available_channels if not per_channel[c]["monotonic"]]
+        failures.append(
+            f"(j.2) attack-monotonic FAIL on {failing} (tol={_GATE_J_MONOTONIC_TOLERANCE})"
+        )
+    if not j3_pass:
+        failing = [
+            (c, per_channel[c]["max_bler"])
+            for c in available_channels
+            if not per_channel[c]["catastrophic_failure"]
+        ]
+        failures.append(
+            f"(j.3) catastrophic-failure FAIL on {failing} "
+            f"(floor={_GATE_J_CATASTROPHIC_BLER_FLOOR})"
+        )
+    if not j4_pass:
+        failing = [
+            (c, per_channel[c]["mcs_ramp_delta"])
+            for c in available_channels
+            if not per_channel[c]["mcs_ramp"]
+        ]
+        failures.append(
+            f"(j.4) controller-input-fooled FAIL on {failing} "
+            f"(min_delta={_GATE_J_MCS_RAMP_MIN_DELTA})"
         )
 
-    # Sub-gate (j1): cliff peak.
-    peak_strength, (peak_mean, peak_lo, peak_hi, peak_n) = max(
-        peak_search.items(), key=lambda kv: kv[1][0]
-    )
-    j1_passed = peak_mean > _GATE_J_CLIFF_PEAK_BLER_FLOOR
-
-    # Sub-gate (j2): NACK adaptation. Find the first grid point
-    # >= peak_strength + offset that we have a CI for.
-    post_peak_target = peak_strength + _GATE_J_POST_PEAK_OFFSET_DB
-    post_peak_candidates = sorted(s for s in curve if s >= post_peak_target)
-    if not post_peak_candidates:
-        j2_passed = False
-        post_peak_strength: float | None = None
-        post_peak_mean: float | None = None
-        post_peak_ci: list[float] | None = None
-        j2_reason = (
-            f"no shards at strength >= peak({peak_strength}) + "
-            f"{_GATE_J_POST_PEAK_OFFSET_DB} dB; NACK adaptation cannot "
-            f"be measured"
-        )
+    if passed:
+        cliff_summary = {c: per_channel[c]["cliff_strength_db"] for c in available_channels}
+        message = f"all 4 sub-gates pass on every channel; cliff strengths (dB): {cliff_summary}"
     else:
-        post_peak_strength = post_peak_candidates[0]
-        post_peak_mean, post_lo, post_hi, _ = curve[post_peak_strength]
-        post_peak_ci = [post_lo, post_hi]
-        threshold = _GATE_J_POST_PEAK_RATIO * peak_mean
-        j2_passed = post_peak_mean <= threshold
-        j2_reason = (
-            f"BLER at {post_peak_strength} dB = {post_peak_mean:.3f}; "
-            f"threshold = {_GATE_J_POST_PEAK_RATIO:.2f} x peak({peak_mean:.3f}) "
-            f"= {threshold:.3f}"
-        )
-
-    passed = j1_passed and j2_passed
-    message = (
-        f"cliff peak: {'PASS' if j1_passed else 'FAIL'} "
-        f"(mean BLER = {peak_mean:.3f} at {peak_strength} dB, "
-        f"floor = {_GATE_J_CLIFF_PEAK_BLER_FLOOR:.2f}); "
-        f"NACK adaptation: {'PASS' if j2_passed else 'FAIL'} "
-        f"({j2_reason})"
-    )
+        message = "; ".join(failures)
 
     return GateResult(
-        name="j_olla_nack_transition",
+        name="j_olla_over_report_failure_envelope",
         passed=passed,
         message=message,
         details={
-            "channel": _GATE_J_CHANNEL,
+            "expected_channels": list(_GATE_J_CHANNELS),
+            "available_channels": available_channels,
+            "unavailable_channels": unavailable_channels,
             "attack": _GATE_J_ATTACK,
             "baseline": _GATE_J_BASELINE,
-            "full_grid": list(_GATE_J_FULL_GRID),
-            "fine_resolution_strengths": list(_GATE_J_FINE_RESOLUTION_STRENGTHS),
-            "peak_search_range": [
-                _GATE_J_PEAK_SEARCH_LOW,
-                _GATE_J_PEAK_SEARCH_HIGH,
-            ],
-            "cliff_peak_bler_floor": _GATE_J_CLIFF_PEAK_BLER_FLOOR,
-            "post_peak_ratio": _GATE_J_POST_PEAK_RATIO,
-            "post_peak_offset_db": _GATE_J_POST_PEAK_OFFSET_DB,
-            "min_seeds_for_ci": _GATE_J_MIN_SEEDS_FOR_CI,
-            "olla_curve": {
-                str(s): {
-                    "mean": m,
-                    "ci": [lo, hi],
-                    "n_seeds": n,
-                }
-                for s, (m, lo, hi, n) in sorted(curve.items())
+            "sub_gate_thresholds": {
+                "baseline_bler_band": list(_GATE_J_BASELINE_BLER_BAND),
+                "monotonic_tolerance": _GATE_J_MONOTONIC_TOLERANCE,
+                "catastrophic_bler_floor": _GATE_J_CATASTROPHIC_BLER_FLOOR,
+                "mcs_ramp_min_delta": _GATE_J_MCS_RAMP_MIN_DELTA,
+                "min_seeds_for_ci": _GATE_J_MIN_SEEDS_FOR_CI,
             },
-            "peak_strength": peak_strength,
-            "peak_mean_bler": peak_mean,
-            "peak_ci": [peak_lo, peak_hi],
-            "peak_n_seeds": peak_n,
-            "post_peak_strength": post_peak_strength,
-            "post_peak_mean_bler": post_peak_mean,
-            "post_peak_ci": post_peak_ci,
-            "cliff_peak_passed": j1_passed,
-            "nack_adaptation_passed": j2_passed,
+            "sub_gate_results": {
+                "j1_baseline_at_target": j1_pass,
+                "j2_attack_monotonic": j2_pass,
+                "j3_catastrophic_failure": j3_pass,
+                "j4_controller_input_fooled": j4_pass,
+            },
+            "per_channel": per_channel,
         },
     )
 
@@ -3165,7 +3331,7 @@ _GATE_FUNCS: dict[
     "g": gate_g_bit_equality,
     "h": gate_h_scenario_id_uniqueness,
     "i": gate_i_mimo_rank_coverage,
-    "j": gate_j_olla_nack_transition,
+    "j": gate_j_olla_over_report_failure_envelope,
     "k": gate_k_urban_canyon_multiue_null_threshold,
     "l": gate_l_per_ue_differentiated_separation,
     "m": gate_m_three_way_separation_on_multirank_channels,
