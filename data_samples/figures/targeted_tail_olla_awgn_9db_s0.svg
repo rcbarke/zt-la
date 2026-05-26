@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
   "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
-<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="516.877812pt" height="538.67625pt" viewBox="0 0 516.877812 538.67625" xmlns="http://www.w3.org/2000/svg" version="1.1"><metadata>{"human_summary":"Targeted-tail fired on 100/200 slots (density 50.00%); event-slot BLER lift 0.130 over null leg (threshold 0.20).","paper_claim_id":"VII.A.targeted_tail_stealthy","paper_figure_ref":"Fig 6 (alt panel; supplementary)","schema_version":"asr_fig.v1","vignette_ids":["targeted_tail_olla_awgn_9db_s0"]}</metadata>
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="516.877812pt" height="538.67625pt" viewBox="0 0 516.877812 538.67625" xmlns="http://www.w3.org/2000/svg" version="1.1"><metadata>{"human_summary":"Targeted-tail fired on 100/200 slots (density 50.00%); event-slot BLER lift 0.130 over null leg (threshold 0.10).","paper_claim_id":"VII.A.targeted_tail_stealthy","paper_figure_ref":"Fig 6 (alt panel; supplementary)","schema_version":"asr_fig.v1","vignette_ids":["targeted_tail_olla_awgn_9db_s0"]}</metadata>
 
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>

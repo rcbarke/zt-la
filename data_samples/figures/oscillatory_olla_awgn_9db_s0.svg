@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
   "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
-<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="516.877812pt" height="538.67625pt" viewBox="0 0 516.877812 538.67625" xmlns="http://www.w3.org/2000/svg" version="1.1"><metadata>{"human_summary":"Attacked-leg MCS variance is 61.66 (0.77x null-leg variance 80.14; required &gt;= 1.15x).","paper_claim_id":"VII.B.olla_oscillatory_offset_chase","paper_figure_ref":"Fig 6b","schema_version":"asr_fig.v1","vignette_ids":["oscillatory_olla_awgn_9db_s0"]}</metadata>
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="516.877812pt" height="538.67625pt" viewBox="0 0 516.877812 538.67625" xmlns="http://www.w3.org/2000/svg" version="1.1"><metadata>{"human_summary":"Attacked-leg MCS oscillation rate is 1.000 per slot (4.50x null-leg rate 0.222; required &gt;= 2.00x). Legacy variance ratio 0.77x (diagnostic only).","paper_claim_id":"VII.B.olla_oscillatory_offset_chase","paper_figure_ref":"Fig 6b","schema_version":"asr_fig.v1","vignette_ids":["oscillatory_olla_awgn_9db_s0"]}</metadata>
 
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>

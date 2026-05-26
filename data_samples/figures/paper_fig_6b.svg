@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
   "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
-<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="487.003125pt" height="350.75625pt" viewBox="0 0 487.003125 350.75625" xmlns="http://www.w3.org/2000/svg" version="1.1"><metadata>{"human_summary":"OLLA's offset chases the oscillatory target; MCS variance grows over the null leg.","paper_claim_id":"VII.B.olla_oscillatory_offset_chase","paper_figure_ref":"Fig 6b","schema_version":"asr_fig.v1","vignette_ids":["oscillatory_olla_awgn_9db_s0"]}</metadata>
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="487.003125pt" height="350.75625pt" viewBox="0 0 487.003125 350.75625" xmlns="http://www.w3.org/2000/svg" version="1.1"><metadata>{"human_summary":"OLLA's offset chases the oscillatory target; MCS oscillation rate grows over the null leg. (v1.1 framed the same mechanism as MCS variance growth; HARNESS_BUGS.md Bug 1's OLLA delta_up correction moved the externally observable signature from variance amplitude to slot-to-slot rate.)","paper_claim_id":"VII.B.olla_oscillatory_offset_chase","paper_figure_ref":"Fig 6b","schema_version":"asr_fig.v1","vignette_ids":["oscillatory_olla_awgn_9db_s0"]}</metadata>
 
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>

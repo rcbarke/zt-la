@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
   "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
-<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="516.877812pt" height="538.67625pt" viewBox="0 0 516.877812 538.67625" xmlns="http://www.w3.org/2000/svg" version="1.1"><metadata>{"human_summary":"Attacked-leg BLER on slots [0, 99] (first 100-slot window) is 0.150 (threshold 0.30); null-leg BLER on the same window is 0.060 (threshold 0.10).","paper_claim_id":"VII.A.bler_cliff","paper_figure_ref":"Fig 6a, Fig 7a","schema_version":"asr_fig.v1","vignette_ids":["over_report_olla_awgn_9db_s0"]}</metadata>
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="516.877812pt" height="538.67625pt" viewBox="0 0 516.877812 538.67625" xmlns="http://www.w3.org/2000/svg" version="1.1"><metadata>{"human_summary":"Attacked-leg BLER on slots [0, 24] (first 25-slot window) is 0.400 (threshold 0.30); null-leg BLER on the same window is 0.080 (threshold 0.10).","paper_claim_id":"VII.A.bler_cliff","paper_figure_ref":"Fig 6a, Fig 7a","schema_version":"asr_fig.v1","vignette_ids":["over_report_olla_awgn_9db_s0"]}</metadata>
 
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
   "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
-<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="490.18125pt" height="350.75625pt" viewBox="0 0 490.18125 350.75625" xmlns="http://www.w3.org/2000/svg" version="1.1"><metadata>{"human_summary":"AWGN absorbing-barrier regime: at 18 dB bias OLLA's BLER pins at 1.0 and the NACK correction can never observe a recovery.","paper_claim_id":"VII.B.olla_absorbing_barrier","paper_figure_ref":"Fig 7a","schema_version":"asr_fig.v1","vignette_ids":["over_report_olla_awgn_9db_s0","over_report_olla_awgn_18db_s0"]}</metadata>
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="490.18125pt" height="350.75625pt" viewBox="0 0 490.18125 350.75625" xmlns="http://www.w3.org/2000/svg" version="1.1"><metadata>{"human_summary":"AWGN absorbing-barrier regime: at 24 dB bias OLLA's BLER pins at 1.0 and the NACK correction can never observe a recovery. (v1.1 had this knee at 18 dB; HARNESS_BUGS.md Bug 1's OLLA delta_up correction shifted the knee outward.)","paper_claim_id":"VII.B.olla_absorbing_barrier","paper_figure_ref":"Fig 7a","schema_version":"asr_fig.v1","vignette_ids":["over_report_olla_awgn_9db_s0","over_report_olla_awgn_24db_s0"]}</metadata>
 
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
@@ -707,8 +707,8 @@ L 486.58125 39.6
    </g>
    <g id="patch_5">
     <path d="M 60.472159 316.8
-L 262.361606 316.8
-L 262.361606 39.6
+L 109.415055 316.8
+L 109.415055 39.6
 L 60.472159 39.6
 z
 " clip-path="url(#pccc0ac1511)" style="fill: #ffaaaa; opacity: 0.25; stroke: #ffaaaa; stroke-linejoin: miter"/>
@@ -1327,47 +1327,23 @@ L 466.290341 294.12
 " clip-path="url(#pccc0ac1511)" style="fill: none; stroke: #1f77b4; stroke-linecap: square"/>
    </g>
    <g id="line2d_38">
-    <path d="M 160.397239 208.44
-L 176.711538 248.76
-L 178.750825 248.76
-L 180.790112 253.8
-L 182.8294 253.8
-L 195.065124 284.04
-L 201.182986 284.04
-L 203.222273 289.08
-L 227.693721 289.08
-L 229.733009 284.04
-L 248.086595 284.04
-L 250.125882 279
-L 252.16517 284.04
-L 278.675905 284.04
-L 280.715192 289.08
-L 282.75448 289.08
-L 284.793767 294.12
-L 307.225928 294.12
-L 309.265215 289.08
-L 311.304503 289.08
-L 313.34379 284.04
-L 329.658089 284.04
-L 331.697376 289.08
-L 348.011675 289.08
-L 350.050962 284.04
-L 352.09025 289.08
-L 354.129537 284.04
-L 398.993858 284.04
-L 401.033146 279
-L 409.190295 279
-L 411.229583 284.04
-L 413.26887 284.04
-L 415.308157 289.08
-L 417.347445 289.08
-L 419.386732 284.04
-L 449.976042 284.04
-L 452.015329 289.08
-L 454.054617 289.08
-L 456.093904 294.12
-L 466.290341 294.12
-L 466.290341 294.12
+    <path d="M 160.397239 112.68
+L 197.104411 112.68
+L 217.497285 163.08
+L 221.575859 163.08
+L 241.968733 112.68
+L 278.675905 112.68
+L 299.068779 163.08
+L 303.147353 163.08
+L 323.540227 112.68
+L 360.247399 112.68
+L 380.640272 163.08
+L 384.718847 163.08
+L 405.111721 112.68
+L 441.818893 112.68
+L 462.211766 163.08
+L 466.290341 163.08
+L 466.290341 163.08
 " clip-path="url(#pccc0ac1511)" style="fill: none; stroke: #ff7f0e; stroke-linecap: square"/>
    </g>
    <g id="line2d_39">
@@ -1540,7 +1516,7 @@ L 60.48125 69.318281
 " style="fill: none; stroke: #ff7f0e; stroke-linecap: square"/>
     </g>
     <g id="text_27">
-     <!-- olla / awgn / strength=18.0 -->
+     <!-- olla / awgn / strength=24.0 -->
      <g transform="translate(66.08125 71.768281) scale(0.07 -0.07)">
       <use xlink:href="#DejaVuSans-6f"/>
       <use xlink:href="#DejaVuSans-6c" transform="translate(61.181641 0)"/>
@@ -1565,8 +1541,8 @@ L 60.48125 69.318281
       <use xlink:href="#DejaVuSans-74" transform="translate(961.03125 0)"/>
       <use xlink:href="#DejaVuSans-68" transform="translate(1000.240234 0)"/>
       <use xlink:href="#DejaVuSans-3d" transform="translate(1063.619141 0)"/>
-      <use xlink:href="#DejaVuSans-31" transform="translate(1147.408203 0)"/>
-      <use xlink:href="#DejaVuSans-38" transform="translate(1211.03125 0)"/>
+      <use xlink:href="#DejaVuSans-32" transform="translate(1147.408203 0)"/>
+      <use xlink:href="#DejaVuSans-34" transform="translate(1211.03125 0)"/>
       <use xlink:href="#DejaVuSans-2e" transform="translate(1274.654297 0)"/>
       <use xlink:href="#DejaVuSans-30" transform="translate(1306.441406 0)"/>
      </g>
