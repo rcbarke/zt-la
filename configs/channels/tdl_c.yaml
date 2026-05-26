@@ -109,4 +109,9 @@ channel_config:
   # is varied through the higher-tier CDL/RT scenes, not through TDL.
   max_speed: null
 
-mean_snr_db_grid: [10.0]
+# Unified to 12.0 dB across every v1 channel (matches AWGN, CDL-A, CDL-A-RT,
+# urban_canyon_multiue, urban_canyon_multiue_mimo). Holds the noise floor fixed
+# so cross-channel comparisons surface channel STRUCTURE (LoS vs NLoS,
+# multipath statistics, eigenvalue spread) rather than operating-point bias.
+# Anchored to the Boccuzzi gate (a) reference at AWGN/OLLA/null/12 dB.
+mean_snr_db_grid: [12.0]

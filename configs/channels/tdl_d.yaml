@@ -78,4 +78,10 @@ channel_config:
   min_speed: 0.0
   max_speed: null
 
-mean_snr_db_grid: [14.0]
+# Unified to 12.0 dB across every v1 channel. See tdl_c.yaml comment for the
+# rationale. TDL-D's LoS structure now surfaces as concentrated dominant-
+# eigenvalue energy and lower fading variance at the COMMON 12 dB operating
+# point -- a structural property the per-layer SINR split (Stage 4c) makes
+# visible -- rather than as a higher honest CQI driven by a 2 dB operating-
+# point bias above the AWGN/TDL-C reference.
+mean_snr_db_grid: [12.0]

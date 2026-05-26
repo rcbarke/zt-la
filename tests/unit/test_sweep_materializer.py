@@ -110,19 +110,19 @@ class TestNullAttackResolution:
         scenarios = materialize_sweep(v1_cfg, configs_root=configs_root)
         nulls = [s for s in scenarios if s.attack_name == "null"]
 
-        # Sprint 8 v1.yaml composition (single-UE block unchanged
-        # from Sprint 7):
-        #   Tier-A:           4 ch x 1 atk x 3 bl x 2 tr x 2 mob x 1 sd  = 48
-        #   Tier-B:           3 ch x 1 atk x 3 bl x 1 tr x 1 mob x 5 sd  = 45
-        #                                                        total  = 93
+        # Sprint 9.6 v1.yaml composition (5-seed uniform across all
+        # single-UE tier blocks):
+        #   Tier-A:           4 ch x 1 atk x 3 bl x 2 tr x 2 mob x 5 sd  = 240
+        #   Tier-B:           3 ch x 1 atk x 3 bl x 1 tr x 1 mob x 5 sd  =  45
+        #                                                        total  = 285
         # The single-UE assertion below is a hard pin -- those axes
         # are the v1 baseline and a drift here is a regression worth
         # surfacing immediately.
         single_ue_nulls = [s for s in nulls if s.num_ues == 1]
-        assert len(single_ue_nulls) == 93, (
+        assert len(single_ue_nulls) == 285, (
             f"v1 single-UE null-attack count drifted: got {len(single_ue_nulls)}, "
-            f"expected 93. If configs/sweep/v1.yaml's seeds_tier_b or tier_a / "
-            f"tier_b axis lists changed, recompute and update this assertion."
+            f"expected 285. If configs/sweep/v1.yaml's seeds_tier_a or seeds_tier_b "
+            f"axis lists changed, recompute and update this assertion."
         )
 
         # Multi-UE block: Sprint 8 introduced the tier_a_multiue axes
@@ -158,9 +158,9 @@ class TestNullAttackResolution:
             f"changed -- inspect both before relaxing the check."
         )
 
-        assert len(nulls) == 93 + expected_mu, (
+        assert len(nulls) == 285 + expected_mu, (
             f"v1 total null-attack count: got {len(nulls)}, expected "
-            f"{93 + expected_mu} (93 single-UE + {expected_mu} multi-UE)."
+            f"{285 + expected_mu} (285 single-UE + {expected_mu} multi-UE)."
         )
 
     def test_unquoted_null_would_fail(self, configs_root: Path, tmp_path: Path) -> None:
@@ -580,10 +580,11 @@ class TestV1Sweep:
         # annotation if the realized count drifts outside this
         # band.
         n = len(scenarios)
-        assert 5000 <= n <= 16000, (
-            f"v1 sweep produced {n} scenarios; post-Sprint-9.5 v1.yaml "
-            f"header annotates ~12,000-13,000 (post-9.4 ~7,300 + Phase B "
-            f"selective ~5,400; Phase C adds ~600 when activated). "
+        assert 20000 <= n <= 35000, (
+            f"v1 sweep produced {n} scenarios; post-Sprint-9.6 v1.yaml "
+            f"header annotates ~28,700 (Tier-A single-UE 18,480 + Tier-B "
+            f"3,015 + tier_a_multiue 780 + tier_b_mimo 300 + selective_csi "
+            f"5,400 + selective_spatial 720 = 28,695 at 5 uniform seeds). "
             f"Either v1.yaml drifted (axis added/removed), a per-attack "
             f"strength_grid changed, or the selective_target_ue_ids axis "
             f"changed shape -- recompute the per-tier cardinality and "

@@ -131,7 +131,7 @@ hdf5_compression: gzip
 # and adding a second seed would double the overnight budget without
 # a measured basis. Sprint 5.5 revisits this once the empirical
 # Tier-A per-scenario wall-clock is in hand.
-seeds_tier_a: [0]
+seeds_tier_a: [0, 1, 2, 3, 4]
 seeds_tier_b: [0, 1, 2, 3, 4]
 
 # =============================================================================
@@ -244,6 +244,26 @@ seed_allocation:
 # active): 13,443 (post-9.4 7,323 + Phase B 5,400 + Phase C 720).
 # Stays inside the [5000, 16000] envelope asserted by
 # tests/unit/test_sweep_materializer.py::TestV1Sweep::test_v1_cardinality_in_budget.
+
+# -----------------------------------------------------------------
+# Sprint 9.6 cardinality bookkeeping (seed unification)
+# -----------------------------------------------------------------
+# Sprint 9.6 bumped tier_a single-UE seeds [0] -> [0..4] and
+# tier_a_multiue lockstep seeds [0, 1] -> [0..4] so every tier
+# block satisfies the universal 5-seed paired-bootstrap methodology
+# stated in paper Sec. VI / Sec. VII. Post-9.6 cardinality, by block:
+#   tier_a (5x seeds)            18,480   (was 3,696 at 1 seed)
+#   tier_b                        3,015
+#   tier_a_multiue (2.5x seeds)     780   (was 312 at 2 seeds)
+#   tier_b_mimo                     300
+#   tier_a_multiue_selective_csi  5,400
+#   tier_a_multiue_selective_spatial 720
+#   --------------------------------
+#   post-9.6 total               28,695
+#
+# Stays inside the [20_000, 35_000] envelope asserted by
+# tests/unit/test_sweep_materializer.py::TestV1Sweep::test_v1_cardinality_in_budget.
+
 
 # Mobility profiles. Inline because there are only two and they
 # materialize as overrides on the channel YAMLs' ``min_speed`` /
@@ -473,6 +493,9 @@ tier_a_multiue:
 seeds_tier_a_multiue:
   - 0
   - 1
+  - 2
+  - 3
+  - 4
 
 
 # ---------------------------------------------------------------------

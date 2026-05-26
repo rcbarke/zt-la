@@ -88,4 +88,9 @@ channel_config:
   min_speed: 0.0
   max_speed: null
 
-mean_snr_db_grid: [11.0]
+# Unified to 12.0 dB across every v1 channel. See tdl_c.yaml for the full
+# rationale. CDL-A's 2x4 antenna geometry provides additional array gain at
+# the common 12 dB linear-mean operating point; honest CQI lands at ~10-11
+# (well below the CQI-15 saturation ceiling) so the spatial-attack analysis
+# on this channel has the same attack headroom as the Tier-B MIMO channels.
+mean_snr_db_grid: [12.0]

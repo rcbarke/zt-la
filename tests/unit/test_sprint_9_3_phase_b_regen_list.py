@@ -196,20 +196,23 @@ class TestCardinality:
         assert isinstance(ids, list)
         assert v1_sweep_payload["n_scenarios"] == len(ids)
 
-    def test_total_is_420(self, v1_sweep_payload: dict[str, object]) -> None:
-        """120 cdl_a Tier-A + 150 tdl_c tier_b_mimo + 150 tdl_d
-        tier_b_mimo = 420. This pins the post-RCA cardinality so a
+    def test_total_is_900(self, v1_sweep_payload: dict[str, object]) -> None:
+        """600 cdl_a Tier-A + 150 tdl_c tier_b_mimo + 150 tdl_d
+        tier_b_mimo = 900. Sprint 9.6 bumped seeds_tier_a from [0]
+        to [0..4], so the cdl_a Tier-A subset grows 5x; the
+        tier_b_mimo subsets were already at 5 seeds and are
+        unchanged. This pins the post-Sprint-9.6 cardinality so a
         future tier_b_mimo seed-count perturbation or a stealth
         edit to v1.yaml's tier_a cdl_a coverage surfaces here."""
-        assert v1_sweep_payload["n_scenarios"] == 420
+        assert v1_sweep_payload["n_scenarios"] == 900
 
-    def test_cdl_a_tier_a_subtotal_is_120(self, v1_sweep_payload: dict[str, object]) -> None:
+    def test_cdl_a_tier_a_subtotal_is_600(self, v1_sweep_payload: dict[str, object]) -> None:
         """The original Phase B v1 scope. Preserved as a sub-count
         so a future contraction of the regen list (e.g. dropping
         cdl_a from the pair set) is detected."""
         ids = v1_sweep_payload["scenario_ids"]
         cdl_a = [sid for sid in ids if sid.startswith("tierA__ch_cdl_a__")]
-        assert len(cdl_a) == 120
+        assert len(cdl_a) == 600  # 5x Sprint 9.6 seed bump on Tier-A
 
     def test_tdl_c_tier_b_mimo_subtotal_is_150(self, v1_sweep_payload: dict[str, object]) -> None:
         """4 ri_inflate strengths * 3 baselines * 1 traffic * 1
@@ -227,19 +230,20 @@ class TestCardinality:
         assert len(tdl_d) == 150
 
     def test_per_attack_counts_match_expected(self, v1_sweep_payload: dict[str, object]) -> None:
-        """Per-attack breakdown across the full 420 set:
-        ri_inflate = 48 (cdl_a) + 60 (tdl_c) + 60 (tdl_d) = 168.
-        ri_deflate = same shape = 168.
-        pmi_randomize = 24 (cdl_a) + 30 (tdl_c) + 30 (tdl_d) = 84."""
+        """Per-attack breakdown across the full 900 set
+        (post-Sprint-9.6 seed bump):
+        ri_inflate = 240 (cdl_a) + 60 (tdl_c) + 60 (tdl_d) = 360.
+        ri_deflate = same shape = 360.
+        pmi_randomize = 120 (cdl_a) + 30 (tdl_c) + 30 (tdl_d) = 180."""
         ids = v1_sweep_payload["scenario_ids"]
         ri_inflate = [sid for sid in ids if "__atk_ri_inflate__" in sid]
         ri_deflate = [sid for sid in ids if "__atk_ri_deflate__" in sid]
         pmi_randomize = [sid for sid in ids if "__atk_pmi_randomize__" in sid]
-        assert len(ri_inflate) == 168
-        assert len(ri_deflate) == 168
-        assert len(pmi_randomize) == 84
+        assert len(ri_inflate) == 360
+        assert len(ri_deflate) == 360
+        assert len(pmi_randomize) == 180
         # Sanity: the three buckets partition the full set.
-        assert len(ri_inflate) + len(ri_deflate) + len(pmi_randomize) == 420
+        assert len(ri_inflate) + len(ri_deflate) + len(pmi_randomize) == 900
 
 
 # ---------------------------------------------------------------------------
