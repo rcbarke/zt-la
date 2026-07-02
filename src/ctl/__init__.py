@@ -7,7 +7,7 @@ This package serves three roles:
    imported by ``pyproject.toml`` via ``[tool.setuptools.dynamic]``.
 
 2. **Stage registry.** ``ctl.STAGES`` enumerates the seven pipeline stages in
-   the order they appear in the INFOCOM 2026 paper, so harness code can
+   the order they appear in the INFOCOM 2027 paper, so harness code can
    iterate over them without hard-coding strings.
 
 3. **Convenience re-exports.** Once Phase 2+ stage code lands, this module

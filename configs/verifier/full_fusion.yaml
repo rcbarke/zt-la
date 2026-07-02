@@ -1,0 +1,13 @@
+# =============================================================================
+# Phase 5 Sprint 5.3 -- Verifier ablation cell: full_fusion
+# =============================================================================
+# Full fusion: all five experts with the gate mixing over them. ORACLE-MEDIATED (RQ2-G4). The headline detector.
+#
+# This file overrides ONLY name + ablation; every hyperparameter is
+# inherited from _base.yaml. To retune the MoE for this cell, edit
+# _base.yaml (shared) or add an override section here -- no code change.
+# =============================================================================
+extends: _base.yaml
+
+name: full_fusion
+ablation: full_fusion

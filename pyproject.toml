@@ -11,7 +11,7 @@ build-backend = "setuptools.build_meta"
 # -----------------------------------------------------------------------------
 [project]
 name = "closing-the-loop"
-description = "Trustworthy 5G NR link adaptation under adversarial CSI feedback (INFOCOM 2026)."
+description = "Trustworthy 5G NR link adaptation under adversarial CSI feedback (INFOCOM 2027)."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
@@ -93,11 +93,16 @@ all = [
 # in the README's stage-to-section map. After `pip install -e .`:
 #     import ctl, channel, feedback, attacks, link_adaptation
 #     import verifier, ppo_zt_la, metrics, harness, srk_integration
+# The ``src/`` subpackages map through the "" root. The dataset-side
+# loaders/splits (Phase 5 Sprint 5.3) live at the repo-root ``dataset/``
+# package and map through the "dataset" root, so
+# ``import dataset.wheatley_csi.loaders`` resolves off the installed
+# distribution rather than an accidental CWD-on-path namespace package.
 [tool.setuptools]
-package-dir = { "" = "src" }
+package-dir = { "" = "src", "dataset" = "dataset" }
 
 [tool.setuptools.packages.find]
-where = ["src"]
+where = ["src", "."]
 include = [
     "ctl*",
     "channel*",
@@ -109,6 +114,7 @@ include = [
     "metrics*",
     "harness*",
     "srk_integration*",
+    "dataset*",
 ]
 
 [tool.setuptools.dynamic]

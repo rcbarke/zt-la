@@ -2,7 +2,7 @@
 
 Zero-Trust framework for trustworthy 5G NR link adaptation under adversarial CSI feedback. Pairs an AI-based CSI verifier with a PPO actor-critic controller (PPO-ZT-LA) that bounds MCS/rank decisions when CQI/RI/PMI reports are tampered. Evaluated on NVIDIA Sionna, Sionna RT, and the Sionna Research Kit (SRK) against OLLA, vanilla SALAD, and SALAD-with-CQI baselines using URLLC tail-risk and Radio-resource Utilization Efficiency (RUE) metrics.
 
-This repository implements the evaluation pipeline described in the INFOCOM 2026 submission *Closing the Loop: Trustworthy Link Adaptation under Adversarial CSI for URLLC Zero-Trust RAN*.
+This repository implements the evaluation pipeline described in the INFOCOM 2027 submission *Closing the Loop: Trustworthy Link Adaptation under Adversarial CSI for URLLC Zero-Trust RAN*.
 
 ---
 
@@ -322,7 +322,7 @@ This repository is a multi-author effort. Module ownership follows the scope del
 
 ## Citation
 
-If you use this code or the Wheatley-CSI dataset, please cite the INFOCOM 2026 paper (see `CITATION.cff`).
+If you use this code or the Wheatley-CSI dataset, please cite the INFOCOM 2027 paper (see `CITATION.cff`).
 
 ## License
 

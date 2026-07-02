@@ -86,18 +86,46 @@ For consumers that want only a subset of columns (e.g. the verifier's reported-o
 
 ---
 
-## 5. Phase 5+ stubs
+## 5. Phase 5 loaders + splits (populated Sprint 5.3)
 
-`loaders.py` and `splits.py` are empty stubs reserved for the verifier-training pipeline (Phase 5) and the train/val/test partitioning hooks (Phase 5/7). They are intentionally kept here rather than under `src/` so the dataset directory is the single point of truth for "what does a downstream consumer see when they `pip install` the dataset wheel". They are unreferenced by any current code path; populating them is a Phase 5 / Phase 7 task and not part of Sprint 7's scope.
+`loaders.py` and `splits.py` are the verifier-training data surface. They
+are kept here rather than under `src/` so the dataset directory is the single
+point of truth for "what does a downstream consumer see when they `pip
+install` the dataset wheel" -- the package is registered as
+`dataset.wheatley_csi` (`pyproject.toml`), so `import
+dataset.wheatley_csi.loaders` resolves off the installed distribution. Both
+stay numpy + stdlib at import time; `h5py` and `torch` are imported lazily
+inside the readers / bundle materializer so unit tests build bundles from
+vignette previews without the LFS archive.
 
-The Phase 5 verifier will train four feature-fusion ablations against the tampering-class labels in `attack_label_id`:
+- `loaders.py` -- `load_columns_from_hdf5` / `load_columns_from_vignette`
+  read a shard or a `data_samples/*.json` `verifier_features` preview into a
+  `name -> array` mapping; `load_sample_from_{hdf5,vignette}` run them through
+  the single `verifier.features.build_verifier_features` front end into a
+  `ScenarioSample`; `build_bundle` stacks samples into a torch-free
+  `FeatureBundle` (`X`/`y` + per-slot scenario index for group-aware
+  bootstrap). The vignette path injects the scalar `is_attacked` /
+  `attack_label_id` the preview lacks.
+- `splits.py` -- `make_splits` (blocked K-fold: block on scenario, never
+  slot; the default `pair_group` policy co-locates a null leg and every
+  attacked leg it is paired with in one fold, removing correlated-slot and
+  paired-leg leakage) and `make_ood_attack_split` (train-on-seen /
+  test-on-unseen-attack-family, for RQ2 generalization). Every assignment is
+  a seeded permutation of a sorted block list, so provenance is byte-stable
+  at a fixed seed.
 
-| Ablation | Inputs |
-|---|---|
-| Reported-only | `cqi_attacked`, `ri_attacked`, `pmi_attacked`, `sinr_eff_db_reported` |
-| HARQ/BLER-only | `harq_feedback`, `bler_predicted`, `bler_observed`, OLLA/SALAD state |
-| SRS/DMRS-only | gNB-side evidence derived from `sinr_eff_db_true` (the "what the gNB could plausibly observe" projection) |
-| Full fusion | All of the above + `olla_offset_db` + `salad_bias_score` + temporal residuals |
+The verifier trains six feature-fusion ablations against the `is_attacked`
+authority-gating label (stratified by `attack_label_id` for eval; the
+verifier is *not* trained as an attack classifier):
+
+| Ablation | Active evidence stream | Oracle-mediated |
+|---|---|---|
+| `reported_only` | `reported` (CQI/PMI temporal jumps) | no |
+| `harq_only` | `harq_bler` (ACK/NACK surprise, rolling BLER, RUE growth) | no |
+| `srs_dmrs_only` | `channel_ref` (oracle SINR residual from `sinr_true_db`) | yes |
+| `four_stage_spatial_only` | `four_stage_spatial` (RI/PMI) | yes |
+| `olla_salad_state_only` | `controller_state` (OLLA/SALAD drift) | no |
+| `full_fusion` | all five | yes |
 
 The Phase 7 PPO actor-critic uses the same shards as offline replay buffers, with the verifier checkpoint scoring each report online before the actor selects an MCS / rank correction.
 

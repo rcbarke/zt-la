@@ -1,0 +1,119 @@
+# =============================================================================
+# Phase 5 Sprint 5.3 -- Zero-Trust CSI Verifier: base experiment config
+# =============================================================================
+# The six ablation configs in this directory (reported_only, harq_only,
+# srs_dmrs_only, four_stage_spatial_only, olla_salad_state_only,
+# full_fusion) all `extends: _base.yaml` and override ONLY `name:` and
+# `ablation:`. Every model / optimization / split / calibration /
+# detection hyperparameter is a field here, so tuning the MoE (Sprints
+# 5.3 / 5.4 / 6.1) is a YAML edit, never a code rewrite -- the
+# `OFFLINE_DEFENSE.md` "architect so hyperparameter tuning is YAML changes"
+# mandate.
+#
+# The config resolves to `verifier.train.VerifierExperimentConfig` via
+# `verifier.train.load_experiment_config`, which deep-merges the
+# `extends:` chain (base first) and constructs the nested frozen configs.
+# `load_experiment_config` rejects unknown top-level sections, so a typo
+# in a section name fails fast rather than being silently ignored.
+#
+# References
+# ----------
+# * src/verifier/train.py  :: VerifierExperimentConfig / load_experiment_config
+# * src/verifier/models.py :: VerifierConfig (model.* maps 1:1)
+# * src/verifier/ablations.py :: FEATURE_ABLATIONS (ablation names)
+# * dataset/wheatley_csi/splits.py :: make_splits / make_ood_attack_split
+# * OFFLINE_DEFENSE.md Sprint 5.3 / 5.4 / 6.1
+# =============================================================================
+
+# `_base.yaml` is never loaded on its own (it declares no concrete
+# ablation cell); the concrete configs set `name:` and `ablation:`.
+name: verifier_base
+
+# -----------------------------------------------------------------------------
+# model -- MoE architecture (maps 1:1 to verifier.models.VerifierConfig)
+# -----------------------------------------------------------------------------
+# Kept small: this is an O-DU-resident dApp and RQ5 measures its per-slot
+# latency. Widen expert_hidden / gate_hidden here to trade latency for
+# capacity during tuning; the trainer reads these and never hard-codes a
+# width.
+model:
+  expert_hidden: 16      # hidden width of each single-hidden-layer expert MLP
+  gate_hidden: 16        # hidden width of the gating MLP
+  activation: relu       # one of {relu, gelu, tanh}
+  dropout: 0.0           # >0 adds Dropout inside experts/gate
+  seed: 0                # weight-init seed (byte-equality re-run gate binds here)
+
+# -----------------------------------------------------------------------------
+# train -- optimization
+# -----------------------------------------------------------------------------
+# `pos_weight: auto` computes n_neg/n_pos on the train bundle for BCE class
+# balancing (the attacked-slot positive rate is scenario-dependent). Early
+# stopping tracks `val_pr_auc` (PR-AUC is the honest headline for the
+# class-imbalanced authority-gating task). All seeded for determinism.
+train:
+  epochs: 40
+  batch_size: 256
+  lr: 1.0e-3
+  weight_decay: 0.0
+  optimizer: adam        # one of {adam, adamw, sgd}
+  momentum: 0.9          # SGD only
+  grad_clip_norm: 5.0    # null disables gradient clipping
+  pos_weight: auto       # "auto" -> n_neg/n_pos, or a float, or null (=1.0)
+  early_stopping_metric: val_pr_auc   # one of {val_loss, val_pr_auc, val_roc_auc}
+  early_stopping_patience: 8          # null disables early stopping
+  shuffle: true
+  seed: 0
+  device: cpu            # cpu / cuda / auto
+  metric_precision: 8    # rounding for the byte-stable provenance JSON
+
+# -----------------------------------------------------------------------------
+# split -- blocked K-fold / OOD-by-attack-family (dataset.wheatley_csi.splits)
+# -----------------------------------------------------------------------------
+# `mode: kfold` blocks on the paired-leg group (a null leg and every
+# attacked leg it is paired with co-locate in one fold) so the detector
+# cannot exploit a shared-RNG sibling across the train/test boundary.
+# Switch `mode: ood` + set `held_out_families` to report generalization to
+# unseen attack shapes (RQ2). `window` is the causal feature window
+# (Sprint 5.1); it must match across train/val/test bundles.
+split:
+  mode: kfold            # kfold | ood
+  folds: 5
+  seed: 0
+  block_policy: pair_group   # pair_group | scenario | seed
+  window: 10
+  test_fold: 0
+  val_fold: null         # null -> (test_fold + 1) % folds when folds >= 3
+  held_out_families: []  # ood mode only, e.g. [oscillatory, targeted_tail]
+  val_fraction: 0.2      # ood mode: seen-family + benign blocks -> val
+  benign_test_fraction: 0.2   # ood mode: benign blocks -> test (honest refs)
+
+# -----------------------------------------------------------------------------
+# calibration -- theta_trust sweep (Sprint 5.4 verifier.calibrate)
+# -----------------------------------------------------------------------------
+# Carried in the same experiment config so Sprint 5.4 is a YAML edit, not a
+# schema rewrite. `targeted_tail_predicate_k` scopes targeted-tail misses
+# to event-window slots only (null -> read from the manifest at eval time).
+calibration:
+  theta_min: 0.0
+  theta_max: 1.0
+  theta_steps: 101
+  ece_bins: 15
+  objective: youden_j
+  targeted_tail_predicate_k: null
+
+# -----------------------------------------------------------------------------
+# detection -- stratified eval knobs (Sprint 6.1 metrics/detection + eval)
+# -----------------------------------------------------------------------------
+# Carried here so Phase 6 tuning is also YAML-only. Cells with fewer than
+# `min_verdicts_floor` verdicts emit nan + an insufficient_n flag rather
+# than a misleadingly-precise number. Never pool -- stratify by every axis.
+detection:
+  bootstrap_resamples: 5000
+  ci_level: 0.95
+  min_verdicts_floor: 20
+  stratify_by:
+    - channel
+    - attack_family
+    - strength
+    - baseline_controller
+    - traffic_profile

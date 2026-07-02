@@ -7,7 +7,7 @@ CLI entry points for Closing the Loop. Numbered to match the development phases 
 | `00_build_environment.sh` | 1 | — | ✅ | Bootstrap `wheatley-csi` env + pip install Sionna 2.0.1 stack + submodule init |
 | `01_generate_wheatley_csi.py` | 3 | — | ✅ | Hydra sweep → per-scenario HDF5 shards + `provenance.json` + manifest aggregation |
 | `02_run_attack_impact.py` | 4 | RQ1 | ✅ | Replay-only Phase-4 attack-impact driver; loads the frozen v1 release archive and dispatches to the six `src/attacks/impact/` emitters |
-| `03_train_verifier.py` | 5 | RQ2 | ⏳ stub | Verifier training across the feature-fusion ablations (MoE anomaly-detection ensemble) |
+| `03_train_verifier.py` | 5 | RQ2 | done (5.3) | Verifier training across the six feature-fusion ablations (MoE anomaly-detection ensemble). `--manifest`/`--vignette-dir`, `--config`, `--ablation <name\|all>`, `--seeds N` |
 | `04_eval_detection.py` | 6 | RQ2 | ⏳ stub | FA/FR, ROC, PR, calibration error, detection-delay distributions |
 | `05_train_ppo_zt_la.py` | 7 | RQ3 | ⏳ stub | PPO actor-critic training over the verifier-aware Gymnasium env |
 | `06_eval_resilient_la.py` | 8 | RQ3 | ⏳ stub | Throughput–BLER, MCS/rank stability under defenses (defended successors of the early-draft Fig. 3b/3c) |

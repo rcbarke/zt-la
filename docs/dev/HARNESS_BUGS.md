@@ -30,7 +30,7 @@ gates added to prevent reintroduction.
 ```
 
 All three bugs were discovered post-Sprint-9.4 within a 96-hour window
-during preparation of the INFOCOM 2026 paper's mechanism vignettes
+during preparation of the INFOCOM 2027 paper's mechanism vignettes
 (`data_samples/`). The first sighting in each case was an anomaly in a
 per-shard time series that contradicted a published or derivable physical
 expectation.

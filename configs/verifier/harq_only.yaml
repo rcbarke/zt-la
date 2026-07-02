@@ -1,0 +1,13 @@
+# =============================================================================
+# Phase 5 Sprint 5.3 -- Verifier ablation cell: harq_only
+# =============================================================================
+# HARQ/BLER-only (HarqBlerExpert): ACK/NACK surprise, rolling BLER mismatch, RUE-waste growth. Non-oracle.
+#
+# This file overrides ONLY name + ablation; every hyperparameter is
+# inherited from _base.yaml. To retune the MoE for this cell, edit
+# _base.yaml (shared) or add an override section here -- no code change.
+# =============================================================================
+extends: _base.yaml
+
+name: harq_only
+ablation: harq_only
