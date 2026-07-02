@@ -376,7 +376,7 @@ DEFAULT_CHANNEL_LABELS: dict[str, str] = {
     "tdl_c": "TDL-C (non-LoS)",
     "tdl_d": "TDL-D (LoS)",
     "cdl_a": "CDL-A",
-    "urban_canyon_multiue": "urban canyon (SISO)",
+    "urban_canyon_multiue": "urban canyon (rank-1)",
     "urban_canyon_multiue_mimo": "urban canyon (rank-2)",
 }
 
