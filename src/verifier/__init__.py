@@ -19,6 +19,19 @@ this package init loads on a CPU-only host.
 
 from __future__ import annotations
 
+from verifier.ablations import (
+    ABLATION_ALIASES,
+    ABLATION_NAMES,
+    FEATURE_ABLATIONS,
+    STREAM_ORDER,
+    ablation_provenance,
+    active_streams,
+    apply_feature_mask,
+    feature_mask,
+    is_oracle_mediated,
+    resolve_ablation,
+    stream_active_mask,
+)
 from verifier.features import (
     DEFAULT_WINDOW,
     FEATURE_NAMES,
@@ -38,17 +51,28 @@ from verifier.gnb_evidence import (
 )
 
 __all__ = [
+    "ABLATION_ALIASES",
+    "ABLATION_NAMES",
     "DEFAULT_WINDOW",
     "EVIDENCE_SOURCE",
+    "FEATURE_ABLATIONS",
     "FEATURE_NAMES",
     "FEATURE_STREAMS",
     "GNB_EVIDENCE_KEYS",
     "ORACLE_MEDIATED_STREAMS",
     "RUE_FEATURE_NAMES",
+    "STREAM_ORDER",
     "FeatureExtractionError",
     "FeatureVector",
     "GnbEvidenceError",
+    "ablation_provenance",
+    "active_streams",
+    "apply_feature_mask",
     "build_verifier_features",
+    "feature_mask",
     "gnb_evidence_features",
+    "is_oracle_mediated",
     "parse_per_layer_sinr",
+    "resolve_ablation",
+    "stream_active_mask",
 ]
