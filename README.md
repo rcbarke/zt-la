@@ -283,8 +283,6 @@ python scripts/03_train_verifier.py           # RQ2 - Phase 5
 python scripts/05_train_ppo_zt_la.py          # RQ3 - Phase 7
 python scripts/08_eval_timing_compute.py      # RQ5 - Phase 8
 
-# 8. Online SRK (requires SRK hardware/container; Phase 9)
-bash scripts/09_run_srk_online.sh
 ```
 
 `validate_v1.sh` is the canonical Phase 3 entry point. It is idempotent and auto-detects which workflow to run based on whether `dataset/wheatley_csi/manifests/v1/manifest.json` is already on disk: a fresh clone runs the full build (lint → tests → smoke → dryruns → preflight → v1 sweep → gates → freeze), and any subsequent run revalidates the existing build (lint → tests → smoke anchor → stale + corrupt scan → `--resume` backfill → gates → freeze). The `--mode close-phase-asr` invocation chains `validate_v1.sh --mode accept` (the dataset acceptance leg, gates a–m), `validate_asr.sh --mode accept` (the paper-artifact leg, G8–G11), and `validate_asr_vignettes.sh --mode accept` (the Phase-ASR vignette leg, ASR-G1–G5); the composite returns exit 0 only when all three legs simultaneously pass. The predecessor `--mode close-phase-4` chains the first two legs only and is retained for incremental rebuilds that don't touch `data_samples/`.
