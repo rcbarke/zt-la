@@ -304,3 +304,103 @@ def test_auc_parity_with_train() -> None:
         train._roc_auc(scores, labels), abs=0.0
     )
     assert det.pr_auc(scores, labels).value == pytest.approx(train._pr_auc(scores, labels), abs=0.0)
+
+
+# ---------------------------------------------------------------------------
+# Phase-6 CI performance path: Wilson proportions, fast ECE bootstrap,
+# bootstrap-suppressed (diagnostic pooled) cell
+# ---------------------------------------------------------------------------
+
+
+def test_normal_ppf_matches_reference() -> None:
+    assert det._normal_ppf(0.975) == pytest.approx(1.959963985, abs=1e-7)
+    assert det._normal_ppf(0.995) == pytest.approx(2.575829304, abs=1e-7)
+    assert det._normal_ppf(0.5) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_normal_ppf_domain_guard() -> None:
+    for bad in (0.0, 1.0, -0.1, 1.2):
+        with pytest.raises(det.DetectionError):
+            det._normal_ppf(bad)
+
+
+def test_wilson_interval_reference_and_edges() -> None:
+    z = det._normal_ppf(0.975)
+    # Known: 53/100 successes, 95% Wilson is approx [0.432, 0.626].
+    lo, hi = det._wilson_ci(53, 100, z)
+    assert lo == pytest.approx(0.4325, abs=1e-3)
+    assert hi == pytest.approx(0.6257, abs=1e-3)
+    # p_hat == 0 gives a non-degenerate upper bound (bootstrap would give [0, 0]).
+    lo0, hi0 = det._wilson_ci(0, 200, z)
+    assert lo0 == pytest.approx(0.0, abs=1e-9)
+    assert 0.0 < hi0 < 0.05
+    # p_hat == 1 is symmetric: non-degenerate lower bound.
+    lo1, hi1 = det._wilson_ci(200, 200, z)
+    assert hi1 == pytest.approx(1.0, abs=1e-9)
+    assert 0.95 < lo1 < 1.0
+    # n == 0 -> nan.
+    assert _isnan(det._wilson_ci(0, 0, z)[0])
+
+
+def test_proportion_metrics_use_wilson_not_bootstrap() -> None:
+    # A perfectly-detecting attacked cell has FA point == 0 but a *non-zero*
+    # upper CI (Wilson), where the old percentile bootstrap collapsed to [0, 0].
+    scores = np.full(200, 0.9)  # all trusted-high
+    labels = np.ones(200, dtype=int)  # all attacked -> FA population = 200
+    report = det.evaluate_detection(
+        scores,
+        labels,
+        theta=0.5,
+        episode_ids=np.arange(200) // 20,
+        attack_label_id=np.zeros(200, dtype=int),
+        targeted_tail_id=4,
+        min_verdicts_floor=20,
+    )
+    fa = report.false_accept_rate
+    assert fa.value == pytest.approx(0.0)
+    assert fa.lower == pytest.approx(0.0, abs=1e-9)
+    assert fa.upper > 0.0  # Wilson gives a real upper bound at p_hat == 0
+    assert fa.insufficient is False
+
+
+def test_ece_bootstrap_ci_deterministic_and_brackets() -> None:
+    rng = np.random.default_rng(3)
+    scores = rng.uniform(size=5000)
+    labels = (rng.uniform(size=5000) < 0.4).astype(int)
+    point = det._ece_np(scores, labels, n_bins=15)
+    a = det._ece_bootstrap_ci(scores, labels, n_bins=15, n_resamples=800, ci_level=0.95, rng_seed=5)
+    b = det._ece_bootstrap_ci(scores, labels, n_bins=15, n_resamples=800, ci_level=0.95, rng_seed=5)
+    assert a == b  # deterministic (byte-stable)
+    assert a[0] <= point <= a[1]  # brackets the point estimate
+    assert _isnan(
+        det._ece_bootstrap_ci(
+            np.array([]), np.array([]), n_bins=15, n_resamples=10, ci_level=0.95, rng_seed=0
+        )[0]
+    )
+
+
+def test_bootstrap_false_suppresses_rank_ci_keeps_wilson() -> None:
+    rng = np.random.default_rng(7)
+    n = 2000
+    scores = np.concatenate([rng.uniform(0.6, 0.95, n), rng.uniform(0.02, 0.3, n)])
+    labels = np.concatenate([np.ones(n, dtype=int), np.zeros(n, dtype=int)])
+    eid = np.repeat(np.arange(40), (2 * n) // 40)
+    aid = np.zeros(2 * n, dtype=int)
+    report = det.evaluate_detection(
+        scores,
+        labels,
+        theta=0.5,
+        episode_ids=eid,
+        attack_label_id=aid,
+        targeted_tail_id=4,
+        bootstrap=False,
+    )
+    d = report.as_dict()
+    # Rank + ECE CIs are suppressed (point kept, bounds nan); resample count 0.
+    assert d["roc_auc"]["value"] == pytest.approx(1.0)
+    assert _isnan(d["roc_auc"]["ci_lower"]) and _isnan(d["roc_auc"]["ci_upper"])
+    assert _isnan(d["expected_calibration_error"]["ci_lower"])
+    assert d["bootstrap_resamples"] == 0
+    # Proportion CIs still come through (Wilson is O(1), always on).
+    assert not _isnan(d["false_accept_rate"]["ci_lower"])
+    assert not _isnan(d["false_reject_rate"]["ci_upper"])

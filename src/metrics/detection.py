@@ -59,6 +59,7 @@ References
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -659,6 +660,194 @@ def _scalar_ci_from_rank(
     return ScalarCI(metric.value, ci.lower, ci.upper, metric.n, insufficient=False)
 
 
+# ---------------------------------------------------------------------------
+# Closed-form proportion CI (Wilson score interval)
+# ---------------------------------------------------------------------------
+#
+# false_accept / false_reject / undetected_episode_fraction / targeted_tail_miss
+# are all binomial proportions -- the mean of a 0/1 Bernoulli unit vector. Their
+# CI is therefore the exact Wilson score interval, not a percentile bootstrap.
+# This is both statistically better (correct coverage at p_hat in {0, 1}, where
+# a percentile bootstrap collapses to a degenerate [0, 0] / [1, 1]) and O(1) in
+# time and memory -- the mean bootstrap materializes an ``(n_resamples, n)``
+# index matrix (~21 GB for a 5000-resample CI over a ~530k-verdict pooled cell),
+# which is the Phase-6 eval's dominant cost. Deterministic -> byte-stable.
+
+
+def _normal_ppf(p: float) -> float:
+    """Inverse standard-normal CDF via Acklam's rational approximation.
+
+    Dependency-free (no scipy) and deterministic to ~1.15e-9 relative error,
+    which is far tighter than the 8-place JSON rounding, so the Wilson bounds
+    are byte-stable. Used only to turn ``ci_level`` into a z-quantile.
+    """
+    if not 0.0 < p < 1.0:
+        raise DetectionError(f"_normal_ppf domain is (0, 1), got {p}")
+    a = (
+        -3.969683028665376e01,
+        2.209460984245205e02,
+        -2.759285104469687e02,
+        1.383577518672690e02,
+        -3.066479806614716e01,
+        2.506628277459239e00,
+    )
+    b = (
+        -5.447609879822406e01,
+        1.615858368580409e02,
+        -1.556989798598866e02,
+        6.680131188771972e01,
+        -1.328068155288572e01,
+    )
+    c = (
+        -7.784894002430293e-03,
+        -3.223964580411365e-01,
+        -2.400758277161838e00,
+        -2.549732539343734e00,
+        4.374664141464968e00,
+        2.938163982698783e00,
+    )
+    d = (
+        7.784695709041462e-03,
+        3.224671290700398e-01,
+        2.445134137142996e00,
+        3.754408661907416e00,
+    )
+    p_low = 0.02425
+    p_high = 1.0 - p_low
+    if p < p_low:
+        q = math.sqrt(-2.0 * math.log(p))
+        return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / (
+            (((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0
+        )
+    if p <= p_high:
+        q = p - 0.5
+        r = q * q
+        return (
+            (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5])
+            * q
+            / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1.0)
+        )
+    q = math.sqrt(-2.0 * math.log(1.0 - p))
+    return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / (
+        (((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0
+    )
+
+
+def _wilson_ci(k: int, n: int, z: float) -> tuple[float, float]:
+    """Wilson score interval for ``k`` successes in ``n`` Bernoulli trials."""
+    if n == 0:
+        return float("nan"), float("nan")
+    p = k / n
+    z2 = z * z
+    denom = 1.0 + z2 / n
+    center = (p + z2 / (2.0 * n)) / denom
+    half = (z / denom) * math.sqrt(p * (1.0 - p) / n + z2 / (4.0 * n * n))
+    # Wilson bounds are analytically in [0, 1]; clamp to absorb float drift and
+    # normalize -0.0 -> 0.0 (json serializes them to distinct strings).
+    lower = min(1.0, max(0.0, center - half))
+    upper = min(1.0, max(0.0, center + half))
+    return lower, upper
+
+
+def _scalar_ci_from_proportion(
+    sample: MetricSample, *, min_units: int, ci_level: float
+) -> ScalarCI:
+    """Exact Wilson CI for a 0/1 proportion metric (no bootstrap)."""
+    if not sample.is_sufficient(min_units):
+        return ScalarCI(float("nan"), float("nan"), float("nan"), sample.n, insufficient=True)
+    n = sample.n
+    k = round(float(np.sum(sample.units)))
+    z = _normal_ppf(1.0 - (1.0 - ci_level) / 2.0)
+    lower, upper = _wilson_ci(k, n, z)
+    return ScalarCI(sample.value, lower, upper, n, insufficient=False)
+
+
+def _point_only_ci(value: float, n: int, *, sufficient: bool) -> ScalarCI:
+    """Point estimate with ``nan`` bounds (bootstrap suppressed for this cell)."""
+    if not sufficient:
+        return ScalarCI(float("nan"), float("nan"), float("nan"), n, insufficient=True)
+    return ScalarCI(float(value), float("nan"), float("nan"), n, insufficient=False)
+
+
+# ---------------------------------------------------------------------------
+# Fast ECE bootstrap CI (draw-count form)
+# ---------------------------------------------------------------------------
+#
+# ECE is the one rank-style KPI defined on a single-class cell, so (unlike
+# ROC/PR, which short-circuit to nan) it runs in every sufficient stratified
+# cell -- it is the Phase-6 eval's last slot-scale bootstrap. The reference
+# RankMetric.ci loop re-gathers and re-bins n slots 5000 times in Python; the
+# gather of the (score, label) rows is the bottleneck. Here the per-slot bin is
+# fixed, so a resample is just a per-slot draw-count vector ``c`` (a bincount of
+# the drawn indices), and each resample's per-bin ``(count, sum_z, sum_y)`` are
+# three 1-D ``bincount`` passes weighted by ``c`` over the fixed bins -- no
+# (n_resamples, n) matrix and no row gather (~2x faster, O(n) memory).
+# Deterministic (fixed seed) -> byte-stable.
+
+
+def _ece_bootstrap_ci(
+    scores: np.ndarray,
+    labels: np.ndarray,
+    *,
+    n_bins: int,
+    n_resamples: int,
+    ci_level: float,
+    rng_seed: int,
+) -> tuple[float, float]:
+    """Percentile CI for ECE via a draw-count case bootstrap.
+
+    Each resample recomputes the same equal-width ECE as :func:`_ece_np` (top
+    bin closed on the right, population-weighted ``|acc - conf|``).
+    """
+    n = int(scores.shape[0])
+    if n == 0:
+        return float("nan"), float("nan")
+    rng = np.random.default_rng(rng_seed)
+    s_clipped = np.clip(np.asarray(scores, dtype=np.float64), 0.0, 1.0)
+    y1 = (np.asarray(labels).reshape(-1) == 1).astype(np.float64)
+    bins = np.clip((s_clipped * n_bins).astype(np.int64), 0, n_bins - 1)
+    w_z = s_clipped
+    w_y = y1
+    vals = np.empty(n_resamples, dtype=np.float64)
+    for r in range(n_resamples):
+        draws = rng.integers(0, n, size=n)
+        c = np.bincount(draws, minlength=n).astype(np.float64)
+        counts = np.bincount(bins, weights=c, minlength=n_bins)
+        sum_z = np.bincount(bins, weights=c * w_z, minlength=n_bins)
+        sum_y = np.bincount(bins, weights=c * w_y, minlength=n_bins)
+        safe = counts > 0.0
+        denom = np.where(safe, counts, 1.0)
+        conf = np.where(safe, sum_z / denom, 0.0)
+        acc = np.where(safe, sum_y / denom, 0.0)
+        vals[r] = float(((counts / n) * np.abs(acc - conf)).sum())
+    alpha = (1.0 - ci_level) / 2.0
+    return float(np.quantile(vals, alpha)), float(np.quantile(vals, 1.0 - alpha))
+
+
+def _scalar_ci_from_ece(
+    metric: RankMetric,
+    *,
+    min_units: int,
+    n_resamples: int,
+    ci_level: float,
+    rng_seed: int,
+) -> ScalarCI:
+    if not metric.is_sufficient(min_units) or np.isnan(metric.value):
+        insufficient = not metric.is_sufficient(min_units)
+        return ScalarCI(
+            float("nan"), float("nan"), float("nan"), metric.n, insufficient=insufficient
+        )
+    lower, upper = _ece_bootstrap_ci(
+        metric.scores,
+        metric.labels,
+        n_bins=metric.n_bins,
+        n_resamples=n_resamples,
+        ci_level=ci_level,
+        rng_seed=rng_seed,
+    )
+    return ScalarCI(metric.value, lower, upper, metric.n, insufficient=False)
+
+
 def evaluate_detection(
     scores: object,
     labels: object,
@@ -673,6 +862,7 @@ def evaluate_detection(
     bootstrap_resamples: int = 5000,
     ci_level: float = DEFAULT_CI_LEVEL,
     oracle_mediated: bool | None = None,
+    bootstrap: bool = True,
 ) -> DetectionReport:
     """Compute every Sprint-6.1 KPI for one stratified cell at ``theta``.
 
@@ -700,7 +890,24 @@ def evaluate_detection(
     ece = expected_calibration_error(s, y, n_bins=n_bins)
     tail = targeted_tail_miss_rate(s, y, attack_label_id, theta, targeted_tail_id=targeted_tail_id)
 
+    # -- CI dispatch (Phase-6 perf profile) -------------------------------
+    # Proportions (false-accept / false-reject / undetected / targeted-tail)
+    # get the exact O(1) Wilson interval. ECE uses the tiled vectorized
+    # bootstrap. ROC/PR keep the reference case-bootstrap loop (they
+    # short-circuit to nan on the single-class stratified cells and are the
+    # only bootstrap the pooled diagnostic cell would run). ``bootstrap=False``
+    # (the diagnostic-pooled cell) suppresses the two remaining slot-scale
+    # bootstraps -- ROC/PR and ECE -- and the episode-scale delay bootstrap,
+    # reporting point estimates with nan bounds; the cheap exact Wilson
+    # proportions are still emitted.
+
     def rank_ci(m: RankMetric, seed: int) -> ScalarCI:
+        if not bootstrap:
+            return _point_only_ci(
+                m.value,
+                m.n,
+                sufficient=m.is_sufficient(min_verdicts_floor) and not np.isnan(m.value),
+            )
         return _scalar_ci_from_rank(
             m,
             min_units=min_verdicts_floor,
@@ -709,7 +916,31 @@ def evaluate_detection(
             rng_seed=seed,
         )
 
-    def sample_ci(m: MetricSample, seed: int) -> ScalarCI:
+    def ece_ci(m: RankMetric, seed: int) -> ScalarCI:
+        if not bootstrap:
+            return _point_only_ci(
+                m.value,
+                m.n,
+                sufficient=m.is_sufficient(min_verdicts_floor) and not np.isnan(m.value),
+            )
+        return _scalar_ci_from_ece(
+            m,
+            min_units=min_verdicts_floor,
+            n_resamples=bootstrap_resamples,
+            ci_level=ci_level,
+            rng_seed=seed,
+        )
+
+    def prop_ci(m: MetricSample) -> ScalarCI:
+        return _scalar_ci_from_proportion(m, min_units=min_verdicts_floor, ci_level=ci_level)
+
+    def delay_ci(m: MetricSample, seed: int) -> ScalarCI:
+        if not bootstrap:
+            return _point_only_ci(
+                m.value,
+                m.n,
+                sufficient=m.is_sufficient(min_verdicts_floor) and not np.isnan(m.value),
+            )
         return _scalar_ci_from_sample(
             m,
             min_units=min_verdicts_floor,
@@ -725,15 +956,15 @@ def evaluate_detection(
         n_negative=n_negative,
         roc_auc=rank_ci(roc, _SEED_ROC_AUC),
         pr_auc=rank_ci(prc, _SEED_PR_AUC),
-        false_accept_rate=sample_ci(far, _SEED_FALSE_ACCEPT),
-        false_reject_rate=sample_ci(frr, _SEED_FALSE_REJECT),
-        detection_delay_slots=sample_ci(delay, _SEED_DELAY),
-        undetected_episode_fraction=sample_ci(undet, _SEED_UNDETECTED),
-        expected_calibration_error=rank_ci(ece, _SEED_ECE),
-        targeted_tail_miss_rate=sample_ci(tail, _SEED_TAIL_MISS),
+        false_accept_rate=prop_ci(far),
+        false_reject_rate=prop_ci(frr),
+        detection_delay_slots=delay_ci(delay, _SEED_DELAY),
+        undetected_episode_fraction=prop_ci(undet),
+        expected_calibration_error=ece_ci(ece, _SEED_ECE),
+        targeted_tail_miss_rate=prop_ci(tail),
         n_targeted_tail_events=tail.n,
         min_verdicts_floor=int(min_verdicts_floor),
-        bootstrap_resamples=int(bootstrap_resamples),
+        bootstrap_resamples=int(bootstrap_resamples) if bootstrap else 0,
         ci_level=float(ci_level),
         oracle_mediated=oracle_mediated,
     )
