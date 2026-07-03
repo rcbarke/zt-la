@@ -93,6 +93,22 @@ split:
 # Carried in the same experiment config so Sprint 5.4 is a YAML edit, not a
 # schema rewrite. `targeted_tail_predicate_k` scopes targeted-tail misses
 # to event-window slots only (null -> read from the manifest at eval time).
+#
+# `objective` selects the frozen operating point and is the primary
+# Phase-6 tuning knob (all four are pure YAML edits -- no code change):
+#   youden_j            argmax(TPR - FPR)             [default, balanced]
+#   f1                  argmax F1 on the attacked class
+#   balanced_accuracy   argmax (TPR + TNR) / 2
+#   min_fr_at_target_fa minimize false-reject (self-inflicted DoS) subject
+#                       to false_accept_rate <= target_false_accept_rate
+#                       -- the security operating point. REQUIRES the
+#                       `target_false_accept_rate` knob below.
+#
+# Two optional knobs (defaulted in verifier.train.CalibrationConfig, so
+# omitting them leaves the resolved-config hash byte-identical) let the
+# Phase-6 tuning pass set the security point / rounding from YAML alone:
+#   target_false_accept_rate: 0.01   # false-accept ceiling for min_fr_at_target_fa
+#   metric_precision: 8              # rounding for the byte-stable calibration JSON
 calibration:
   theta_min: 0.0
   theta_max: 1.0

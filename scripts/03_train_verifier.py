@@ -77,6 +77,7 @@ from attacks.impact.replay import (
     load_frozen_release,
 )
 from harness.schema import ATTACK_LABEL_REGISTRY
+from verifier.calibrate import CalibrationError, calibrate_checkpoint
 from verifier.train import (
     TrainConfigError,
     VerifierExperimentConfig,
@@ -431,6 +432,18 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "training (fast plumbing check)."
         ),
     )
+    parser.add_argument(
+        "--calibrate-only",
+        action="store_true",
+        help=(
+            "Skip training and (re)freeze the Sprint 5.4 operating point for "
+            "checkpoints already on disk under --output. Rebuilds the same "
+            "held-out val split (deterministic) and writes a "
+            "<stem>.calibration.json beside each checkpoint plus a "
+            "calibrate_summary.json. Use this to close Phase 5 against "
+            "existing checkpoints without retraining."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -454,9 +467,11 @@ def _resolve_output_root(output: Path | None) -> Path:
     return _REPO_ROOT / "results" / "checkpoints" / "verifier"
 
 
-def _write_emit_summary(output_root: Path, summary: dict[str, Any]) -> Path:
+def _write_emit_summary(
+    output_root: Path, summary: dict[str, Any], *, filename: str = "emit_summary.json"
+) -> Path:
     output_root.mkdir(parents=True, exist_ok=True)
-    path = output_root / "emit_summary.json"
+    path = output_root / filename
     path.write_text(json.dumps(summary, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     return path
 
@@ -581,6 +596,42 @@ def _warn_on_degenerate_balance(train_bundle: Any, val_bundle: Any | None) -> No
         )
 
 
+def _freeze_operating_point(
+    *,
+    checkpoint_path: Path,
+    seeded: VerifierExperimentConfig,
+    val_bundle: Any,
+    output_root: Path,
+) -> dict[str, Any]:
+    """Calibrate one trained checkpoint on the held-out val bundle (Sprint 5.4).
+
+    Freezes ``<stem>.calibration.json`` beside the checkpoint and returns the
+    fields recorded into the run summary. Shared by the training loop (fresh
+    checkpoints) and ``--calibrate-only`` (existing checkpoints) so both paths
+    freeze the operating point identically. Passes the whole experiment config
+    as ``cfg`` so the calibrator honors the YAML ``calibration:`` knobs -- the
+    training-provenance JSON does not carry them. Raises
+    :class:`verifier.calibrate.CalibrationError` on malformed scores/labels
+    (fail-loud: an uncalibratable checkpoint is not Phase-6-usable).
+    """
+    calibration = calibrate_checkpoint(
+        checkpoint_path,
+        val_bundle,
+        cfg=seeded,
+        output_dir=(output_root / seeded.resolved_ablation()),
+        save=True,
+    )
+    return {
+        "calibration_path": str(
+            checkpoint_path.with_name(checkpoint_path.stem + ".calibration.json")
+        ),
+        "oracle_mediated": calibration.oracle_mediated,
+        "theta_trust": calibration.theta_trust,
+        "false_accept_rate": calibration.false_accept_rate,
+        "false_reject_rate": calibration.false_reject_rate,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
 
@@ -671,6 +722,78 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
+    # --- Calibrate-only: (re)freeze the operating point for checkpoints -------
+    # --- already on disk WITHOUT retraining. Rebuilds the same deterministic --
+    # --- val split above, then calibrates each expected checkpoint in the ----
+    # --- cfg x seed grid. This is the one-shot Phase-5 closer for existing ----
+    # --- Sprint 5.3 checkpoints; the training loop covers fresh + retrained --
+    # --- ones. Fail-loud if a checkpoint is missing (calibrating what is not -
+    # --- there is a config mismatch, not something to skip). -----------------
+    if args.calibrate_only:
+        calibrated: list[dict[str, Any]] = []
+        for cfg in configs:
+            for seed in range(args.seeds):
+                seeded = _with_seed(cfg, seed)
+                ablation = seeded.resolved_ablation()
+                ckpt_path = output_root / ablation / f"{seeded.name}__{ablation}__seed{seed}.pt"
+                if not ckpt_path.is_file():
+                    print(
+                        f"error: --calibrate-only: checkpoint not found: {ckpt_path}\n"
+                        f"  train it first, or check that --output/--config/--ablation/"
+                        f"--seeds match the training run that produced it.",
+                        file=sys.stderr,
+                    )
+                    return 1
+                print(
+                    f"calibrating {ablation} (seed {seed}) from {ckpt_path.name}...",
+                    flush=True,
+                )
+                try:
+                    cal_fields = _freeze_operating_point(
+                        checkpoint_path=ckpt_path,
+                        seeded=seeded,
+                        val_bundle=val_bundle,
+                        output_root=output_root,
+                    )
+                except CalibrationError as exc:
+                    print(
+                        f"error: calibration failed for {ablation} (seed {seed}): {exc}",
+                        file=sys.stderr,
+                    )
+                    return 1
+                calibrated.append(
+                    {
+                        "ablation": ablation,
+                        "name": seeded.name,
+                        "seed": seed,
+                        "config_hash": seeded.config_hash(),
+                        "checkpoint_path": str(ckpt_path),
+                        **cal_fields,
+                    }
+                )
+
+        calibrate_summary = {
+            "phase": 5,
+            "sprint": "5.4",
+            "task": "calibrate_only",
+            "git_commit": git_commit,
+            "dataset_short_sha": args.dataset_short_sha,
+            "config_path": str(args.config),
+            "ablation_arg": args.ablation,
+            "seeds": args.seeds,
+            "split_provenance": split_prov,
+            "calibrated": calibrated,
+            "wall_time_s": round(time.perf_counter() - t_start, 3),
+        }
+        summary_path = _write_emit_summary(
+            output_root, calibrate_summary, filename="calibrate_summary.json"
+        )
+        print(
+            f"calibrated {len(calibrated)} checkpoint(s) without retraining; "
+            f"summary -> {summary_path}"
+        )
+        return 0
+
     trained: list[dict[str, Any]] = []
     for cfg in configs:
         for seed in range(args.seeds):
@@ -707,6 +830,35 @@ def main(argv: list[str] | None = None) -> int:
                     else None,
                 }
             )
+
+            # --- Freeze the operating point (Sprint 5.4). Runs unconditionally
+            # --- in the normal training loop so every retrain -- including the
+            # --- Phase-6 hyperparameter sweep -- emits a calibrated threshold
+            # --- beside its checkpoint; a checkpoint without a frozen theta is
+            # --- unusable for Phase-6 replay. Calibrated on the held-out val
+            # --- bundle (leakage-clean: val selects theta, the Phase-6 test
+            # --- folds consume it). Fail-loud: a calibration that cannot run
+            # --- signals a broken checkpoint, not something to skip silently.
+            if result.checkpoint_path is not None:
+                print(
+                    f"calibrating {seeded.resolved_ablation()} (seed {seed})...",
+                    flush=True,
+                )
+                try:
+                    cal_fields = _freeze_operating_point(
+                        checkpoint_path=result.checkpoint_path,
+                        seeded=seeded,
+                        val_bundle=val_bundle,
+                        output_root=output_root,
+                    )
+                except CalibrationError as exc:
+                    print(
+                        f"error: calibration failed for "
+                        f"{seeded.resolved_ablation()} (seed {seed}): {exc}",
+                        file=sys.stderr,
+                    )
+                    return 1
+                trained[-1].update(cal_fields)
 
     summary = _make_summary(
         git_commit=git_commit,

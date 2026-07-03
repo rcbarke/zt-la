@@ -41,7 +41,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import numpy as np
 
@@ -156,7 +156,38 @@ class CalibrationConfig:
     """Threshold-sweep knobs (consumed by Sprint 5.4 :mod:`verifier.calibrate`).
 
     Carried in the same experiment config so 5.4 is a YAML edit, not a
-    config-schema rewrite.
+    config-schema rewrite. Every field is a hyperparameter the Phase-6
+    tuning pass may sweep from YAML alone; the calibrator reads them and
+    never hard-codes an operating point.
+
+    Attributes
+    ----------
+    theta_min, theta_max, theta_steps
+        Inclusive ``theta_trust`` grid: ``linspace(theta_min, theta_max,
+        theta_steps)``. ``theta`` is compared against the fused trust
+        ``z_t`` (higher ``z_t`` == lower trust), so the sweep is over the
+        authority-gating decision boundary.
+    ece_bins
+        Equal-width reliability bins over ``[0, 1]`` for the expected
+        calibration error.
+    objective
+        Threshold-selection rule, one of :attr:`_OBJECTIVES`: ``youden_j``
+        | ``f1`` | ``balanced_accuracy`` | ``min_fr_at_target_fa``. The
+        last is the security operating point -- minimize false-reject
+        (self-inflicted DoS) subject to a false-accept ceiling -- and
+        requires :attr:`target_false_accept_rate`.
+    target_false_accept_rate
+        False-accept (missed-tamper) ceiling for the ``min_fr_at_target_fa``
+        objective. ``None`` for the unconstrained objectives.
+    targeted_tail_predicate_k
+        Per-scenario ``predicate.k`` scoping targeted-tail misses to
+        event-window slots only (``None`` -> read from the manifest at
+        eval time). Recorded in the calibration provenance so the Phase-6
+        RQ2-G3 gate can assert event-window slot density.
+    metric_precision
+        Rounding for the byte-stable calibration JSON (mirrors
+        :attr:`TrainingConfig.metric_precision` so the re-run gate binds
+        to byte-identical output).
     """
 
     theta_min: float = 0.0
@@ -164,7 +195,51 @@ class CalibrationConfig:
     theta_steps: int = 101
     ece_bins: int = 15
     objective: str = "youden_j"
+    target_false_accept_rate: float | None = None
     targeted_tail_predicate_k: int | None = None
+    metric_precision: int = 8
+
+    #: Threshold-selection objectives the Sprint 5.4 calibrator implements.
+    #: Kept here (not only in :mod:`verifier.calibrate`) so config
+    #: validation fails fast on a typo without importing the calibrator.
+    #: A ``ClassVar`` so it is not a constructor field.
+    _OBJECTIVES: ClassVar[tuple[str, ...]] = (
+        "youden_j",
+        "f1",
+        "balanced_accuracy",
+        "min_fr_at_target_fa",
+    )
+
+    def __post_init__(self) -> None:
+        if self.theta_steps < 2:
+            raise TrainConfigError(f"calibration.theta_steps must be >= 2, got {self.theta_steps}")
+        if not (self.theta_min < self.theta_max):
+            raise TrainConfigError(
+                f"calibration.theta_min ({self.theta_min}) must be < theta_max ({self.theta_max})"
+            )
+        if self.ece_bins < 1:
+            raise TrainConfigError(f"calibration.ece_bins must be >= 1, got {self.ece_bins}")
+        if self.objective not in self._OBJECTIVES:
+            raise TrainConfigError(
+                f"calibration.objective must be one of {list(self._OBJECTIVES)!r}, "
+                f"got {self.objective!r}"
+            )
+        if self.objective == "min_fr_at_target_fa" and self.target_false_accept_rate is None:
+            raise TrainConfigError(
+                "calibration.objective 'min_fr_at_target_fa' requires "
+                "calibration.target_false_accept_rate"
+            )
+        if self.target_false_accept_rate is not None and not (
+            0.0 <= self.target_false_accept_rate <= 1.0
+        ):
+            raise TrainConfigError(
+                "calibration.target_false_accept_rate must be in [0, 1], "
+                f"got {self.target_false_accept_rate}"
+            )
+        if self.metric_precision < 0:
+            raise TrainConfigError(
+                f"calibration.metric_precision must be >= 0, got {self.metric_precision}"
+            )
 
 
 @dataclass(frozen=True)
