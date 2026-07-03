@@ -56,6 +56,17 @@ are absent the two RUE features are emitted as ``0.0`` and their names
 are recorded in :attr:`FeatureVector.degraded_features`, so a caller can
 tell "neutral by absence" apart from "genuinely zero growth".
 
+Labels (Sprint 6.3 label-integrity fix)
+---------------------------------------
+The binary authority-gating label is ``is_attacked OR harq_tampered``.
+``is_attacked`` tracks report-content perturbation only and is False by
+construction on every ``harq_tamper`` slot (the operator is a CSI-side
+no-op); the per-slot ``harq_tampered`` schema column carries the
+displaced-surface truth. When the ``harq_tampered`` column is absent
+(e.g. the vignette previews) the label falls back to ``is_attacked``
+alone and ``labels_harq_tampered`` is recorded in
+:attr:`FeatureVector.degraded_features`.
+
 Purity
 ------
 Reuses :mod:`metrics.rue` (Eqs. 5-7) for the RUE-waste feature rather
@@ -582,11 +593,37 @@ def build_verifier_features(
     matrix = np.column_stack([columns[name] for name in FEATURE_NAMES]).astype(np.float64)
 
     # -- Labels ---------------------------------------------------------
+    # The binary authority-gating label is the union of the two
+    # scheduler-visible corruption flags (Sprint 6.3 label-integrity fix):
+    #
+    # * ``is_attacked`` -- the injector's report-perturbation flag. It is
+    #   False by construction on every ``harq_tamper`` slot because
+    #   :meth:`attacks.harq_tamper.HARQTamperAttack.apply` is a CSI-side
+    #   no-op (the lie rides the ACK/NACK stream, not the report).
+    # * ``harq_tampered`` -- the per-slot HARQ flip flag the schema
+    #   records from :meth:`~attacks.harq_tamper.HARQTamperAttack.apply_harq`.
+    #
+    # Labeling from ``is_attacked`` alone silently drops the manuscript's
+    # displaced-feedback surface (Sec. II: "HARQ-adjacent corruption as a
+    # displaced feedback surface"): every harq_tamper slot becomes a
+    # negative, so a verifier alarm on a genuinely tampered slot is
+    # scored as a false reject. The RQ2-G1b label-coverage gate
+    # (:mod:`validation.detection_gates`) machine-enforces that every
+    # attacked family contributes positives at nonzero strength.
     if "is_attacked" in record:
         labels = np.asarray(record["is_attacked"]).astype(np.int64)
     else:
         labels = np.zeros(n_slots, dtype=np.int64)
         degraded.append("labels_is_attacked")
+    if "harq_tampered" in record:
+        harq_tampered = np.asarray(record["harq_tampered"]).astype(np.int64)
+        if int(harq_tampered.shape[0]) != n_slots:
+            raise FeatureExtractionError(
+                f"harq_tampered length {harq_tampered.shape[0]} disagrees with n_slots={n_slots}"
+            )
+        labels = np.maximum(labels, (harq_tampered != 0).astype(np.int64))
+    else:
+        degraded.append("labels_harq_tampered")
     if "attack_label_id" in record:
         attack_label_id = np.asarray(record["attack_label_id"]).astype(np.int64)
     else:

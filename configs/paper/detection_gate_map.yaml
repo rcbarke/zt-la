@@ -1,0 +1,163 @@
+# =============================================================================
+# Closing the Loop -- Sprint 6.3 RQ2 defense-gate map
+# =============================================================================
+# Configuration for :mod:`validation.detection_gates`, the Phase-6 analog of
+# the G11 claim-anchor map. Consumed by ``validate_defense.sh`` and by
+# ``python -m validation.detection_gates``. Every knob here is a YAML edit,
+# never a code rewrite, so the Phase-6 hyperparameter-tuning pass can retune
+# tolerances / bands without touching the gate library.
+#
+# Gate summary (OFFLINE_DEFENSE.md Sprint 6.3)
+# --------------------------------------------
+#   RQ2-G1     schema / finiteness: finite scalars or explicit nan +
+#              insufficient_n; no None / "n/a" leaks.
+#   RQ2-G1b    label coverage: every non-benign attack family contributes
+#              positive-labeled slots at nonzero strength. Catches the
+#              harq_tamper is_attacked-only labeling failure.
+#   RQ2-G2     directional ablation contrasts (paired-bootstrap CI, sign of
+#              the per-seed difference -- the ASR gate (b) criterion).
+#   RQ2-G3     targeted-tail miss rate scoped to event-window slots only;
+#              event counts coherent; optional predicate-k density band.
+#   RQ2-G4     oracle_mediated matches verifier.ablations.is_oracle_mediated
+#              on every (ablation, seed) block and every cell.
+#   RQ2-CLAIMS detection claim anchors resolve finite (and in band) against
+#              the live detection_metrics.json.
+# =============================================================================
+
+schema_version: "p6s63.v1"
+
+# Cap on per-gate failure strings surfaced in the report (full counts always
+# survive in n_failed).
+max_reported_failures: 25
+
+# -----------------------------------------------------------------------------
+# RQ2-G1b -- label coverage
+# -----------------------------------------------------------------------------
+# Families listed here are exempted from the positives-at-nonzero-strength
+# requirement (each exemption is surfaced as a note, never silent). Ship
+# empty: after the Sprint-6.3 label fix (is_attacked OR harq_tampered) every
+# family must carry positives. If a future operator is genuinely
+# label-invisible by design, exempt it here WITH a paper-facing rationale.
+label_coverage:
+  exempt_families: []
+
+# -----------------------------------------------------------------------------
+# RQ2-G2 -- directional ablation contrasts
+# -----------------------------------------------------------------------------
+g2:
+  fused_ablation: full_fusion
+  bootstrap:
+    n_resamples: 5000
+    ci_level: 0.95
+    rng_seed: 63          # distinct stream from the ASR gates (0..3)
+
+  # (a) Pooled diagnostic contrast: per seed, diff = fused - min(single).
+  # Pass iff the bootstrap CI *upper* bound <= tolerance (fused is not
+  # measurably worse than the best single stream).
+  #
+  # Tolerance rationale: the srs_dmrs_only oracle stream is near-perfect on
+  # honest slots, so its false-reject rate can undercut full fusion by a few
+  # hundredths of a percentage point while its false-accept rate is ~6x
+  # worse. The 0.002 (0.2 pp) FR budget lets the fused detector spend a
+  # negligible honest-side cost to buy the order-of-magnitude FA win the
+  # manuscript claims; FA itself is held to strict dominance.
+  pooled_contrast_metrics:
+    false_accept_rate:
+      tolerance: 0.0
+    false_reject_rate:
+      tolerance: 0.002
+
+  # (b) Displaced-surface contrasts: per seed, family-level n-weighted rate,
+  # diff = blind - fused. Pass iff the bootstrap CI *lower* bound > min_gap
+  # (the report-blind stream measurably misses the displaced surface).
+  # These encode the manuscript Sec. V/VI claim that report-only evidence
+  # misses the HARQ / RI displaced feedback surfaces. spatial_pmi is
+  # deliberately absent: pmi_temporal_jump lives in the reported stream, so
+  # reported_only legitimately sees PMI randomization.
+  displaced_surface_contrasts:
+    - attack_family: harq_tamper
+      blind_ablation: reported_only
+      metric: false_accept_rate
+      min_gap: 0.0
+    - attack_family: spatial_ri
+      blind_ablation: reported_only
+      metric: false_accept_rate
+      min_gap: 0.0
+
+# -----------------------------------------------------------------------------
+# RQ2-G3 -- targeted-tail integrity
+# -----------------------------------------------------------------------------
+g3:
+  # Families whose cells may carry targeted-tail event slots. Composite
+  # scenarios carry attack_label_id=10, so they never bear tail events.
+  event_bearing_families:
+    - targeted_tail
+  # Optional per-predicate-k event-density band: n_events / n_positive over
+  # the event-bearing families, keyed by the frozen calibration's
+  # targeted_tail_predicate_k. Empty -> the density sub-check is reported as
+  # SKIPPED with the observed density; populate after the Sprint-5.4
+  # calibration freeze records predicate_k on the HDF5 path.
+  event_density_band_by_k: {}
+
+# -----------------------------------------------------------------------------
+# RQ2-CLAIMS -- detection claim anchors (the Phase-6 DoD binding for the
+# manuscript Sec. VI detection sentence)
+# -----------------------------------------------------------------------------
+# Anchor paths resolve against the live detection_metrics.json via the same
+# dotted-path resolver as G11. Template tokens <ablation> / <split> / <seed>
+# expand across the emitted grid, so a claim written once keeps binding
+# through the Phase-6 hyperparameter sweeps. ``mechanism_required: false``
+# forward-declares a claim whose prose has not landed (skipped, surfaced).
+#
+# NOTE on the pooled paths: the diagnostic_pooled cell is bound here ONLY as
+# a structural existence / sanity band for the Sec. VI sentence "never pooled
+# into a single accuracy number" -- the stratified cells remain the reported
+# result. Bands are deliberately loose; the Sprint-8.4 defense claim map
+# (claim_anchor_map.yaml extension) carries the tight paper-facing numbers.
+detection_claims:
+  - claim_id: "VI.det.1"
+    section: "VI"
+    prose_excerpt: "stratified by channel x attack family x strength x baseline controller x traffic profile"
+    anchor_key_path: "stratify_by"
+    notes: "Container non-empty: the emit declares its stratification axes."
+
+  - claim_id: "VI.det.2"
+    section: "VI"
+    prose_excerpt: "seven detection KPIs reported per stratified cell"
+    anchor_key_path: "detection_grid.<ablation>.<split>.<seed>.cells"
+    ablations: [full_fusion]
+    notes: "Every full-fusion seed emits a non-empty stratified cell map."
+
+  - claim_id: "VI.det.3"
+    section: "VI"
+    prose_excerpt: "full-fusion verifier false-accept rate (diagnostic pooled)"
+    anchor_key_path: "detection_grid.<ablation>.<split>.<seed>.diagnostic_pooled.false_accept_rate.value"
+    ablations: [full_fusion]
+    expected_band: [0.0, 0.05]
+    notes: "Loose sanity band; retune after the harq-label retrain + HPO."
+
+  - claim_id: "VI.det.4"
+    section: "VI"
+    prose_excerpt: "full-fusion verifier false-reject rate (diagnostic pooled)"
+    anchor_key_path: "detection_grid.<ablation>.<split>.<seed>.diagnostic_pooled.false_reject_rate.value"
+    ablations: [full_fusion]
+    expected_band: [0.0, 0.02]
+    notes: "False-reject discipline: the defense must not self-inflict DoS."
+
+  - claim_id: "VI.det.5"
+    section: "VI"
+    prose_excerpt: "targeted-tail misses counted only on event-window slots"
+    anchor_key_path: "detection_grid.<ablation>.<split>.<seed>.diagnostic_pooled.targeted_tail_miss_rate.value"
+    ablations: [full_fusion]
+    expected_band: [0.0, 0.05]
+    notes: "Event-window scoping is machine-enforced by RQ2-G3; this binds the value."
+
+  - claim_id: "VI.det.6"
+    section: "VI"
+    prose_excerpt: "OOD generalization to held-out attack families"
+    anchor_key_path: "detection_grid.full_fusion.ood_by_attack_family"
+    mechanism_required: false
+    notes: >-
+      Forward-declared: flips to required once the OOD-split eval
+      (04_eval_detection.py --config with split.mode: ood, emitted as
+      detection_metrics_ood.json or merged) lands before the Phase-7 freeze.
