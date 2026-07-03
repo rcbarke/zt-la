@@ -197,8 +197,6 @@ closing-the-loop/
 │       ├── validate_rt_sinr.py          # Pre-regen RT-SINR validation (HARNESS_BUGS.md Bug 3)
 │       └── diagnose_*.py                # Per-sprint root-cause diagnostics (gate (c), RT SINR, ...)
 │
-├── notebooks/                           # Exploratory / diagnostic (author-facing)
-│
 ├── tests/
 │   ├── conftest.py                      # Pytest root; testpaths wired in pyproject.toml
 │   ├── unit/                            # 43 unit-test modules
@@ -291,32 +289,6 @@ bash scripts/09_run_srk_online.sh
 ```
 
 `validate_v1.sh` is the canonical Phase 3 entry point. It is idempotent and auto-detects which workflow to run based on whether `dataset/wheatley_csi/manifests/v1/manifest.json` is already on disk: a fresh clone runs the full build (lint → tests → smoke → dryruns → preflight → v1 sweep → gates → freeze), and any subsequent run revalidates the existing build (lint → tests → smoke anchor → stale + corrupt scan → `--resume` backfill → gates → freeze). The `--mode close-phase-asr` invocation chains `validate_v1.sh --mode accept` (the dataset acceptance leg, gates a–m), `validate_asr.sh --mode accept` (the paper-artifact leg, G8–G11), and `validate_asr_vignettes.sh --mode accept` (the Phase-ASR vignette leg, ASR-G1–G5); the composite returns exit 0 only when all three legs simultaneously pass. The predecessor `--mode close-phase-4` chains the first two legs only and is retained for incremental rebuilds that don't touch `data_samples/`.
-
----
-
-## Contributors and Module Ownership
-
-This repository is a multi-author effort. Module ownership follows the scope delineation proposed in April 2026: each subsystem has a primary lead and a secondary collaborator. The lead authors all changes and reviews PRs; the secondary collaborator co-designs and is the second reviewer. Evaluation, metrics, and the experimental harness are jointly owned and reviewed by all core contributors.
-
-| Module | Primary | Secondary | Notes |
-|---|---|---|---|
-| `dataset/`, `dataset/wheatley_csi/` | Ryan Barker (`@rcbarke`) | Caroline Scott (`@caroline-scott`) | Wheatley-CSI schema, generation, splits, manifests |
-| `src/attacks/impact/`, `src/metrics/` | Ryan Barker (`@rcbarke`) | All core contributors | Phase 4 RQ1 attack-impact analysis; RUE/fairness telemetry |
-| `src/verifier/` | Ryan Barker (`@rcbarke`) | Julia Boone (`@jcboone`) | Anomaly-detector training, calibration, ablations |
-| `src/ppo_zt_la/` | Ryan Barker (`@rcbarke`) | Alireza Ebrahimi Dorcheh (`@alirezalab134`) | PPO actor-critic, environment, reward shaping |
-| `src/channel/`, `src/link_adaptation/` | Ryan Barker (`@rcbarke`) | Tolunay Seyfi (`@tseyfi`), Alireza Ebrahimi Dorcheh (`@alirezalab134`) | Sionna PHY/SYS/RT wrappers, OLLA, SALAD wrap, four-stage scheduler |
-| `src/srk_integration/` | Ryan Barker (`@rcbarke`) | Tolunay Seyfi (`@tseyfi`), Alireza Ebrahimi Dorcheh (`@alirezalab134`) | MAC injector patch, CUDA-channel hooks, FlexRIC xApp |
-| `src/metrics/rue.py` | Ryan Barker (`@rcbarke`) | Joseph Boccuzzi (`@jboccuzzi`, NVIDIA) | Windowed RUE_sched / RUE_good / RUE_waste extension |
-| `src/harness/`, `src/validation/` | All core contributors | — | Joint ownership; any core contributor may merge |
-| `scripts/`, `notebooks/` | All core contributors | — | Reproducibility surface; PRs require one reviewer outside the author |
-| `docs/threat_model.md` | Ryan Barker (`@rcbarke`) | (R. R. Brooks, prospective co-author) | Threat model, attack-class formalization, IDS-evasion framing |
-| `docs/architecture.md`, `docs/metrics.md`, `docs/srk_notes.md` | Ryan Barker (`@rcbarke`) | Module primaries above | Each doc is reviewed by the primary of the module(s) it describes |
-
-**Advisor sign-off.** Fatemeh Afghah (`@fafghah`) has final review authority on all submissions and releases tied to this repository.
-
-**Prospective co-author.** Once the implementation lands, R. R. Brooks (Clemson) is invited as a co-author and prospective reviewer of the threat model and IDS-evasion components, given the direct intellectual lineage of those sections to his DDoS-history and entropy-spoofing work.
-
-**External collaboration.** Ryan to present the RUE / spectral-efficiency telemetry to Joseph Boccuzzi. Joe is the original author of the underlying 6G RUE formulation. Implementation of the windowed extension and its integration into the link-adaptation loop is located in this repo.
 
 ---
 
