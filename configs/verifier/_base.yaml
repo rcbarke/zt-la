@@ -52,7 +52,7 @@ model:
 # class-imbalanced authority-gating task). All seeded for determinism.
 train:
   epochs: 40
-  batch_size: 256
+  batch_size: 4096
   lr: 1.0e-3
   weight_decay: 0.0
   optimizer: adam        # one of {adam, adamw, sgd}
@@ -63,7 +63,7 @@ train:
   early_stopping_patience: 8          # null disables early stopping
   shuffle: true
   seed: 0
-  device: cpu            # cpu / cuda / auto
+  device: auto           # auto -> cuda if available else cpu; or cpu / cuda
   metric_precision: 8    # rounding for the byte-stable provenance JSON
 
 # -----------------------------------------------------------------------------

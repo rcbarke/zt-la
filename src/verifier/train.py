@@ -482,6 +482,7 @@ def train_verifier(
     dataset_short_sha: str = "",
     git_commit: str = "unknown",
     save: bool = True,
+    verbose: bool = False,
 ) -> TrainResult:
     """Train one MoE detector for ``cfg.ablation`` on ``train_bundle``.
 
@@ -505,6 +506,10 @@ def train_verifier(
         commit), recorded verbatim.
     save
         When ``False``, train in memory and skip disk writes (unit tests).
+    verbose
+        When ``True``, print a per-epoch heartbeat (epoch, train loss, and
+        val metrics) to stdout. Off by default so the unit tests and the
+        byte-stable provenance path stay quiet; the CLI driver turns it on.
 
     Returns
     -------
@@ -547,7 +552,18 @@ def train_verifier(
     best_state: dict[str, Any] | None = None
     epochs_without_improve = 0
 
+    if verbose:
+        print(
+            f"  [{ablation}] device={device} n_train={n} "
+            f"batch_size={tcfg.batch_size} epochs={tcfg.epochs} "
+            f"pos_weight={pos_weight:.3f}",
+            flush=True,
+        )
+
+    import time as _time
+
     for epoch in range(tcfg.epochs):
+        _t_epoch = _time.perf_counter()
         model.train()
         if tcfg.shuffle:
             perm = torch.randperm(n, generator=generator).to(device)
@@ -591,12 +607,37 @@ def train_verifier(
             epochs_without_improve = 0
         else:
             epochs_without_improve += 1
-            if (
-                tcfg.early_stopping_patience is not None
-                and val_bundle is not None
-                and epochs_without_improve >= tcfg.early_stopping_patience
-            ):
-                break
+
+        if verbose:
+            dt = _time.perf_counter() - _t_epoch
+            val_bits = ""
+            if "val_pr_auc" in epoch_metrics:
+                val_bits = (
+                    f" val_loss={epoch_metrics.get('val_loss', float('nan')):.4f}"
+                    f" val_pr_auc={epoch_metrics.get('val_pr_auc', float('nan')):.4f}"
+                    f" val_roc_auc={epoch_metrics.get('val_roc_auc', float('nan')):.4f}"
+                )
+            star = " *" if improved else ""
+            print(
+                f"  [{ablation}] epoch {epoch + 1:>3}/{tcfg.epochs} "
+                f"train_loss={epoch_metrics['train_loss']:.4f}{val_bits} "
+                f"({dt:.1f}s){star}",
+                flush=True,
+            )
+
+        if (
+            not improved
+            and tcfg.early_stopping_patience is not None
+            and val_bundle is not None
+            and epochs_without_improve >= tcfg.early_stopping_patience
+        ):
+            if verbose:
+                print(
+                    f"  [{ablation}] early stop at epoch {epoch + 1} "
+                    f"(no val improvement for {tcfg.early_stopping_patience})",
+                    flush=True,
+                )
+            break
 
     if best_state is not None:
         model.load_state_dict(best_state)

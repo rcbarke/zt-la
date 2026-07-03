@@ -158,11 +158,21 @@ def _samples_from_hdf5(
     scenario_ids: Sequence[str],
     *,
     window: int,
+    progress_label: str = "",
+    progress_every: int = 500,
 ) -> list[ScenarioSample]:
-    """Load one :class:`ScenarioSample` per scenario id from its HDF5 shard."""
+    """Load one :class:`ScenarioSample` per scenario id from its HDF5 shard.
+
+    Emits a progress line every ``progress_every`` shards (0 disables) so a
+    multi-thousand-shard load on the full release is not silent. Reading and
+    feature-extracting ~23k shards takes minutes; the heartbeat distinguishes
+    a working load from a hang.
+    """
     by_id = _entries_by_id(release)
+    total = len(scenario_ids)
     samples: list[ScenarioSample] = []
-    for sid in scenario_ids:
+    t0 = time.perf_counter()
+    for i, sid in enumerate(scenario_ids):
         entry = by_id.get(sid)
         if entry is None:
             raise DriverError(f"split references unknown scenario_id {sid!r}")
@@ -177,6 +187,14 @@ def _samples_from_hdf5(
                 window=window,
             )
         )
+        if progress_every and (i + 1) % progress_every == 0:
+            elapsed = time.perf_counter() - t0
+            rate = (i + 1) / elapsed if elapsed > 0 else 0.0
+            eta = (total - (i + 1)) / rate if rate > 0 else float("nan")
+            print(
+                f"  [{progress_label}] {i + 1}/{total} shards ({rate:.0f}/s, ETA {eta:.0f}s)",
+                flush=True,
+            )
     return samples
 
 
@@ -443,26 +461,87 @@ def _write_emit_summary(output_root: Path, summary: dict[str, Any]) -> Path:
     return path
 
 
+def _resolve_split_only(
+    *,
+    release: Any,
+    vignette_dir: Path | None,
+    cfg: VerifierExperimentConfig,
+) -> dict[str, Any]:
+    """Resolve the split and return its provenance WITHOUT reading any shard.
+
+    This is the dry-run pre-flight: it reads only the manifest
+    ``scenario_tuple`` dicts (fast, in-memory), builds the blocked split, and
+    reports fold sizes / train-val counts. It catches the structural traps
+    (empty training fold, bad split config, folds-exceed-blocks) in seconds,
+    without the multi-minute cost of feature-extracting every shard.
+
+    Class balance (positive rate) is deliberately NOT reported here: it
+    requires reading the per-slot ``is_attacked`` column off every shard,
+    which is the expensive step the dry-run exists to avoid. The real run
+    reports it (see :func:`_build_bundles`).
+    """
+    if release is None:
+        # Vignette path: count the previews (cheap; JSON reads only).
+        files = sorted(p for p in vignette_dir.glob("*.json") if p.is_file())
+        return {
+            "kind": "vignette_preview_smoke",
+            "n_vignettes": len(files),
+            "window": cfg.split.window,
+        }
+    split = _build_split(release, cfg)
+    train_ids, val_ids = _train_val_ids(split, cfg)
+    if not train_ids:
+        raise DriverError("split produced an empty training set")
+    split_prov = split.provenance()
+    split_prov["n_train_scenarios"] = len(train_ids)
+    split_prov["n_val_scenarios"] = len(val_ids)
+    return split_prov
+
+
 def _build_bundles(
     *,
     release: Any,
     vignette_dir: Path | None,
     cfg: VerifierExperimentConfig,
 ) -> tuple[Any, Any | None, dict[str, Any]]:
-    """Build (train_bundle, val_bundle, split_provenance)."""
+    """Build (train_bundle, val_bundle, split_provenance).
+
+    On the HDF5 path this reads and feature-extracts every train/val shard
+    (minutes on the full release) and additionally records the assembled
+    class balance (``train_positive_rate`` / ``val_positive_rate``) in the
+    provenance so a degenerate single-class split is visible in the emit
+    summary -- the class-balance pre-flight the dry-run cannot do cheaply.
+    """
     window = cfg.split.window
     if release is not None:
         split = _build_split(release, cfg)
         train_ids, val_ids = _train_val_ids(split, cfg)
         if not train_ids:
             raise DriverError("split produced an empty training set")
-        train_samples = _samples_from_hdf5(release, train_ids, window=window)
-        val_samples = _samples_from_hdf5(release, val_ids, window=window) if val_ids else []
+        print(
+            f"loading {len(train_ids)} train + {len(val_ids)} val shards "
+            f"(this reads HDF5 off disk; progress every 500)...",
+            flush=True,
+        )
+        train_samples = _samples_from_hdf5(
+            release, train_ids, window=window, progress_label="train"
+        )
+        val_samples = (
+            _samples_from_hdf5(release, val_ids, window=window, progress_label="val")
+            if val_ids
+            else []
+        )
         train_bundle = build_bundle(train_samples, window=window)
         val_bundle = build_bundle(val_samples, window=window) if val_samples else None
         split_prov = split.provenance()
         split_prov["n_train_scenarios"] = len(train_ids)
         split_prov["n_val_scenarios"] = len(val_ids)
+        split_prov["train_slots"] = int(train_bundle.n_slots)
+        split_prov["train_positive_rate"] = round(float(train_bundle.positive_rate), 6)
+        if val_bundle is not None:
+            split_prov["val_slots"] = int(val_bundle.n_slots)
+            split_prov["val_positive_rate"] = round(float(val_bundle.positive_rate), 6)
+        _warn_on_degenerate_balance(train_bundle, val_bundle)
         return train_bundle, val_bundle, split_prov
 
     # Vignette-preview smoke path: no split (too few samples for CV); the
@@ -474,8 +553,32 @@ def _build_bundles(
         "kind": "vignette_preview_smoke",
         "n_vignettes": len(samples),
         "window": window,
+        "train_slots": int(bundle.n_slots),
+        "train_positive_rate": round(float(bundle.positive_rate), 6),
     }
+    _warn_on_degenerate_balance(bundle, None)
     return bundle, bundle, split_prov
+
+
+def _warn_on_degenerate_balance(train_bundle: Any, val_bundle: Any | None) -> None:
+    """Print a loud warning if a bundle is single-class (unlearnable)."""
+    tpr = float(train_bundle.positive_rate)
+    print(
+        f"class balance: train positive_rate={tpr:.4f}"
+        + (
+            f", val positive_rate={float(val_bundle.positive_rate):.4f}"
+            if val_bundle is not None
+            else ""
+        ),
+        flush=True,
+    )
+    if tpr in (0.0, 1.0):
+        print(
+            "  WARNING: training set is single-class (positive_rate="
+            f"{tpr:.1f}). pos_weight=auto will degenerate and the detector "
+            "cannot learn. Check the split / manifest before training.",
+            flush=True,
+        )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -510,10 +613,55 @@ def main(argv: list[str] | None = None) -> int:
     git_commit = _git_commit_hash()
     t_start = time.perf_counter()
 
-    # Build the shared train/val bundles once (they do not depend on the
-    # ablation; the ablation only masks experts at forward time).
+    # Load the release once (fast: reads the manifest JSON, not the shards).
     try:
         release = _load_release_or_none(args.manifest)
+    except DriverError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    # --- Dry run: resolve the split and report sizes WITHOUT reading any -----
+    # --- shard. Catches empty folds / bad split config / missing config -----
+    # --- in seconds instead of the ~10-25 min a full shard load costs. ------
+    if args.dry_run:
+        try:
+            split_prov = _resolve_split_only(
+                release=release, vignette_dir=args.vignette_dir, cfg=base_cfg
+            )
+        except (DriverError, SplitError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        trained = [
+            {
+                "ablation": _with_seed(cfg, seed).resolved_ablation(),
+                "name": _with_seed(cfg, seed).name,
+                "seed": seed,
+                "config_hash": _with_seed(cfg, seed).config_hash(),
+                "dry_run": True,
+            }
+            for cfg in configs
+            for seed in range(args.seeds)
+        ]
+        summary = _make_summary(
+            git_commit=git_commit,
+            dataset_short_sha=args.dataset_short_sha,
+            release=release,
+            config_path=args.config,
+            ablation_arg=args.ablation,
+            seeds=args.seeds,
+            dry_run=True,
+            split_prov=split_prov,
+            trained=trained,
+            t_start=t_start,
+        )
+        summary_path = _write_emit_summary(output_root, summary)
+        _print_dry_run_report(split_prov, trained, summary_path)
+        return 0
+
+    # --- Real run: build the shared train/val bundles once (expensive; -------
+    # --- reads + feature-extracts every shard, with progress + a -----------
+    # --- class-balance readout). -------------------------------------------
+    try:
         train_bundle, val_bundle, split_prov = _build_bundles(
             release=release,
             vignette_dir=args.vignette_dir,
@@ -527,16 +675,10 @@ def main(argv: list[str] | None = None) -> int:
     for cfg in configs:
         for seed in range(args.seeds):
             seeded = _with_seed(cfg, seed)
-            record: dict[str, Any] = {
-                "ablation": seeded.resolved_ablation(),
-                "name": seeded.name,
-                "seed": seed,
-                "config_hash": seeded.config_hash(),
-            }
-            if args.dry_run:
-                record["dry_run"] = True
-                trained.append(record)
-                continue
+            print(
+                f"training {seeded.resolved_ablation()} (seed {seed})...",
+                flush=True,
+            )
             result = train_verifier(
                 seeded,
                 train_bundle=train_bundle,
@@ -545,9 +687,14 @@ def main(argv: list[str] | None = None) -> int:
                 dataset_short_sha=args.dataset_short_sha,
                 git_commit=git_commit,
                 save=True,
+                verbose=True,
             )
-            record.update(
+            trained.append(
                 {
+                    "ablation": seeded.resolved_ablation(),
+                    "name": seeded.name,
+                    "seed": seed,
+                    "config_hash": seeded.config_hash(),
                     "best_epoch": result.best_epoch,
                     "best_metric": result.best_metric,
                     "oracle_mediated": result.oracle_mediated,
@@ -560,29 +707,88 @@ def main(argv: list[str] | None = None) -> int:
                     else None,
                 }
             )
-            trained.append(record)
 
-    summary: dict[str, Any] = {
+    summary = _make_summary(
+        git_commit=git_commit,
+        dataset_short_sha=args.dataset_short_sha,
+        release=release,
+        config_path=args.config,
+        ablation_arg=args.ablation,
+        seeds=args.seeds,
+        dry_run=False,
+        split_prov=split_prov,
+        trained=trained,
+        t_start=t_start,
+    )
+    summary_path = _write_emit_summary(output_root, summary)
+    print(f"trained {len(trained)} detector(s); emit summary -> {summary_path}")
+    return 0
+
+
+def _make_summary(
+    *,
+    git_commit: str,
+    dataset_short_sha: str,
+    release: Any,
+    config_path: Path,
+    ablation_arg: str,
+    seeds: int,
+    dry_run: bool,
+    split_prov: dict[str, Any],
+    trained: list[dict[str, Any]],
+    t_start: float,
+) -> dict[str, Any]:
+    return {
         "phase": 5,
         "sprint": "5.3",
         "task": "verifier_training",
         "git_commit": git_commit,
-        "dataset_short_sha": args.dataset_short_sha,
+        "dataset_short_sha": dataset_short_sha,
         "data_path": "hdf5" if release is not None else "vignette_preview",
-        "config": str(Path(args.config).resolve()),
-        "ablation_arg": args.ablation,
-        "seeds": args.seeds,
-        "dry_run": bool(args.dry_run),
+        "config": str(Path(config_path).resolve()),
+        "ablation_arg": ablation_arg,
+        "seeds": seeds,
+        "dry_run": bool(dry_run),
         "split": split_prov,
         "trained": trained,
         "wall_clock_s": round(time.perf_counter() - t_start, 3),
     }
-    summary_path = _write_emit_summary(output_root, summary)
+
+
+def _print_dry_run_report(
+    split_prov: dict[str, Any], trained: list[dict[str, Any]], summary_path: Path
+) -> None:
+    print("[DRY RUN] split resolved without reading any shard.\n")
+    kind = split_prov.get("kind", "?")
+    if kind == "blocked_kfold":
+        print(f"  split kind        : {kind}")
+        print(f"  folds             : {split_prov.get('folds')}")
+        print(f"  block policy      : {split_prov.get('block_policy')}")
+        print(f"  n_blocks          : {split_prov.get('n_blocks')}")
+        print(f"  n_scenarios       : {split_prov.get('n_scenarios')}")
+        print(f"  fold sizes        : {split_prov.get('fold_sizes')}")
+        print(f"  train scenarios   : {split_prov.get('n_train_scenarios')}")
+        print(f"  val scenarios     : {split_prov.get('n_val_scenarios')}")
+    elif kind == "ood_by_attack_family":
+        print(f"  split kind        : {kind}")
+        print(f"  held-out families : {split_prov.get('held_out_families')}")
+        print(f"  train scenarios   : {split_prov.get('n_train')}")
+        print(f"  val scenarios     : {split_prov.get('n_val')}")
+        print(f"  test scenarios    : {split_prov.get('n_test')}")
+    else:
+        print(f"  split kind        : {kind}")
+        print(f"  n_vignettes       : {split_prov.get('n_vignettes')}")
+    n_ablations = len({t["ablation"] for t in trained})
     print(
-        f"trained {len(trained)} detector(s); emit summary -> {summary_path}"
-        + ("  [DRY RUN]" if args.dry_run else "")
+        f"\n  would train       : {len(trained)} detector(s) "
+        f"({n_ablations} ablation(s) x {len(trained) // max(n_ablations, 1)} seed(s))"
     )
-    return 0
+    print(
+        "\n  NOTE: class balance (positive_rate) is not computed in a dry run "
+        "(it requires reading every shard). The real run reports it and warns "
+        "on a single-class split."
+    )
+    print(f"\nemit summary -> {summary_path}  [DRY RUN]")
 
 
 if __name__ == "__main__":

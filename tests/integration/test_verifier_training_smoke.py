@@ -127,6 +127,42 @@ def test_driver_dry_run_resolves_all_ablations(vignette_dir: Path, tmp_path: Pat
     assert {t["ablation"] for t in summary["trained"]} == set(_ABLATIONS)
 
 
+def test_driver_dry_run_does_not_read_shards(vignette_dir: Path, tmp_path: Path) -> None:
+    # A dry run must NOT build bundles, so it never computes class balance
+    # (that requires reading every shard). Its split block must therefore
+    # carry no positive_rate key.
+    out = tmp_path / "dry"
+    proc = _run(
+        "--vignette-dir", str(vignette_dir), "--ablation", "all", "--dry-run", "--output", str(out)
+    )
+    assert proc.returncode == 0, proc.stderr
+    summary = json.loads((out / "emit_summary.json").read_text(encoding="utf-8"))
+    assert (
+        "train_positive_rate" not in summary["split"]
+    ), "dry run computed class balance -- it must not read shards"
+    assert "n_vignettes" in summary["split"]
+
+
+def test_driver_real_run_records_class_balance(vignette_dir: Path, tmp_path: Path) -> None:
+    # The real run reports positive_rate so a degenerate single-class split is
+    # visible in the emit summary (the class-balance pre-flight).
+    out = tmp_path / "train"
+    proc = _run(
+        "--vignette-dir",
+        str(vignette_dir),
+        "--ablation",
+        "full_fusion",
+        "--seeds",
+        "1",
+        "--output",
+        str(out),
+    )
+    assert proc.returncode == 0, proc.stderr
+    summary = json.loads((out / "emit_summary.json").read_text(encoding="utf-8"))
+    assert "train_positive_rate" in summary["split"]
+    assert 0.0 <= summary["split"]["train_positive_rate"] <= 1.0
+
+
 def test_driver_trains_full_grid_and_writes_checkpoints(vignette_dir: Path, tmp_path: Path) -> None:
     out = tmp_path / "train"
     proc = _run(
