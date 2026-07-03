@@ -19,7 +19,6 @@ This repository implements the evaluation pipeline described in the INFOCOM 2027
 | 6 | Verifier offline evaluation (FA/FR, ROC, PR, detection delay) | ⏳ Pending |
 | 7 | PPO-ZT-LA training (PPO actor-critic over verifier-aware env) | ⏳ Pending |
 | 8 | PPO-ZT-LA offline evaluation (defended Fig. 3b–3c, RUE, deadline-miss) | ⏳ Pending |
-| 9 | Online SRK standup (CIR translator + MAC injector; Tier-B subset only) | ⏳ Pending (DGX Spark / Jetson Orin) |
 
 **Phase 4 and Phase ASR Analysis are closed against the v1.2 release archive.** The replay-only RQ1 analysis ran as Phase 4 Sprints 1–11 (with sub-sprints 7-RCA, 8, 9.1–9.9, and 10 Phase D.1–D.4) and Phase ASR Analysis Sprints A–D plus the Sprint-6.x figure refactor (Fig. 2 redesign as a 3×4 grid, the discussion-metrics retirement of the `absorbing_barrier` / `phase_transition` regime split, and the new `VII.A.olla_offset_clip_threshold` claim with its paired 9 dB / 24 dB AWGN-OLLA vignettes). The Phase-ASR-close composite gate
 
