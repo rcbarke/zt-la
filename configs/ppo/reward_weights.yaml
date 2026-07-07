@@ -1,0 +1,72 @@
+# =============================================================================
+# Phase 7 Sprint 7.1 -- PPO-ZT-LA reward weights
+# =============================================================================
+# Resolves to `ppo_zt_la.reward.ZTRewardWeights` via
+# `ppo_zt_la.reward.load_reward_weights` (deep-merged `extends:` chain,
+# unknown top-level sections rejected -- same contract as the verifier
+# configs). Tuning the reward is a YAML edit here, never a code change
+# (OFFLINE_DEFENSE.md "hyperparameter tuning is YAML changes" mandate).
+#
+# Manuscript Sec. III reward:
+#   r_ZT_t = RUEgood_t
+#          - alpha_w * RUEwaste_t
+#          - lambda_b * [BLERhat_t - tau]_+
+#          - lambda_u * 1{URLLCFail_t}
+#          - lambda_f * 1{FalseReject_t}
+#          - lambda_o * V^{u,r}_{t-w:t}
+#          - alpha_c * C(a_ZT_t)
+# subject to J_BLER <= tau, J^p99_URLLC <= epsilon_tail,
+# J_FR <= epsilon_fr, J_osc <= epsilon_osc, with the lambdas updated by
+# projected dual ascent from observed constraint violations.
+#
+# References
+# ----------
+# * src/ppo_zt_la/reward.py :: ZTRewardWeights / load_reward_weights
+# * Closing the Loop Sec. III -- reward + constrained objective
+# * OFFLINE_DEFENSE.md Sprint 7.1 / 7.4
+# =============================================================================
+
+name: zt_reward_default
+
+# -----------------------------------------------------------------------------
+# reward -- static term weights (maps 1:1 to RewardTermWeights)
+# -----------------------------------------------------------------------------
+reward:
+  alpha_w: 1.0     # weight on per-slot RUEwaste_t
+  alpha_c: 0.1     # weight on the intervention cost C(a_ZT_t)
+  tau: 0.1         # URLLC target BLER; hinge target AND J_BLER dual target
+  window: 10       # trailing window w for BLERhat_t and V^{u,r}; matches the
+                   # Phase-5 verifier feature window
+
+# -----------------------------------------------------------------------------
+# action_cost -- C(a_ZT) pricing (maps 1:1 to ActionCostWeights)
+# -----------------------------------------------------------------------------
+# Invariant: C(nominal) == 0 (delta_ZT = 0, no rank cap below nominal,
+# no probe, no hold), so the LOLLA-style near-zero weight init is
+# reward-neutral. Enforced by tests/unit/test_zt_reward.py.
+action_cost:
+  c_delta: 1.0         # per-unit cost of |delta_ZT| (after scaling)
+  delta_scale_db: 3.0  # dB scale that normalizes |delta_ZT| to ~1.0
+  c_rank_cap: 0.5      # flat cost when r_max < r_nom
+  c_probe: 0.25        # flat cost of a probing transmission
+  c_hold: 0.25         # flat cost of holding the previous decision
+
+# -----------------------------------------------------------------------------
+# duals -- Lagrange multipliers (maps 1:1 to DualAscentConfig)
+# -----------------------------------------------------------------------------
+# lambda <- clip(lambda + lr * (J_observed - target), 0, lambda_max).
+# Targets: lambda_b -> reward.tau; lambda_u -> epsilon_tail;
+# lambda_f -> epsilon_fr; lambda_o -> epsilon_osc.
+duals:
+  lambda_b_init: 1.0
+  lambda_u_init: 1.0
+  lambda_f_init: 1.0
+  lambda_o_init: 1.0
+  lr_b: 0.01
+  lr_u: 0.01
+  lr_f: 0.01
+  lr_o: 0.01
+  epsilon_tail: 0.01   # J^p99_URLLC tail decode-failure budget
+  epsilon_fr: 0.05     # false-reject budget (self-inflicted-DoS guard)
+  epsilon_osc: 0.1     # MCS/rank oscillation budget
+  lambda_max: 100.0    # projection ceiling (anti-windup for the duals)

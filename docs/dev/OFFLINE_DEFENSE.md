@@ -132,6 +132,31 @@ Implements the bounded intrusion-prevention dApp (§III). Architecture and train
   with dual variables updated from observed constraint violations (manuscript §III reward). Reuse `metrics.rue` for `RUEgood`/`RUEwaste` and `metrics.deadline` for URLLC-fail. **Key property to preserve and test:** a lying report can inflate `RUEsched` but cannot fabricate decoded goodput, so scheduling a high MCS on an inflated report must leave `RUEgood` flat and open the waste gap. Add a unit test that asserts this on a synthetic over-report leg.
 - The `FalseReject` penalty `λ_f` is what keeps the defense from becoming a self-inflicted DoS (aggressive quarantine is a baseline, not the goal).
 
+### LOLLA Analysis
+
+Read it against our Phase 7 stack. Verdict: nothing in LOLLA changes reward.py — test Sprint 7.1 as shipped. Their formulation confirms our structure and adds several concrete items for 7.2–7.4. Breakdown:
+Confirms what we already built (7.1)
+
+Dual cadence. Their Eq. 13 / Alg. 1 (lines 21–23) updates λ once per PPO iteration on rollout-batch BLER (ε̄_k = N_NACK/B), never per slot. Our DualVariables/update_duals API is exactly this shape — duals only move when the trainer calls it. 7.4 must compute the J estimates from the rollout batch, same functional as their ε̄_k.
+Penalty-form difference is real but deliberate. LOLLA uses a flat per-NACK penalty −λ·c_t and argues it (a) keeps the primal penalty identical to the dual's constraint cost (valid Lagrangian) and (b) yields non-uniform per-SNR BLER allocation that's throughput-optimal. Our λ_b·[BLERhat−τ]₊ hinge on the trailing window is the manuscript §III form — a shaped/windowed variant that pushes toward uniform reliability instead. For URLLC ZT that's the right trade (we're not throughput-greedy in the error budget), but it's a primal/dual functional mismatch worth one sentence in the paper. No code change.
+Near-zero init inductive bias (their gain-0.01 orthogonal actor init ⇒ δ≈0 ⇒ SINR-only baseline) is exactly our C(nominal)==0 + Sprint 7.3 BoundedResidualHead invariant chain, and the spec already cites it.
+
+Adopt in 7.3/7.4 (concrete, non-obvious)
+
+Learning-rate floor (Alg. 1 line 11, f_min·α₀): without it λ may still be converging while the annealed LR has frozen the policy, so the constraint is never satisfied. Cheap ppo_zt_la.yaml knob; I'd take it.
+Entropy bonus with explicit coefficient: they flag premature σ collapse as critical for a 1-D continuous action. Our δ_ZT head is the same regime.
+Orthogonal init (gain 0.01) + state-independent log σ as the specific 7.3 mechanism for the near-zero-init spec item.
+Welford running obs-normalization with stats frozen into the exported model — train/deploy normalization parity. That's directly our byte-stability discipline and a Foresight seam (same constants online); stats should live in the checkpoint.
+Done-masked GAE + per-minibatch advantage normalization + clipped value loss — standard, but their Alg. 1 is a clean reference implementation to mirror.
+
+One optional 7.2 addition
+Their running-BLER scalar ε̄_t (W=100) in the observation gives the policy direct constraint-state observability and measurably accelerates dual convergence. Our spec'd O_t has h_t and the ρ window, from which BLER is derivable, but a precomputed scalar is a cheap YAML-windowed feature. I'd add it to env.yaml as an opt-in obs field rather than make the policy learn to integrate h_t.
+Paper ammunition, not code
+
+Their Table III is the strongest published evidence for our baseline ladder: Direct MCS-RL collapses to 52.7% BLER under Rayleigh→Rician shift while the residual-LUT agent is bounded at 27%. Adversarial CSI is deliberately induced distribution shift, so this directly motivates "bypassing the LUT is unsafe" (RQ3 ladder rung) — cite it.
+Their Prop. 1 dominance guarantee requires δ_max ≥ γ_max − γ_min (≈31 dB). Our authority budget is deliberately small and shrinks with z_t, so we knowingly forfeit OLLA-subsumption — the bound is the security property. Worth stating explicitly so a reviewer doesn't read our tight δ bound as a missed guarantee.
+
+
 ### Sprint 7.2 — Environment (`ppo_zt_la/env.py`)
 
 - `ZTLAEnv(gymnasium.Env)`: wraps the offline LA loop (`harness/offline_runner.step`) plus the frozen verifier score `z_t`. Observation `O_t = (x̂_t, x_t^gNB, z_t, h_t, o_t, d^URLLC_t, ρ_{t−w:t})` where `ρ = (RUEsched, RUEgood, RUEwaste)_{t−w:t}` (manuscript §III). The verifier is frozen during PPO training (detector is not co-trained).
