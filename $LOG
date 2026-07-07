@@ -1,0 +1,10 @@
+Traceback (most recent call last):
+  File "/home/ryan/closing-the-loop/scripts/06_eval_resilient_la.py", line 1183, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/home/ryan/closing-the-loop/scripts/06_eval_resilient_la.py", line 983, in main
+    release = load_frozen_release(args.manifest)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ryan/closing-the-loop/src/attacks/impact/replay.py", line 438, in load_frozen_release
+    raise FileNotFoundError(f"frozen release loader: file not found: {release_path}")
+FileNotFoundError: frozen release loader: file not found: /home/ryan/closing-the-loop/$RELEASE

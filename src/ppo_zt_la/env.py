@@ -951,7 +951,9 @@ class ZTLAEnv(gym.Env):
         else:
             obs = self._observation()
 
-        info = self._step_info(t=t, z_t=z_t, action=zt_action, breakdown=breakdown)
+        info = self._step_info(
+            t=t, z_t=z_t, action=zt_action, breakdown=breakdown, slot_dict=slot_dict
+        )
         return obs, float(breakdown.total), terminated, truncated, info
 
     # -- slot resolution --------------------------------------------------
@@ -1209,9 +1211,15 @@ class ZTLAEnv(gym.Env):
         return int.from_bytes(h[:8], "big") & 0x7FFFFFFFFFFFFFFF
 
     def _step_info(
-        self, *, t: int, z_t: float, action: ZTAction, breakdown: ZTRewardBreakdown
+        self,
+        *,
+        t: int,
+        z_t: float,
+        action: ZTAction,
+        breakdown: ZTRewardBreakdown,
+        slot_dict: Mapping[str, np.ndarray] | None = None,
     ) -> dict[str, Any]:
-        return {
+        info: dict[str, Any] = {
             "t": int(t),
             "z_t": float(z_t),
             "theta_trust": float(self._theta_trust),
@@ -1227,6 +1235,19 @@ class ZTLAEnv(gym.Env):
             "oracle_mediated": self.oracle_mediated,
             "reward_breakdown": asdict(breakdown),
         }
+        # Sprint 8.1 (Phase-8 defended eval): expose the *resolved* per-slot
+        # outcome so the resilient-LA driver can reconstruct a defended-leg
+        # column trace (decoded / URLLC / MCS / rank ...) from the SAME
+        # frozen-replay decode the env already performed -- no parallel decode
+        # infrastructure (OFFLINE_DEFENSE.md Sec. 1). This is a pure additive
+        # key: the observation, reward, action, and done flags are unchanged,
+        # and the training artifact never serializes info, so byte-equality of
+        # every Phase-7 checkpoint/provenance is preserved. Scalars only (the
+        # length-1 arrays of ``_one_slot_dict`` are collapsed) to keep the
+        # dict cheap on the PPO rollout hot path.
+        if slot_dict is not None:
+            info["slot_outcome"] = _scalar_slot_outcome(slot_dict)
+        return info
 
 
 # ---------------------------------------------------------------------------
@@ -1242,6 +1263,42 @@ def _is_nominal(action: ZTAction, nominal_rank: int) -> bool:
         and not action.probe
         and not action.hold
     )
+
+
+#: The keys :func:`_one_slot_dict` packs, in a fixed order. Exposed so the
+#: Phase-8 resilient-LA driver and its tests bind to the exact defended-column
+#: contract without re-listing the schema (single source of truth).
+_SLOT_OUTCOME_KEYS: tuple[str, ...] = (
+    "mcs",
+    "rank",
+    "decoded",
+    "code_rate",
+    "num_prb",
+    "num_data_symbols",
+    "is_dl_slot",
+    "num_allocated_re",
+    "urllc_packet_present",
+    "urllc_deadline_met",
+)
+
+
+def _scalar_slot_outcome(slot_dict: Mapping[str, np.ndarray]) -> dict[str, Any]:
+    """Collapse a :func:`_one_slot_dict` (length-1 arrays) to plain scalars.
+
+    Bool columns become Python ``bool``; ``code_rate`` becomes ``float``;
+    the rest become ``int``. Used only for the additive ``info["slot_outcome"]``
+    key (Sprint 8.1); the reward path keeps consuming the array form.
+    """
+    out: dict[str, Any] = {}
+    for key in _SLOT_OUTCOME_KEYS:
+        value = np.asarray(slot_dict[key]).reshape(-1)[0]
+        if key in ("decoded", "is_dl_slot", "urllc_packet_present", "urllc_deadline_met"):
+            out[key] = bool(value)
+        elif key == "code_rate":
+            out[key] = float(value)
+        else:
+            out[key] = int(value)
+    return out
 
 
 def _one_slot_dict(

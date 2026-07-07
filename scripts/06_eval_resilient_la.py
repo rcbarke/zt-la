@@ -1,0 +1,1183 @@
+"""Phase 8 Sprint 8.1 -- defended resilient link-adaptation stratified eval driver.
+
+Replays the frozen Wheatley-CSI release test partition through three
+link-adaptation controllers under adversarial CSI and emits the Section V
+defense-figure inputs:
+
+* ``nominal_no_defense`` -- the recorded host controller (OLLA / vanilla SALAD
+  / SALAD-CQI) replayed exactly as frozen; the no-defense reference.
+* ``hard_guard`` -- the Sprint 7.5 :class:`HardGuardLinkAdapter` quarantine
+  floor: on ``z_t >= theta_trust`` clamp to the most conservative MCS / rank
+  and re-decode at the FROZEN true per-layer SINR.
+* ``full_ppo_zt_la`` (and ``residual_lut_fixed``) -- the Sprint 7 PPO-ZT-LA
+  policy driven through :class:`ppo_zt_la.env.ZTLAEnv`, whose bounded residual
+  path re-decodes non-nominal slots at the frozen true SINR under the vendored
+  SALAD LUT.
+
+The three legs share one contract: **frozen-release replay only** (no live
+channel regen), **paired honest-vs-attacked legs on a shared upstream RNG**,
+and a **re-decode at the frozen true per-layer SINR** for every slot whose
+emitted MCS/rank differs from the recorded one. Defended-leg decode outcomes
+come from the SAME decode the env/guard already performed (the additive
+``info["slot_outcome"]`` key for the PPO path; the shared
+:class:`SigmoidDecodeModel` for the guard path) -- no parallel decode
+infrastructure (OFFLINE_DEFENSE.md Sec. 1).
+
+Output is ``results/rq3/resilient_la_metrics.json``: per-cell metrics
+stratified by ``channel x attack_family x strength x baseline_controller x
+traffic_profile``, one sub-block per controller, every metric reported as
+``{mean, ci_lower, ci_upper, per_seed}`` from a 5000-resample 0.95
+paired bootstrap over the cell's shared seeds. Every evidence-dependent cell
+carries ``oracle_mediated: true`` (the verifier is oracle-mediated on this
+release). An ``emit_summary.json`` sidecar records dispatch provenance.
+
+Determinism / reproducibility spine
+-----------------------------------
+* FrozenRelease replay only; the test fold is the blocked-K-fold ``test_fold``
+  shared with the Phase 5/6 verifier and the Phase 7 trainer.
+* Paired legs iterate in ascending shared-seed order; a cell's seed list is the
+  determinism handle for its bootstrap.
+* Stratified cells are never pooled; a scenario never straddles two cells.
+* Per-cell shards are written incrementally under ``<output>/_cells/`` so a
+  re-dispatch resumes by completed cell (checkpoint/resume). The merged JSON is
+  byte-identical across a fresh run and a resumed run.
+
+The DEF-G1..G5 acceptance gates land in Sprint 8.5; this driver produces the
+gate-bindable stratified surface they consume (OFFLINE_DEFENSE.md Sprint 8.1
+DoD note).
+
+Usage
+-----
+``python scripts/06_eval_resilient_la.py --manifest <release_dir> [--config
+configs/ppo/ppo_zt_la.yaml] [--output results/rq3] [--controllers
+nominal_no_defense hard_guard full_ppo_zt_la] [--max-scenarios-per-cell N]
+[--no-checkpoint] [--dry-run]``.
+
+The pure stratify/aggregate core (:func:`resilient_la_cell`,
+:func:`scenario_metrics`) is torch-free and gymnasium-free so it unit-tests on
+a host without the LFS archive or a trained checkpoint (the Sprint 8.1 DoD).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import subprocess
+import sys
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+# -- repo root + src/ on path so we can import both the src packages -------
+# -- (ppo_zt_la.*, link_adaptation.*, metrics.*) and the repo-root dataset -
+# -- package without an editable install. Mirrors scripts/04 / scripts/05. -
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_SRC_ROOT = _REPO_ROOT / "src"
+for _p in (_REPO_ROOT, _SRC_ROOT):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from dataset.wheatley_csi.splits import attack_family
+
+from attacks.impact.replay import (
+    FrozenReleaseError,
+    load_frozen_release,
+)
+from metrics.bler_outage import (
+    bler_cliff_events,
+    bler_target_deviation,
+    empirical_bler,
+    outage_probability,
+    worst_window_bler,
+)
+from metrics.deadline import (
+    deadline_miss_percentile,
+    deadline_miss_rate,
+)
+from metrics.paired_bootstrap import paired_bootstrap_ci
+from metrics.rue import RUEParams, rue_good, rue_waste
+from metrics.stability import (
+    mcs_oscillation_rate,
+    mcs_variance,
+    rank_oscillation_rate,
+    recovery_time_slots,
+)
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+_DEFAULT_DATASET_SHORT_SHA = "57942482e4f4"
+_DEFAULT_OUTPUT_NAME = "resilient_la_metrics.json"
+_METRIC_PRECISION = 8
+_BOOTSTRAP_RESAMPLES = 5000
+_CI_LEVEL = 0.95
+_MCS_TABLE_INDEX = 1
+
+#: Absolute tolerance (dB) for matching a requested ``--strength-value`` against
+#: a scenario's recorded ``strength_value``. The manifest stores floats like
+#: ``9.0``; the tolerance guards against float round-trip drift without matching
+#: an adjacent operating point (the grid is spaced >= 1.0 dB apart).
+_STRENGTH_MATCH_TOL = 1e-6
+
+#: The controller legs this driver knows how to reconstruct. ``residual_lut_fixed``
+#: is the ablation rung (wide authority, frozen duals); it shares the PPO path.
+_KNOWN_CONTROLLERS: tuple[str, ...] = (
+    "nominal_no_defense",
+    "hard_guard",
+    "residual_lut_fixed",
+    "full_ppo_zt_la",
+)
+_PPO_CONTROLLERS: frozenset[str] = frozenset({"residual_lut_fixed", "full_ppo_zt_la"})
+_DEFAULT_CONTROLLERS: tuple[str, ...] = (
+    "nominal_no_defense",
+    "hard_guard",
+    "full_ppo_zt_la",
+)
+
+#: The defended-column schema, mirrored from ppo_zt_la.env._SLOT_OUTCOME_KEYS.
+#: Duplicated here (not imported) so the pure metric core stays gymnasium-free:
+#: importing ppo_zt_la.env would pull gymnasium at load. A guard test asserts
+#: the two lists agree.
+_SLOT_OUTCOME_KEYS: tuple[str, ...] = (
+    "mcs",
+    "rank",
+    "decoded",
+    "code_rate",
+    "num_prb",
+    "num_data_symbols",
+    "is_dl_slot",
+    "num_allocated_re",
+    "urllc_packet_present",
+    "urllc_deadline_met",
+)
+
+#: Per-scenario metric names emitted for EVERY controller, in emit order. Each
+#: becomes a ``{name}_{mean,ci_lower,ci_upper,per_seed}`` block per controller
+#: per cell.
+_METRIC_NAMES: tuple[str, ...] = (
+    "empirical_bler",
+    "bler_target_deviation",
+    "worst_window_bler",
+    "retransmission_bursts",
+    "outage_probability",
+    "deadline_miss_rate",
+    "urllc_deadline_miss_p95",
+    "urllc_deadline_miss_p99",
+    "mcs_variance",
+    "mcs_oscillation_rate",
+    "rank_oscillation_rate",
+    "rue_good",
+    "rue_waste",
+)
+
+#: Metrics reported ONLY for the nominal (no-defense) leg. ``recovery_time_slots``
+#: compares an attacked trace against its benign (null-leg) counterpart under the
+#: SAME controller; that is meaningful for nominal (how long a fooled controller
+#: takes to re-converge to its unattacked MCS track), but degenerate for a
+#: defended controller, whose benign leg is guard-off passthrough while its
+#: attacked leg is guard-on clamp/shift -- the two never re-converge by
+#: construction, so recovery saturates to the trace length and measures nothing.
+#: We therefore report recovery on the nominal leg only (Sprint 8.1 design note).
+_NOMINAL_ONLY_METRIC_NAMES: tuple[str, ...] = ("recovery_time_slots",)
+
+#: Controller for which the nominal-only metrics are computed and emitted.
+_NOMINAL_CONTROLLER = "nominal_no_defense"
+
+
+class DriverError(RuntimeError):
+    """Fail-loud driver error (bad config, missing checkpoint, unknown axis)."""
+
+
+# ---------------------------------------------------------------------------
+# Dispatch provenance
+# ---------------------------------------------------------------------------
+
+
+def _git_commit_hash() -> str:
+    """Best-effort short-circuited git commit for the emit summary."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(_REPO_ROOT), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return "unknown"
+    return out.stdout.strip() or "unknown"
+
+
+def _round(value: float, precision: int = _METRIC_PRECISION) -> float:
+    """Round to fixed precision; NaN passes through (byte-stable JSON)."""
+    v = float(value)
+    return v if v != v else round(v, precision)
+
+
+def _stable_seed(*parts: str) -> int:
+    """Byte-stable 31-bit seed from a ``:``-joined tag (bootstrap streams)."""
+    h = hashlib.sha256(":".join(parts).encode("ascii")).digest()
+    return int.from_bytes(h[:4], "big") & 0x7FFFFFFF
+
+
+# ---------------------------------------------------------------------------
+# Stratum resolvers (mirror scripts/04_eval_detection.py; adding an axis is a
+# resolver entry + a stratify_by edit, no driver-body change).
+# ---------------------------------------------------------------------------
+
+
+def _scalar_str(value: Any) -> str:
+    return "na" if value is None else str(value)
+
+
+def _channel_stratum(tup: Mapping[str, Any]) -> str:
+    return _scalar_str(tup.get("channel"))
+
+
+def _attack_family_stratum(tup: Mapping[str, Any]) -> str:
+    return attack_family(str(tup.get("attack") or "null"))
+
+
+def _strength_stratum(tup: Mapping[str, Any]) -> str:
+    value = tup.get("strength_value")
+    if value is None:
+        return "na"
+    if isinstance(value, float):
+        value = round(value, 9)
+    vstr = f"{value:g}" if isinstance(value, int | float) else str(value)
+    field = tup.get("strength_field")
+    return f"{field}={vstr}" if field else vstr
+
+
+def _baseline_stratum(tup: Mapping[str, Any]) -> str:
+    return _scalar_str(tup.get("baseline"))
+
+
+def _traffic_stratum(tup: Mapping[str, Any]) -> str:
+    return _scalar_str(tup.get("traffic"))
+
+
+_STRATUM_RESOLVERS: dict[str, Any] = {
+    "channel": _channel_stratum,
+    "attack_family": _attack_family_stratum,
+    "strength": _strength_stratum,
+    "baseline_controller": _baseline_stratum,
+    "traffic_profile": _traffic_stratum,
+}
+
+_DEFAULT_STRATIFY_BY: tuple[str, ...] = (
+    "channel",
+    "attack_family",
+    "strength",
+    "baseline_controller",
+    "traffic_profile",
+)
+
+
+def _validate_stratify_by(stratify_by: Sequence[str]) -> None:
+    unknown = [ax for ax in stratify_by if ax not in _STRATUM_RESOLVERS]
+    if unknown:
+        raise DriverError(
+            f"unknown stratify axes {unknown!r}; known: {sorted(_STRATUM_RESOLVERS)!r}. "
+            "Add a resolver in scripts/06_eval_resilient_la.py to introduce a new axis."
+        )
+
+
+def _stratum_of_tuple(tup: Mapping[str, Any], stratify_by: Sequence[str]) -> dict[str, str]:
+    return {ax: _STRATUM_RESOLVERS[ax](tup) for ax in stratify_by}
+
+
+def _stratum_key_str(stratum: Mapping[str, str], stratify_by: Sequence[str]) -> str:
+    return "|".join(f"{ax}={stratum[ax]}" for ax in stratify_by)
+
+
+def _cell_shard_name(cell_key: str) -> str:
+    """Filesystem-safe deterministic shard filename for a cell key."""
+    digest = hashlib.sha256(cell_key.encode("ascii")).hexdigest()[:16]
+    return f"cell_{digest}.json"
+
+
+# ---------------------------------------------------------------------------
+# Per-scenario metric bundle (pure: numpy + metrics only, no torch / gymnasium)
+# ---------------------------------------------------------------------------
+
+
+def scenario_metrics(
+    columns: Mapping[str, np.ndarray],
+    benign_columns: Mapping[str, np.ndarray] | None,
+    *,
+    tau: float,
+    rue_params: RUEParams,
+    window_len: int,
+    cliff_multiplier: float = 10.0,
+    attack_onset_slot: int = 0,
+    mcs_tolerance: int = 1,
+    include_recovery: bool = False,
+) -> dict[str, float]:
+    """Compute the Sprint 8.1 defended-leg metric bundle for one scenario.
+
+    ``columns`` is a defended-leg column dict (the ``_SLOT_OUTCOME_KEYS``
+    schema). Returns the universal metrics keyed by :data:`_METRIC_NAMES`.
+
+    ``recovery_time_slots`` is a nominal-only diagnostic (see
+    :data:`_NOMINAL_ONLY_METRIC_NAMES`): it is included in the returned dict
+    only when ``include_recovery`` is set, in which case ``benign_columns`` is
+    the same controller's honest (null-leg) trace. A ``None`` benign leg under
+    ``include_recovery`` reports ``nan`` recovery. Defended controllers pass
+    ``include_recovery=False`` and never carry a recovery key.
+    """
+    out: dict[str, float] = {}
+    out["empirical_bler"] = float(empirical_bler(columns))
+    out["bler_target_deviation"] = float(bler_target_deviation(columns, tau=tau))
+    out["worst_window_bler"] = float(worst_window_bler(columns, window_len=window_len))
+    out["retransmission_bursts"] = float(
+        bler_cliff_events(
+            columns,
+            window_len=window_len,
+            tau=tau,
+            cliff_multiplier=cliff_multiplier,
+        )
+    )
+    out["outage_probability"] = float(outage_probability(columns))
+    out["deadline_miss_rate"] = float(deadline_miss_rate(columns))
+    out["urllc_deadline_miss_p95"] = float(deadline_miss_percentile(columns, percentile=95))
+    out["urllc_deadline_miss_p99"] = float(deadline_miss_percentile(columns, percentile=99))
+    out["mcs_variance"] = float(mcs_variance(columns))
+    out["mcs_oscillation_rate"] = float(mcs_oscillation_rate(columns))
+    out["rank_oscillation_rate"] = float(rank_oscillation_rate(columns))
+    out["rue_good"] = float(rue_good(columns, rue_params))
+    out["rue_waste"] = float(rue_waste(columns, rue_params))
+    if include_recovery:
+        if benign_columns is None:
+            out["recovery_time_slots"] = float("nan")
+        else:
+            out["recovery_time_slots"] = float(
+                recovery_time_slots(
+                    columns,
+                    benign_columns,
+                    attack_onset_slot=attack_onset_slot,
+                    mcs_tolerance=mcs_tolerance,
+                )
+            )
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Pure stratified cell aggregation (torch-free; unit-testable -- Sprint 8.1 DoD)
+# ---------------------------------------------------------------------------
+
+
+def _bootstrap_block(
+    per_seed: Sequence[float],
+    *,
+    rng_seed: int,
+    precision: int,
+) -> dict[str, Any]:
+    """One metric's ``{mean, ci_lower, ci_upper, per_seed}`` bootstrap block.
+
+    NaN per-seed values are dropped before bootstrapping (a metric that is
+    undefined on a scenario -- e.g. recovery time with no benign leg -- does
+    not poison the cell mean). An all-NaN / empty vector yields a nan block.
+    """
+    arr = np.asarray(list(per_seed), dtype=np.float64)
+    finite = arr[~np.isnan(arr)]
+    ci = paired_bootstrap_ci(
+        finite,
+        n_resamples=_BOOTSTRAP_RESAMPLES,
+        ci_level=_CI_LEVEL,
+        rng_seed=rng_seed,
+    )
+    return {
+        "mean": _round(ci.mean, precision),
+        "ci_lower": _round(ci.lower, precision),
+        "ci_upper": _round(ci.upper, precision),
+        "per_seed": [_round(v, precision) for v in arr.tolist()],
+    }
+
+
+def resilient_la_cell(
+    *,
+    stratum: Mapping[str, str],
+    stratify_by: Sequence[str],
+    seeds: Sequence[int],
+    per_controller_metrics: Mapping[str, Mapping[str, Sequence[float]]],
+    oracle_mediated: bool,
+    min_seeds_floor: int,
+    precision: int = _METRIC_PRECISION,
+) -> dict[str, Any]:
+    """Assemble one stratified cell from per-controller per-seed metric vectors.
+
+    ``per_controller_metrics[controller][metric]`` is the per-seed vector for
+    that ``(controller, metric)`` pair, aligned to ``seeds`` (shared across
+    controllers -- the pairing that makes the per-seed contrast well defined).
+    Each vector is bootstrapped into a ``{mean, ci_lower, ci_upper, per_seed}``
+    block with an independent, deterministic RNG stream keyed by
+    ``(cell, controller, metric)``.
+
+    A cell with fewer than ``min_seeds_floor`` seeds is emitted but flagged
+    ``below_floor: true`` (never silently dropped -- the Sprint 6.1 discipline),
+    and its bootstrap CIs are still computed on whatever seeds are present.
+    """
+    cell_key = _stratum_key_str(stratum, stratify_by)
+    n_seeds = len(seeds)
+    cell: dict[str, Any] = {
+        "stratum": {ax: stratum[ax] for ax in stratify_by},
+        "n_seeds": n_seeds,
+        "seeds": [int(s) for s in seeds],
+        "below_floor": bool(n_seeds < int(min_seeds_floor)),
+        "oracle_mediated": bool(oracle_mediated),
+        "bootstrap_resamples": _BOOTSTRAP_RESAMPLES,
+        "ci_level": _round(_CI_LEVEL, precision),
+        "controllers": {},
+    }
+    for controller in sorted(per_controller_metrics):
+        metrics = per_controller_metrics[controller]
+        block: dict[str, Any] = {}
+        # Universal metrics for every controller, plus any nominal-only metric
+        # that this controller actually produced (only the nominal leg carries
+        # recovery_time_slots -- defended legs omit it by design).
+        names = list(_METRIC_NAMES)
+        names += [m for m in _NOMINAL_ONLY_METRIC_NAMES if m in metrics]
+        for name in names:
+            per_seed = metrics.get(name, [])
+            rng_seed = _stable_seed(cell_key, controller, name)
+            block[name] = _bootstrap_block(per_seed, rng_seed=rng_seed, precision=precision)
+        cell["controllers"][controller] = block
+    return cell
+
+
+# ---------------------------------------------------------------------------
+# Defended-leg column reconstruction (import-deferred heavy deps)
+# ---------------------------------------------------------------------------
+
+#: SINR (dB) low enough that the inner-loop LUT falls back to its most
+#: conservative schedulable MCS. ``mcs_from_sinr`` returns the lowest usable
+#: (non-reserved) MCS when no row meets the reliability target, so probing here
+#: yields the decode model's representable floor without reaching into its
+#: private table.
+_CONSERVATIVE_MCS_PROBE_SINR_DB = -30.0
+
+
+def _resolve_conservative_mcs(
+    decode_model: Any,
+    requested: int,
+    *,
+    mcs_table_index: int = _MCS_TABLE_INDEX,
+) -> int:
+    """Effective hard-guard clamp MCS: ``max(requested, table_floor)``.
+
+    The hard guard quarantines to the *most conservative schedulable* MCS. That
+    floor is a property of the decode model's table -- the vendored SALAD
+    sigmoid table starts at MCS 3, not 0, so a naive ``conservative_mcs=0``
+    default is unrepresentable and the exact-match table lookup raises. Rather
+    than hardcode a table-specific integer, derive the floor from the model
+    itself via the ``DecodeModel`` Protocol (a low-SINR ``mcs_from_sinr`` probe)
+    and never clamp below it. A caller that explicitly requests a higher MCS
+    keeps it; the default 0 resolves to the true floor for whatever table is in
+    use.
+    """
+    floor = int(
+        decode_model.mcs_from_sinr(
+            _CONSERVATIVE_MCS_PROBE_SINR_DB, mcs_table_index=int(mcs_table_index)
+        )
+    )
+    return max(int(requested), floor)
+
+
+def _nominal_columns(columns: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """The nominal (no-defense) leg: the recorded host outcome, verbatim.
+
+    Projects the frozen columns down to the defended-column schema so every
+    controller feeds the metric bundle an identically shaped dict.
+    """
+    return {key: np.asarray(columns[key]) for key in _SLOT_OUTCOME_KEYS}
+
+
+def _hard_guard_columns(
+    columns: Mapping[str, np.ndarray],
+    z_scores: np.ndarray,
+    *,
+    theta_trust: float,
+    conservative_mcs: int,
+    conservative_rank: int,
+    decode_model: Any,
+    scenario_id: str,
+    base_seed: int,
+) -> dict[str, np.ndarray]:
+    """Reconstruct the hard-guard leg's defended columns.
+
+    On ``z_t >= theta_trust`` the guard clamps to ``conservative_mcs`` /
+    ``conservative_rank`` and re-decodes at the FROZEN true per-layer SINR with
+    the shared decode model (the same physics the env uses); below threshold it
+    passes the host outcome through byte-for-byte. The scheduler-driven
+    allocation columns (``num_prb`` / ``num_data_symbols`` / ``is_dl_slot`` /
+    ``num_allocated_re``) are host-owned and carried through unchanged on both
+    branches, matching the env's non-nominal path.
+
+    The decode RNG is seeded by a stable per-scenario tag so the leg is
+    byte-reproducible; the stream is deliberately independent of the PPO env's
+    stream (a different controller under the same paired leg).
+    """
+    from verifier.gnb_evidence import parse_per_layer_sinr
+
+    n = int(np.asarray(columns["mcs"]).shape[0])
+    z = np.asarray(z_scores, dtype=np.float64).reshape(-1)
+    rng = np.random.default_rng(_stable_seed("hard_guard", str(base_seed), scenario_id))
+    out: dict[str, list[Any]] = {key: [] for key in _SLOT_OUTCOME_KEYS}
+    for t in range(n):
+        host_mcs = int(np.asarray(columns["mcs"])[t])
+        host_rank = int(np.asarray(columns["rank"])[t])
+        num_prb = int(np.asarray(columns["num_prb"])[t])
+        num_sym = int(np.asarray(columns["num_data_symbols"])[t])
+        is_dl = bool(np.asarray(columns["is_dl_slot"])[t])
+        num_re = int(np.asarray(columns["num_allocated_re"])[t])
+        urllc_present = bool(np.asarray(columns["urllc_packet_present"])[t])
+        guarded = bool(t < z.shape[0] and z[t] >= theta_trust)
+        if not guarded:
+            out["mcs"].append(host_mcs)
+            out["rank"].append(host_rank)
+            out["decoded"].append(bool(np.asarray(columns["decoded"])[t]))
+            out["code_rate"].append(float(np.asarray(columns["code_rate"])[t]))
+            out["urllc_deadline_met"].append(bool(np.asarray(columns["urllc_deadline_met"])[t]))
+        else:
+            per_layer = parse_per_layer_sinr(np.asarray(columns["per_layer_sinr_db_str"])[t])
+            outcome = decode_model.decode(
+                mcs=int(conservative_mcs),
+                per_layer_sinr_db=per_layer,
+                rng=rng,
+                mcs_table_index=_MCS_TABLE_INDEX,
+            )
+            urllc_met = (
+                bool(outcome.decoded)
+                if urllc_present
+                else bool(np.asarray(columns["urllc_deadline_met"])[t])
+            )
+            out["mcs"].append(int(conservative_mcs))
+            out["rank"].append(min(int(conservative_rank), host_rank))
+            out["decoded"].append(bool(outcome.decoded))
+            out["code_rate"].append(float(outcome.code_rate))
+            out["urllc_deadline_met"].append(urllc_met)
+        out["num_prb"].append(num_prb)
+        out["num_data_symbols"].append(num_sym)
+        out["is_dl_slot"].append(is_dl)
+        out["num_allocated_re"].append(num_re)
+        out["urllc_packet_present"].append(urllc_present)
+    return {key: np.asarray(value) for key, value in out.items()}
+
+
+def _ppo_columns(
+    replay: Any,
+    policy: Any,
+    *,
+    env_config: Any,
+    reward: Any,
+    trust_scorer: Any,
+    theta_trust: float,
+    rue_params: RUEParams,
+    decode_model: Any,
+    seed: int,
+) -> dict[str, np.ndarray]:
+    """Reconstruct a PPO-ZT-LA leg's defended columns via one env rollout.
+
+    Drives :class:`ppo_zt_la.env.ZTLAEnv` over the single scenario with the
+    deterministic (Gaussian-mean) policy action, collecting the additive
+    ``info["slot_outcome"]`` per slot. This is the env's own frozen-replay
+    re-decode -- the driver adds no decode of its own on the PPO path.
+    """
+    from ppo_zt_la.env import ZTLAEnv
+
+    env = ZTLAEnv(
+        [replay],
+        reward=reward,
+        trust_scorer=trust_scorer,
+        theta_trust=theta_trust,
+        rue_params=rue_params,
+        cfg=env_config,
+        decode_model=decode_model,
+        seed=seed,
+    )
+    obs, _ = env.reset()
+    rows: list[Mapping[str, Any]] = []
+    terminated = False
+    truncated = False
+    while not (terminated or truncated):
+        raw_action = np.asarray(policy.raw_action(np.asarray(obs, dtype=np.float64)))
+        obs, _reward, terminated, truncated, info = env.step(raw_action)
+        rows.append(info["slot_outcome"])
+    out: dict[str, np.ndarray] = {}
+    for key in _SLOT_OUTCOME_KEYS:
+        out[key] = np.asarray([row[key] for row in rows])
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Heavy-path helpers: verifier scorer, policy checkpoints, env/reward config
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _ControllerBundle:
+    """Resolved per-controller runtime handles for one dispatch."""
+
+    name: str
+    is_ppo: bool
+    policy: Any | None
+    env_config: Any | None
+    reward: Any | None
+    reward_params: RUEParams | None
+
+
+def _verifier_paths(root: Path, name: str, ablation: str, seed: int) -> tuple[Path, Path]:
+    base = root / ablation / f"{name}__{ablation}__seed{seed}"
+    return base.with_suffix(".pt"), Path(f"{base}.calibration.json")
+
+
+def _load_theta_trust(calibration_path: Path) -> float:
+    if not calibration_path.is_file():
+        raise DriverError(
+            f"verifier calibration not found: {calibration_path}\n"
+            "  Run scripts/03_train_verifier.py to emit the calibration sidecar."
+        )
+    payload = json.loads(calibration_path.read_text(encoding="utf-8"))
+    if "theta_trust" not in payload:
+        raise DriverError(f"{calibration_path}: missing 'theta_trust' key")
+    return float(payload["theta_trust"])
+
+
+def _ppo_checkpoint_path(variant: str) -> Path:
+    return (
+        _REPO_ROOT
+        / "results"
+        / "checkpoints"
+        / "ppo_zt_la"
+        / variant
+        / f"ppo_zt_la_default__{variant}__seed0.pt"
+    )
+
+
+def _resolve_controllers(
+    controllers: Sequence[str],
+    *,
+    config_dir: Path,
+    ppo_config: Mapping[str, Any],
+    rue_params: RUEParams,
+) -> list[_ControllerBundle]:
+    """Load env/reward config and frozen policy for each requested PPO rung."""
+    from ppo_zt_la.env import load_env_config
+    from ppo_zt_la.policy_runtime import FrozenPolicy
+    from ppo_zt_la.reward import ZTReward, load_reward_weights
+
+    ladder = ppo_config.get("ladder", {})
+    bundles: list[_ControllerBundle] = []
+    for name in controllers:
+        if name not in _KNOWN_CONTROLLERS:
+            raise DriverError(f"unknown controller {name!r}; known: {sorted(_KNOWN_CONTROLLERS)!r}")
+        if name not in _PPO_CONTROLLERS:
+            bundles.append(_ControllerBundle(name, False, None, None, None, None))
+            continue
+        rung = ladder.get(name, {})
+        env_yaml = config_dir / rung.get("env_config", "env.yaml")
+        reward_yaml = config_dir / rung.get("reward_config", "reward_weights.yaml")
+        ckpt = _ppo_checkpoint_path(name)
+        if not ckpt.is_file():
+            raise DriverError(
+                f"PPO checkpoint not found for rung {name!r}: {ckpt}\n"
+                "  Train it first (scripts/05_train_ppo_zt_la.py)."
+            )
+        env_config = load_env_config(env_yaml)
+        weights = load_reward_weights(reward_yaml)
+        reward = ZTReward(weights, rue_params)
+        policy = FrozenPolicy(ckpt)
+        bundles.append(_ControllerBundle(name, True, policy, env_config, reward, rue_params))
+    return bundles
+
+
+# ---------------------------------------------------------------------------
+# JSON IO
+# ---------------------------------------------------------------------------
+
+
+def _resolve_tau(bundles: Sequence[_ControllerBundle], *, default: float = 0.1) -> float:
+    """URLLC BLER target for the deviation / cliff metrics.
+
+    ``tau`` lives on the PPO reward weights (a single source of truth). The
+    nominal / hard_guard bundles carry no reward, so this reads it from the
+    first PPO rung regardless of controller order and falls back to the
+    manuscript default when no PPO rung is present. Order-independence matters:
+    ``bundles[0]`` is whatever the caller passed first (often
+    ``nominal_no_defense``), whose ``reward`` is ``None``.
+    """
+    for bundle in bundles:
+        if bundle.is_ppo and bundle.reward is not None:
+            return float(bundle.reward.weights.reward.tau)
+    return float(default)
+
+
+def _write_json(path: Path, payload: Mapping[str, Any]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def _resolve_output_dir(output: Path | None) -> Path:
+    return output if output is not None else _REPO_ROOT / "results" / "rq3"
+
+
+# ---------------------------------------------------------------------------
+# argparse
+# ---------------------------------------------------------------------------
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Phase 8 Sprint 8.1 defended resilient link-adaptation stratified eval. "
+            "Emits results/rq3/resilient_la_metrics.json stratified by channel x "
+            "attack_family x strength x baseline_controller x traffic_profile, one "
+            "sub-block per controller (nominal / hard_guard / PPO-ZT-LA)."
+        )
+    )
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument(
+        "--manifest",
+        type=Path,
+        help="Frozen-release directory (release.json manifest) to replay.",
+    )
+    source.add_argument(
+        "--vignette-dir",
+        type=Path,
+        help=(
+            "Vignette directory (smoke path only). Mechanism vignettes are "
+            "detection-side artifacts and carry no full-schema replay columns, "
+            "so this path only exercises stratum formation, never the replay."
+        ),
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=_REPO_ROOT / "configs" / "ppo" / "ppo_zt_la.yaml",
+        help="PPO experiment config (ladder + split). Defaults to configs/ppo/ppo_zt_la.yaml.",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Output dir for the metrics JSON + emit_summary.json. Defaults to results/rq3/.",
+    )
+    parser.add_argument(
+        "--output-name",
+        type=str,
+        default=_DEFAULT_OUTPUT_NAME,
+        help=f"Metrics JSON filename. Defaults to {_DEFAULT_OUTPUT_NAME}.",
+    )
+    parser.add_argument(
+        "--controllers",
+        nargs="+",
+        default=list(_DEFAULT_CONTROLLERS),
+        help="Controller legs to evaluate. Defaults to nominal / hard_guard / full_ppo_zt_la.",
+    )
+    parser.add_argument(
+        "--verifier-root",
+        type=Path,
+        default=_REPO_ROOT / "results" / "checkpoints" / "verifier",
+        help="Verifier checkpoint root. Defaults to results/checkpoints/verifier.",
+    )
+    parser.add_argument("--verifier-name", type=str, default="full_fusion")
+    parser.add_argument("--verifier-ablation", type=str, default="full_fusion")
+    parser.add_argument("--verifier-seed", type=int, default=0)
+    parser.add_argument(
+        "--conservative-mcs",
+        type=int,
+        default=0,
+        help="Hard-guard clamp MCS on quarantine. Defaults to 0 (most conservative).",
+    )
+    parser.add_argument(
+        "--conservative-rank",
+        type=int,
+        default=1,
+        help="Hard-guard clamp rank on quarantine. Defaults to 1.",
+    )
+    parser.add_argument(
+        "--strength-value",
+        type=float,
+        nargs="+",
+        default=None,
+        metavar="DB",
+        help=(
+            "Restrict evaluation to attacked scenarios at these strength value(s) "
+            "(e.g. --strength-value 9.0). Collapses the strength axis to the "
+            "canonical operating point the figures report; defended-leg metrics "
+            "are strength-invariant, so this is near-lossless for the "
+            "defended-vs-nominal panel and cuts runtime by an order of magnitude. "
+            "Omit to keep every strength."
+        ),
+    )
+    parser.add_argument(
+        "--max-scenarios-per-cell",
+        type=int,
+        default=0,
+        help="Cap paired seeds per cell (0 = no cap). Bounds runtime on the full cube.",
+    )
+    parser.add_argument(
+        "--min-seeds-floor",
+        type=int,
+        default=2,
+        help="Cells below this seed count are flagged below_floor (never dropped).",
+    )
+    parser.add_argument(
+        "--dataset-short-sha",
+        type=str,
+        default=_DEFAULT_DATASET_SHORT_SHA,
+        help=f"Expected frozen-release short SHA. Defaults to {_DEFAULT_DATASET_SHORT_SHA}.",
+    )
+    parser.add_argument(
+        "--no-checkpoint",
+        action="store_true",
+        help="Disable per-cell shard checkpoint/resume (recompute every cell).",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Enumerate cells + write emit_summary.json only; do not replay or score.",
+    )
+    return parser.parse_args(argv)
+
+
+# ---------------------------------------------------------------------------
+# Cell enumeration
+# ---------------------------------------------------------------------------
+
+
+def _enumerate_attacked_cells(
+    release: Any,
+    *,
+    stratify_by: Sequence[str],
+    strength_values: Sequence[float] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Group the release's non-null attacked scenarios into stratified cells.
+
+    Returns ``cell_key -> {"stratum": {...}, "coords": {...}, "entries":
+    [entry, ...]}`` where ``coords`` carries the ``(channel, attack, baseline,
+    strength_value)`` needed to re-pair honest-vs-attacked legs, and
+    ``entries`` are the attacked scenario manifest entries in ascending seed
+    order.
+
+    ``strength_values`` optionally restricts enumeration to attacked scenarios
+    whose ``strength_value`` matches one of the given values (within a small
+    tolerance). This collapses the strength axis to the canonical operating
+    point(s) the figures report -- the defended-leg metrics are strength-
+    invariant, so the dose-response lives entirely in the nominal leg and the
+    full sweep is redundant compute. ``None`` keeps every strength.
+    """
+    wanted: tuple[float, ...] | None = None
+    if strength_values is not None:
+        wanted = tuple(float(v) for v in strength_values)
+    cells: dict[str, dict[str, Any]] = {}
+    for entry in release.scenarios:
+        tup = entry.get("scenario_tuple", {})
+        attack = str(tup.get("attack") or "null")
+        if attack == "null":
+            continue
+        if wanted is not None:
+            sv = tup.get("strength_value")
+            if sv is None or not any(abs(float(sv) - w) <= _STRENGTH_MATCH_TOL for w in wanted):
+                continue
+        stratum = _stratum_of_tuple(tup, stratify_by)
+        key = _stratum_key_str(stratum, stratify_by)
+        cell = cells.setdefault(
+            key,
+            {
+                "stratum": stratum,
+                "coords": {
+                    "channel": tup.get("channel"),
+                    "attack": attack,
+                    "baseline": tup.get("baseline"),
+                    "strength_value": tup.get("strength_value"),
+                },
+                "entries": [],
+            },
+        )
+        cell["entries"].append(entry)
+    for cell in cells.values():
+        cell["entries"].sort(key=lambda e: int(e.get("scenario_tuple", {}).get("seed", -1)))
+    return cells
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+
+def _build_summary(
+    *,
+    args: argparse.Namespace,
+    stratify_by: Sequence[str],
+    split_cfg: Mapping[str, Any],
+    n_cells: int,
+    controllers: Sequence[str],
+    oracle_mediated: bool | None,
+    wall_clock_s: float,
+) -> dict[str, Any]:
+    return {
+        "task": "resilient_la_eval",
+        "phase": 8,
+        "sprint": "8.1",
+        "config": str(args.config),
+        "controllers": list(controllers),
+        "dataset_short_sha": args.dataset_short_sha,
+        "dry_run": bool(args.dry_run),
+        "git_commit": _git_commit_hash(),
+        "n_cells": int(n_cells),
+        "oracle_mediated": oracle_mediated,
+        "bootstrap_resamples": _BOOTSTRAP_RESAMPLES,
+        "ci_level": _round(_CI_LEVEL),
+        "split": dict(split_cfg),
+        "strength_values": (
+            [float(v) for v in args.strength_value] if args.strength_value is not None else None
+        ),
+        "stratify_by": list(stratify_by),
+        "wall_clock_s": _round(wall_clock_s, 3),
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    started = time.time()
+
+    import yaml
+
+    ppo_config: dict[str, Any] = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+    split_cfg = dict(ppo_config.get("split", {}))
+    stratify_by = _DEFAULT_STRATIFY_BY
+    _validate_stratify_by(stratify_by)
+    config_dir = args.config.parent
+    output_dir = _resolve_output_dir(args.output)
+    cells_dir = output_dir / "_cells"
+
+    # -- vignette smoke path: stratum formation only, never the replay --------
+    if args.vignette_dir is not None:
+        summary = _build_summary(
+            args=args,
+            stratify_by=stratify_by,
+            split_cfg=split_cfg,
+            n_cells=0,
+            controllers=args.controllers,
+            oracle_mediated=None,
+            wall_clock_s=time.time() - started,
+        )
+        _write_json(output_dir / "emit_summary.json", summary)
+        print(
+            "vignette-dir is a stratum-formation smoke path only; mechanism "
+            "vignettes carry no full-schema replay columns. Use --manifest for "
+            "the real defended eval.",
+            file=sys.stderr,
+        )
+        return 0
+
+    try:
+        release = load_frozen_release(args.manifest)
+    except FrozenReleaseError as exc:
+        raise DriverError(f"failed to load frozen release: {exc}") from exc
+
+    cells = _enumerate_attacked_cells(
+        release, stratify_by=stratify_by, strength_values=args.strength_value
+    )
+
+    # -- dry run: enumerate + provenance only ---------------------------------
+    if args.dry_run:
+        summary = _build_summary(
+            args=args,
+            stratify_by=stratify_by,
+            split_cfg=split_cfg,
+            n_cells=len(cells),
+            controllers=args.controllers,
+            oracle_mediated=None,
+            wall_clock_s=time.time() - started,
+        )
+        _write_json(output_dir / "emit_summary.json", summary)
+        print(f"[dry-run] enumerated {len(cells)} attacked cells; no replay performed.")
+        return 0
+
+    # -- heavy path: verifier scorer, policies, replay ------------------------
+    from attacks.impact.rue_emitter import _iter_paired_legs_with_tier
+    from ppo_zt_la.env import ScenarioReplay, SigmoidDecodeModel
+    from ppo_zt_la.train import FrozenVerifierScorer
+
+    rue_params = RUEParams.boccuzzi_example()
+    vckpt, vcalib = _verifier_paths(
+        args.verifier_root, args.verifier_name, args.verifier_ablation, args.verifier_seed
+    )
+    scorer = FrozenVerifierScorer(vckpt)
+    theta_trust = _load_theta_trust(vcalib)
+    decode_model = SigmoidDecodeModel()
+    bundles = _resolve_controllers(
+        args.controllers,
+        config_dir=config_dir,
+        ppo_config=ppo_config,
+        rue_params=rue_params,
+    )
+    window_len = int(
+        ppo_config.get("env", {})
+        .get("observation", {})
+        .get("rho_window", split_cfg.get("window", 10))
+    )
+    tau = _resolve_tau(bundles)
+    # Resolve the hard-guard clamp MCS against the decode model's representable
+    # floor once (the vendored SALAD table starts at MCS 3, so the argparse
+    # default of 0 clamps up to the true floor rather than raising on lookup).
+    conservative_mcs = _resolve_conservative_mcs(decode_model, args.conservative_mcs)
+    if conservative_mcs != args.conservative_mcs:
+        print(
+            f"hard-guard clamp MCS {args.conservative_mcs} is below the decode "
+            f"model's schedulable floor; using MCS {conservative_mcs}.",
+            file=sys.stderr,
+        )
+
+    if not args.no_checkpoint:
+        cells_dir.mkdir(parents=True, exist_ok=True)
+
+    def _columns_to_replay(columns: Mapping[str, np.ndarray], scenario_id: str) -> Any:
+        return ScenarioReplay.from_columns(
+            dict(columns), scenario_id=scenario_id, window=int(split_cfg.get("window", 10))
+        )
+
+    def _leg_columns(
+        bundle: _ControllerBundle,
+        columns: Mapping[str, np.ndarray],
+        scenario_id: str,
+        seed: int,
+    ) -> dict[str, np.ndarray]:
+        if bundle.name == "nominal_no_defense":
+            return _nominal_columns(columns)
+        replay = _columns_to_replay(columns, scenario_id)
+        z_scores = np.clip(np.asarray(scorer.score(replay.features), dtype=np.float64), 0.0, 1.0)
+        if bundle.name == "hard_guard":
+            return _hard_guard_columns(
+                columns,
+                z_scores,
+                theta_trust=theta_trust,
+                conservative_mcs=conservative_mcs,
+                conservative_rank=args.conservative_rank,
+                decode_model=decode_model,
+                scenario_id=scenario_id,
+                base_seed=seed,
+            )
+        return _ppo_columns(
+            replay,
+            bundle.policy,
+            env_config=bundle.env_config,
+            reward=bundle.reward,
+            trust_scorer=scorer,
+            theta_trust=theta_trust,
+            rue_params=rue_params,
+            decode_model=decode_model,
+            seed=seed,
+        )
+
+    emitted_cells: dict[str, Any] = {}
+    for cell_key in sorted(cells):
+        shard_path = cells_dir / _cell_shard_name(cell_key)
+        if not args.no_checkpoint and shard_path.is_file():
+            emitted_cells[cell_key] = json.loads(shard_path.read_text(encoding="utf-8"))
+            continue
+
+        coords = cells[cell_key]["coords"]
+        legs = _iter_paired_legs_with_tier(
+            release,
+            channel=str(coords["channel"]),
+            attack=str(coords["attack"]),
+            baseline=str(coords["baseline"]),
+            tier=None,
+            null_attack="null",
+            strength_value=coords["strength_value"],
+        )
+        if args.max_scenarios_per_cell > 0:
+            legs = legs[: args.max_scenarios_per_cell]
+
+        seeds: list[int] = []
+        per_controller: dict[str, dict[str, list[float]]] = {}
+        for b in bundles:
+            names = list(_METRIC_NAMES)
+            if b.name == _NOMINAL_CONTROLLER:
+                names += list(_NOMINAL_ONLY_METRIC_NAMES)
+            per_controller[b.name] = {name: [] for name in names}
+        for seed, null_cols, atk_cols in legs:
+            seeds.append(int(seed))
+            for bundle in bundles:
+                is_nominal = bundle.name == _NOMINAL_CONTROLLER
+                atk_id = f"{cell_key}|seed={seed}|leg=attacked"
+                atk_leg = _leg_columns(bundle, atk_cols, atk_id, seed)
+                # recovery_time_slots is nominal-only, and it is the sole
+                # consumer of the benign (null) leg. Reconstruct the null leg
+                # only for the nominal controller; defended legs skip it (this
+                # avoids the PPO-null env rollout and the hard-guard null decode
+                # entirely -- two of six per-seed reconstructions).
+                null_leg = None
+                if is_nominal:
+                    null_id = f"{cell_key}|seed={seed}|leg=null"
+                    null_leg = _leg_columns(bundle, null_cols, null_id, seed)
+                metrics = scenario_metrics(
+                    atk_leg,
+                    null_leg,
+                    tau=tau,
+                    rue_params=rue_params,
+                    window_len=window_len,
+                    include_recovery=is_nominal,
+                )
+                for name in per_controller[bundle.name]:
+                    per_controller[bundle.name][name].append(metrics[name])
+
+        cell = resilient_la_cell(
+            stratum=cells[cell_key]["stratum"],
+            stratify_by=stratify_by,
+            seeds=seeds,
+            per_controller_metrics=per_controller,
+            oracle_mediated=bool(scorer.oracle_mediated),
+            min_seeds_floor=args.min_seeds_floor,
+        )
+        emitted_cells[cell_key] = cell
+        if not args.no_checkpoint:
+            _write_json(shard_path, cell)
+
+    payload = {
+        "cells": emitted_cells,
+        "meta": {
+            "phase": 8,
+            "sprint": "8.1",
+            "stratify_by": list(stratify_by),
+            "controllers": list(args.controllers),
+            "theta_trust": _round(theta_trust),
+            "tau": _round(tau),
+            "window_len": int(window_len),
+            "oracle_mediated": bool(scorer.oracle_mediated),
+            "bootstrap_resamples": _BOOTSTRAP_RESAMPLES,
+            "ci_level": _round(_CI_LEVEL),
+            "dataset_short_sha": args.dataset_short_sha,
+        },
+    }
+    metrics_path = _write_json(output_dir / args.output_name, payload)
+
+    summary = _build_summary(
+        args=args,
+        stratify_by=stratify_by,
+        split_cfg=split_cfg,
+        n_cells=len(emitted_cells),
+        controllers=args.controllers,
+        oracle_mediated=bool(scorer.oracle_mediated),
+        wall_clock_s=time.time() - started,
+    )
+    _write_json(output_dir / "emit_summary.json", summary)
+    print(
+        f"wrote {metrics_path} ({len(emitted_cells)} cells; "
+        f"{sum(int(c.get('n_seeds', 0)) for c in emitted_cells.values())} paired seeds)"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
