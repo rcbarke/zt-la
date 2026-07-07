@@ -79,7 +79,10 @@ early_stop:
   eval_every: 20
   n_eval_episodes: 16
   min_iterations: 200
-  patience_evals: 10        # null disables early stopping
+  patience_evals: 25        # null disables early stopping; run-2 retune:
+                            # run-1 full rung's dual ascent was still
+                            # decaying violations (0.87 -> 0.35) when
+                            # patience=10 fired at iteration 460
   feasibility_tol: 0.01
 
 # -----------------------------------------------------------------------------
@@ -156,7 +159,7 @@ ladder:
     kind: ppo
     trainable: true
     env_config: env.yaml
-    reward_config: reward_weights.yaml
+    reward_config: reward_weights_full.yaml
     note: >-
       Full PPO-ZT-LA: tight z_t-dependent authority budget + adaptive
       PPO-Lagrangian duals (manuscript Sec. III).

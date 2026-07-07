@@ -1,0 +1,31 @@
+# =============================================================================
+# Phase 7 run-2 -- full PPO-ZT-LA reward weights (dual-ascent retune)
+# =============================================================================
+# Extends reward_weights.yaml for the full_ppo_zt_la rung ONLY, so the
+# residual_lut_fixed rung (reward_weights_fixed.yaml, frozen duals at the
+# base inits) is untouched byte-for-byte and the ladder contrast is
+# preserved.
+#
+# Run-1 evidence (emit_summary experiment d9296fa0e10a, full_ppo_zt_la
+# seed 0, stopped iteration 460, best_feasible=false):
+# * lambda_b ratcheted 1.085 -> 1.893 at lr_b=0.01 while the hard eval
+#   slices decayed 0.87 -> 0.35 total violation -- the ascent direction
+#   was correct but the pricing rate lost the race against
+#   early_stop.patience_evals.
+# * Terminal lambda_b=1.893 was empirically insufficient, so run 2
+#   warm-starts lambda_b above it.
+# Changes are dual-mechanism only; term weights, action costs, and the
+# constraint budgets (tau, epsilon_*) are inherited unchanged so the
+# constrained objective itself is identical to run 1.
+# =============================================================================
+
+extends: reward_weights.yaml
+
+name: zt_reward_full_run2
+
+duals:
+  lambda_b_init: 2.0   # warm start above run-1 terminal (1.893)
+  lr_b: 0.05           # 5x ascent rate; lambda_max=100 anti-windup inherited
+  lr_u: 0.05
+  lr_f: 0.05
+  lr_o: 0.05
