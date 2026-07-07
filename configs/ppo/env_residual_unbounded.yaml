@@ -1,0 +1,25 @@
+# =============================================================================
+# Phase 7 Sprint 7.4 -- residual-over-LUT WITHOUT Zero-Trust bounding (ladder)
+# =============================================================================
+# Extends env.yaml and disables the z_t-dependent authority machinery: the
+# residual budget is widened to the LOLLA Prop. 1 dominance width (~31 dB,
+# spanning the full LUT range) and made z_t-independent (falloff 0), and the
+# report-authority clip is opened far beyond the 0-30 dB attack strength grid
+# so gamma_hat_auth == gamma_rep on every trace. The action remains
+# LUT-preserving (mcs = LUT(gamma + delta)) -- this is LOLLA-style residual
+# LA, not direct-MCS.
+#
+# Paired with reward_weights_fixed.yaml this is the manuscript Sec. VI
+# "residual-LUT PPO with fixed penalties" rung: it answers whether the LUT
+# prior alone (no Lagrangian, no ZT bounding) survives adversarial CSI.
+# The tight budget in env.yaml is the security property this rung gives up.
+# =============================================================================
+
+extends: env.yaml
+
+name: zt_env_residual_unbounded
+
+action:
+  delta_max_db: 31.0            # LOLLA Prop. 1 dominance width
+  report_authority_max_db: 60.0 # > max attack strength (30 dB): clip inert
+  authority_falloff_p: 0.0      # b(z) = const -- z_t carries no authority

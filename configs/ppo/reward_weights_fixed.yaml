@@ -1,0 +1,25 @@
+# =============================================================================
+# Phase 7 Sprint 7.4 -- residual-LUT PPO with FIXED penalties (ladder rung)
+# =============================================================================
+# Extends reward_weights.yaml and zeroes every dual-ascent learning rate, so
+# the four Lagrange multipliers stay frozen at their init values for the
+# whole run: the manuscript Sec. VI "residual-LUT PPO with fixed penalties"
+# baseline. Paired with env_residual_unbounded.yaml this rung isolates the
+# structural LUT prior from BOTH the Lagrangian reliability control and the
+# Zero-Trust authority bounding (OFFLINE_DEFENSE.md Sprint 7.4 ladder).
+#
+# Everything else (term weights, action-cost pricing, constraint targets,
+# lambda inits) is inherited unchanged from reward_weights.yaml, so the
+# contrast against full_ppo_zt_la is attributable to the dual mechanism
+# alone.
+# =============================================================================
+
+extends: reward_weights.yaml
+
+name: zt_reward_fixed_penalties
+
+duals:
+  lr_b: 0.0
+  lr_u: 0.0
+  lr_f: 0.0
+  lr_o: 0.0

@@ -1,0 +1,162 @@
+# =============================================================================
+# Phase 7 Sprint 7.4 -- PPO-ZT-LA experiment config
+# =============================================================================
+# Resolves to `ppo_zt_la.train.PPOExperimentConfig` via
+# `ppo_zt_la.train.load_ppo_config` (deep-merged `extends:` chain, unknown
+# top-level sections rejected -- same fail-fast contract as the env / reward /
+# verifier configs). Tuning the trainer is a YAML edit here, never a code
+# change (OFFLINE_DEFENSE.md "hyperparameter tuning is YAML changes" mandate).
+#
+# One config pins the whole Phase-7 objective for provenance: the actor-critic
+# architecture (model:), PPO-Lagrangian optimization (ppo:), the deterministic
+# eval selection + early stop (early_stop:), the blocked K-fold plan shared
+# with the verifier (split:), replay-pool sizing (train_pool:), and the
+# Phase-8 baseline-ladder registration (ladder:). Each trainable ladder rung
+# pins its OWN env / reward YAMLs, so a variant is a pure config selection.
+#
+# References
+# ----------
+# * src/ppo_zt_la/train.py :: PPOExperimentConfig / load_ppo_config
+# * configs/ppo/env.yaml / reward_weights.yaml (rung-pinned surfaces)
+# * Closing the Loop Sec. III (PPO-ZT-LA) / Sec. VI (control baselines)
+# * OFFLINE_DEFENSE.md Sprint 7.4 + "LOLLA Analysis" (LR floor, entropy,
+#   dual cadence, Welford checkpoint parity)
+# * LOLLA (arXiv:2606.23110) Alg. 1 / Table II
+# =============================================================================
+
+name: ppo_zt_la_default
+
+# -----------------------------------------------------------------------------
+# model -- Sprint 7.3 actor-critic (maps to ActorCriticConfig)
+# -----------------------------------------------------------------------------
+# obs_dim and init_seed are INJECTED by the trainer (env width / per-run seed)
+# and are rejected here so a YAML edit cannot pin them across a multi-seed
+# dispatch. Everything else is LOLLA Table II shaped, kept RQ5-small.
+model:
+  hidden_dim: 64
+  n_hidden_layers: 2
+  activation: tanh
+  log_std_init: -0.5
+  actor_output_gain: 0.01   # near-zero init => delta_ZT ~= 0 => nominal policy
+  guard_bias_init: -0.1     # deterministic guard-off at init
+
+# -----------------------------------------------------------------------------
+# ppo -- PPO-Lagrangian optimization (maps 1:1 to PPOConfig)
+# -----------------------------------------------------------------------------
+# total_iterations is the hard ceiling ("20k epochs would be overkill" --
+# early_stop below is expected to terminate the run first). Duals move once
+# per iteration from the rollout-batch constraint observations (LOLLA dual
+# cadence); their learning rates live in the rung-pinned reward YAML.
+ppo:
+  total_iterations: 2500
+  rollout_slots: 4096       # B transitions per iteration (~20 200-slot shards)
+  minibatches: 4
+  epochs: 4
+  gamma: 0.99
+  gae_lambda: 0.95
+  clip_eps: 0.2
+  value_clip_eps: 0.2
+  value_coef: 0.5
+  entropy_coef: 0.01        # premature-sigma-collapse guard (LOLLA Eq. 15)
+  lr: 2.5e-4
+  lr_floor_frac: 0.2        # f_min: LR never below f_min * lr (LOLLA line 11)
+  grad_clip_norm: 0.5
+  device: cpu               # policy is RQ5-small; byte-equality gated on CPU
+  log_every: 10             # history entry cadence (bounds provenance size)
+  checkpoint_every: 50      # .last.pt resume-snapshot cadence (0 disables)
+  metric_precision: 8
+
+# -----------------------------------------------------------------------------
+# early_stop -- deterministic-eval selection ("train it once" discipline)
+# -----------------------------------------------------------------------------
+# Every eval_every iterations the policy is rolled out deterministically
+# (Gaussian mean) on the held-out val-partition pool. Selection is
+# feasibility-first: sum of the four Sec. III constraint violations
+# <= feasibility_tol wins on the RUE objective mean(RUEgood - alpha_w *
+# RUEwaste); otherwise the smallest total violation wins. min_iterations
+# gives the duals room to move before patience can fire.
+early_stop:
+  eval_every: 20
+  n_eval_episodes: 16
+  min_iterations: 200
+  patience_evals: 10        # null disables early stopping
+  feasibility_tol: 0.01
+
+# -----------------------------------------------------------------------------
+# split -- blocked K-fold, IDENTICAL to configs/verifier/_base.yaml
+# -----------------------------------------------------------------------------
+# Same folds/seed/block_policy => same fold assignment as the Phase 5/6
+# verifier runs. PPO trains on the train partition and evaluates selection on
+# the val partition; the verifier's held-out test fold is never replayed here
+# (Phase 8 evaluates on it).
+split:
+  folds: 5
+  seed: 0
+  block_policy: pair_group
+  window: 10                # verifier feature window (Sprint 5.1 parity)
+  test_fold: 0
+  val_fold: null            # null -> (test_fold + 1) % folds in the driver
+
+# -----------------------------------------------------------------------------
+# train_pool -- deterministic stratified replay-pool subsample
+# -----------------------------------------------------------------------------
+# The full release is more replay than PPO needs per iteration. Pools are
+# subsampled stratified by attack operator (every family + the honest null
+# leg stays represented -- the false-reject penalty needs honest slots).
+# null uses the whole partition.
+train_pool:
+  max_train_scenarios: 512
+  max_eval_scenarios: 64
+  sample_seed: 0
+
+# -----------------------------------------------------------------------------
+# ladder -- Phase-8 ablation-ladder registration (manuscript Sec. VI)
+# -----------------------------------------------------------------------------
+# Trainable rungs are trained by scripts/05_train_ppo_zt_la.py, each with its
+# own env / reward YAML (paths relative to this file). Non-trainable rungs
+# are registered here so the Phase-8 eval dispatch (scripts/06/07) has one
+# authoritative registry; they train nothing.
+ladder:
+  nominal_no_defense:
+    kind: replay
+    note: >-
+      Frozen host-controller replay (OLLA / vanilla SALAD / SALAD-CQI legs
+      as recorded in the release); the no-defense reference for every
+      Phase-8 contrast.
+  hard_guard:
+    kind: guard
+    note: >-
+      Sprint 7.5 HardGuardLinkAdapter: on z_t >= theta_trust clamp to the
+      most conservative MCS/rank. The quarantine floor -- a baseline, not
+      the desired behavior.
+  sinr_ae_dqn_seed:
+    kind: dqn_seed
+    note: >-
+      SINR-AE/DQN CQI-only seed baseline (prior-work comparator);
+      registered for the Phase-8 dispatch, external to this trainer.
+  direct_mcs_ppo:
+    kind: ppo
+    trainable: false
+    note: >-
+      Registered, not trainable in v1: the Sprint 7.2 action surface is
+      LUT-preserving by governing constraint 0.1 (no raw-MCS mode). The
+      LUT-bypass-unsafety rung is evidenced by citation to LOLLA Table
+      III (Rayleigh-to-Rician collapse of Direct MCS-RL), per the
+      OFFLINE_DEFENSE.md "paper ammunition" note.
+  residual_lut_fixed:
+    kind: ppo
+    trainable: true
+    env_config: env_residual_unbounded.yaml
+    reward_config: reward_weights_fixed.yaml
+    note: >-
+      Residual-LUT PPO with fixed penalties: wide z_t-independent authority
+      (no Zero-Trust bounding) + frozen duals (no Lagrangian). Isolates the
+      structural LUT prior from the ZT + constrained-optimization additions.
+  full_ppo_zt_la:
+    kind: ppo
+    trainable: true
+    env_config: env.yaml
+    reward_config: reward_weights.yaml
+    note: >-
+      Full PPO-ZT-LA: tight z_t-dependent authority budget + adaptive
+      PPO-Lagrangian duals (manuscript Sec. III).
