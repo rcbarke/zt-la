@@ -77,7 +77,12 @@ ppo:
 # gives the duals room to move before patience can fire.
 early_stop:
   eval_every: 20
-  n_eval_episodes: 16
+  n_eval_episodes: 64        # == eval pool size (Bug 4): each eval must
+                            # cover the FULL pool so consecutive eval keys
+                            # are comparable; 16 rotated disjoint quarters
+                            # through the cycling eval env, biasing
+                            # selection to the easiest quarter and letting
+                            # patience count cross-quarter noise
   min_iterations: 200
   patience_evals: 25        # null disables early stopping; run-2 retune:
                             # run-1 full rung's dual ascent was still
