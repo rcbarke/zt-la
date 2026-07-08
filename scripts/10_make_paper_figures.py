@@ -36,6 +36,15 @@ distinct from :func:`make_fig_3` -- Fig. 3 (the RUE sprint
 deliverable) is the Section VI figure; the ``make_fig_3b`` /
 ``make_fig_3c`` stubs cover Section VIII/IX defenses figures.
 
+Phase 8 Sprint 8.4 lands the actual Section V defense figure as the
+OPT-IN ``--fig-defense`` path (:func:`make_fig_defense`): the hybrid
+ZT-LA ladder panel grid built from the Sprint 8.2
+``results/rq4/defended_rue_metrics.json`` surface. It is the single
+defense figure in the paper's Phase-8 float budget (one figure + one
+table + one algorithm) and supersedes the 3b/3c stubs; the default
+(no-flag) invocation of this script is byte-identical to the frozen
+Phase-4 pipeline.
+
 Provenance
 ----------
 A non-crypto ``fig_metadata.json`` is emitted next to the figures
@@ -180,6 +189,58 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Multi-UE Fairness subsection."
         ),
     )
+    parser.add_argument(
+        "--fig-defense",
+        action="store_true",
+        help=(
+            "Emit the Phase 8 Sprint 8.4 Section V defense figure "
+            "(the hybrid ZT-LA ladder panel grid) from the Sprint 8.2 "
+            "defended_rue_metrics.json surface. OPT-IN so the frozen "
+            "Phase-4 pipeline (figs 1-4 + fig_metadata byte-equality) "
+            "is untouched by default. Supersedes the make_fig_3b / "
+            "make_fig_3c stubs. Combine with --skip-fig-1..4 for a "
+            "defense-only emit."
+        ),
+    )
+    parser.add_argument(
+        "--defense-source",
+        type=Path,
+        default=None,
+        help=(
+            "Sprint 8.2 defended_rue_metrics.json for --fig-defense. "
+            "Defaults to <repo>/results/rq4/defended_rue_metrics.json."
+        ),
+    )
+    parser.add_argument(
+        "--defense-baseline",
+        type=str,
+        default="olla",
+        help=(
+            "Host baseline_controller stratum the defense figure "
+            "contrasts (default: olla, the report-consuming incumbent)."
+        ),
+    )
+    parser.add_argument(
+        "--defense-strength",
+        type=float,
+        default=9.0,
+        help=(
+            "Canonical operating strength (dB) for the defense figure "
+            "(default: 9.0, the Sprint 8.1 headline point)."
+        ),
+    )
+    parser.add_argument(
+        "--defense-traffic",
+        type=str,
+        default="urllc_low_rate_udp",
+        help=(
+            "Traffic-profile stratum for the defense figure (default: "
+            "urllc_low_rate_udp, the paper's URLLC focus; the eMBB "
+            "profile stays in prose). Pass a different profile to "
+            "override; the builder fails loudly listing the profiles "
+            "present when the filter matches nothing or more than one."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -272,14 +333,43 @@ def make_fig_4(
     )
 
 
+def make_fig_defense(
+    *,
+    defense_source: Path,
+    output_dir: Path,
+    formats: tuple[str, ...] = _DEFAULT_FORMATS,
+    baseline_controller: str = "olla",
+    strength_value: float = 9.0,
+    traffic_profile: str | None = None,
+) -> dict[str, Any]:
+    """Emit the Sprint 8.4 Section V defense figure into ``output_dir``.
+
+    Thin shim over :func:`attacks.impact.defense_artifacts.make_fig_defense`
+    (mirrors the make_fig_1..4 shim pattern so a downstream consumer can
+    mock at the script boundary). This is the ONE defense figure in the
+    Phase-8 float budget; it supersedes the ``make_fig_3b`` /
+    ``make_fig_3c`` stubs, which stay in place as tombstones.
+    """
+    from attacks.impact.defense_artifacts import make_fig_defense as _make_fig_defense
+
+    return _make_fig_defense(
+        defense_source=defense_source,
+        output_dir=output_dir,
+        formats=formats,
+        baseline_controller=baseline_controller,
+        strength_value=strength_value,
+        traffic_profile=traffic_profile,
+    )
+
+
 def make_fig_3b(*, input_dir: Path, output_dir: Path, **kwargs: Any) -> dict[str, Any]:
-    """Stub for Fig. 3(b) (Phase 8 deliverable)."""
-    raise NotImplementedError("Phase 8 deliverable")
+    """Stub for Fig. 3(b) (superseded by :func:`make_fig_defense`)."""
+    raise NotImplementedError("superseded by make_fig_defense (Sprint 8.4)")
 
 
 def make_fig_3c(*, input_dir: Path, output_dir: Path, **kwargs: Any) -> dict[str, Any]:
-    """Stub for Fig. 3(c) (Phase 8 deliverable)."""
-    raise NotImplementedError("Phase 8 deliverable")
+    """Stub for Fig. 3(c) (superseded by :func:`make_fig_defense`)."""
+    raise NotImplementedError("superseded by make_fig_defense (Sprint 8.4)")
 
 
 # ---------------------------------------------------------------------------
@@ -333,8 +423,17 @@ def main(argv: list[str] | None = None) -> int:
     skip_fig_2 = bool(args.skip_fig_2)
     skip_fig_3 = bool(args.skip_fig_3)
     skip_fig_4 = bool(args.skip_fig_4)
+    fig_defense = bool(args.fig_defense)
+    defense_source = (
+        args.defense_source
+        if args.defense_source is not None
+        else _REPO_ROOT / "results" / "rq4" / "defended_rue_metrics.json"
+    ).resolve()
 
-    if not input_dir.is_dir():
+    any_rq1_fig = not (skip_fig_1 and skip_fig_2 and skip_fig_3 and skip_fig_4)
+    if any_rq1_fig and not input_dir.is_dir():
+        # A defense-only invocation (--fig-defense with figs 1-4 skipped)
+        # reads only the Sprint 8.2 surface and needs no rq1 tree.
         print(
             f"[10_make_paper_figures] input dir missing: {input_dir}",
             file=sys.stderr,
@@ -435,10 +534,46 @@ def main(argv: list[str] | None = None) -> int:
                     f"({r4['n_curves']} curves) -> {output_dir}"
                 )
 
+        if fig_defense:
+            from attacks.impact.defense_artifacts import DefenseArtifactError
+
+            try:
+                rd = make_fig_defense(
+                    defense_source=defense_source,
+                    output_dir=output_dir,
+                    formats=formats,
+                    baseline_controller=str(args.defense_baseline),
+                    strength_value=float(args.defense_strength),
+                    traffic_profile=args.defense_traffic,
+                )
+            except DefenseArtifactError as exc:
+                print(
+                    f"[10_make_paper_figures] defense figure failed: {exc}",
+                    file=sys.stderr,
+                )
+                return 2
+            figures_record["fig_defense"] = {
+                fmt: {"filename": rd["paths"][fmt].name} for fmt in rd["paths"]
+            }
+            n_curves_total += int(rd["n_curves"])
+            if not args.quiet:
+                print(
+                    f"[10_make_paper_figures] defense figure emitted "
+                    f"({rd['n_panels']} panels, {rd['n_curves']} bars; "
+                    f"families={rd['families']}) -> {output_dir}"
+                )
+                if rd["below_floor_strata"]:
+                    print(
+                        "[10_make_paper_figures] NOTE below-floor strata "
+                        f"(flagged, never dropped): {rd['below_floor_strata']}"
+                    )
+
         # Emit a non-crypto provenance manifest next to the figures.
         from attacks.impact.figures import emit_fig_metadata
 
         sources = _build_sources_record(input_dir=input_dir)
+        if fig_defense:
+            sources["defended_rue_metrics"] = {"filename": defense_source.name}
         notes: list[str] = []
         if skip_fig_1:
             notes.append("Fig 1 skipped via --skip-fig-1")
@@ -450,6 +585,12 @@ def main(argv: list[str] | None = None) -> int:
             notes.append("Fig 4 skipped via --skip-fig-4")
         notes.append("Fig 3(b) reserved for Phase 8 (PPO-ZT-LA dependency)")
         notes.append("Fig 3(c) reserved for Phase 8 (PPO-ZT-LA dependency)")
+        if fig_defense:
+            notes.append(
+                "Sprint 8.4: fig_defense (hybrid ZT-LA ladder) emitted from "
+                "defended_rue_metrics.json; supersedes the 3b/3c stubs. "
+                "Verifier evidence oracle-mediated on the v1 release."
+            )
         notes.append(
             "Sprint 11: SHA-256 crypto stamping removed from results/ "
             "artifacts. The v1 dataset manifest under dataset/wheatley_csi/ "

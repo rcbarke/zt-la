@@ -403,3 +403,156 @@ claims:
     anchor_key_path: "vignette_coverage.VII.C.spatial_pmi_stage_4b"
     notes: "Section VII.C spatial PMI Stage 4b propagation claim. Vignette evidence: pmi_randomize_olla_ucmm_c1_sel0. Predicate pmi_randomize_stage_4b_propagation. The precoder_mismatch_db field is the gNB-derived plausibility signal Section IV names."
     mechanism_required: true
+
+# =============================================================================
+# Phase 8 Sprint 8.4 -- Section V defense claims (DEF-G5 surface)
+# =============================================================================
+# Every numerical claim in the paper's Section V (Zero-Trust Link
+# Adaptation Evaluation) maps to a dotted key path in
+# ``results/defense/defense_metrics.json`` (emitted by
+# ``scripts/11_make_paper_artifacts.py --defense``). The DEF-G5 gate
+# (:mod:`src.validation.defense_claims`; wired into validate_defense.sh
+# in Sprint 8.5) asserts:
+#
+#   1. Every ``anchor_key_path`` resolves to a finite scalar or a
+#      non-empty container in the live defense_metrics dict.
+#   2. ``expected_band: [lower, upper]`` holds inclusively where the
+#      paper states a number. Bands are set ONLY where Section V
+#      commits to a number; host-dependent RQ5 latencies carry NO band
+#      (the compute-envelope disclaimers forbid absolute-value claims).
+#   3. (Inverse coverage) Every named entry under
+#      ``headline_defense_findings`` is referenced by at least one
+#      defense claim below -- dead values do not accumulate.
+#
+# This block is DELIBERATELY separate from the ``claims:`` list above:
+# G11 continues to read only ``claims:`` against discussion_metrics.json,
+# so the frozen ASR gates are untouched (OFFLINE_DEFENSE.md Sprint 8.4:
+# "extends G11, does not fork it" -- the extension point is the new
+# list + the parallel checker, not a mutation of G11's inputs).
+#
+# Realized-number provenance: verdict counts and ranges are the Run-4
+# adjudication recorded in results/rq3/RL_OPTIMIZATION.md Sec. 3 / Sec. 8
+# (4 / 7 / 3 channel x family strata; RUEgood +0.07..+0.21 over
+# hard_guard; hard_guard BLER 0.00..0.11; theta_trust ~= 0.47).
+# =============================================================================
+
+defense_schema_version: "p8s84.v1"
+
+defense_claims:
+  # --- RQ3 / RQ4: hybrid-ladder per-stratum verdicts --------------------------
+  - claim_id: "V.RQ3.ladder_strata_ppo_dominant"
+    section: "V.C"
+    prose_excerpt: "learned residual selected in 4 strata (goodput above the quarantine ceiling)"
+    anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_channel_family.ppo_dominant"
+    expected_band: [4, 4]
+
+  - claim_id: "V.RQ3.ladder_strata_hard_guard_dominant"
+    section: "V.C"
+    prose_excerpt: "verifier-gated hard guard selected in 7 frequency-selective strata"
+    anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_channel_family.hard_guard_dominant"
+    expected_band: [7, 7]
+
+  - claim_id: "V.RQ3.ladder_strata_tie"
+    section: "V.C"
+    prose_excerpt: "3 tie strata defer to the quarantine rung (incl. DEF-G2 passthrough)"
+    anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_channel_family.tie"
+    expected_band: [3, 3]
+
+  - claim_id: "V.RQ3.ladder_strata_no_mixed"
+    section: "V.C"
+    prose_excerpt: "every channel x family stratum adjudicates consistently across baselines"
+    anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_channel_family.mixed"
+    expected_band: [0, 0]
+    notes: >-
+      Guard claim: the channel x family roll-up counts disagreeing cells
+      as 'mixed' instead of averaging them; a nonzero count means the
+      per-stratum narrative no longer holds and Section V must be
+      re-adjudicated, so the gate fails loudly here.
+
+  - claim_id: "V.RQ3.verdict_counts_by_cell"
+    section: "V.C"
+    prose_excerpt: "per-cell verdict distribution (never a pooled defended-BLER number)"
+    anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_cell"
+    notes: "Container claim: the raw Sprint-8.2 ladder_summary passthrough."
+
+  - claim_id: "V.RQ3.ppo_goodput_recovery_min"
+    section: "V.C"
+    prose_excerpt: "residual recovers RUEgood +0.07 over hard_guard (lower end)"
+    anchor_key_path: "headline_defense_findings.ppo_goodput_recovery_over_hard_guard.min"
+    expected_band: [0.04, 0.10]
+
+  - claim_id: "V.RQ3.ppo_goodput_recovery_max"
+    section: "V.C"
+    prose_excerpt: "residual recovers RUEgood up to +0.21 over hard_guard (upper end)"
+    anchor_key_path: "headline_defense_findings.ppo_goodput_recovery_over_hard_guard.max"
+    expected_band: [0.18, 0.24]
+
+  - claim_id: "V.RQ4.hard_guard_bler_ceiling"
+    section: "V.C"
+    prose_excerpt: "hard guard holds empirical BLER to 0.00-0.11 on every stratum"
+    anchor_key_path: "headline_defense_findings.hard_guard_bler_ceiling.max"
+    expected_band: [0.0, 0.12]
+
+  - claim_id: "V.RQ4.notable_rue_reduction_signatures"
+    section: "V.C"
+    prose_excerpt: "largest per-stratum RUE-waste reductions under the ladder choice"
+    anchor_key_path: "notable_rue_reduction_signatures"
+    notes: >-
+      Container claim (non-empty list). Per-entry coverage is not
+      enforced -- the top-N triples shift as waste reductions move,
+      mirroring the G11 treatment of notable_rue_waste_signatures.
+
+  # --- RQ2: Zero-Trust CSI Verifier operating point ---------------------------
+  - claim_id: "V.RQ2.verifier_far_median"
+    section: "V.B"
+    prose_excerpt: "stratified false-accept median ~0 at the frozen theta_trust"
+    anchor_key_path: "headline_defense_findings.verifier_false_accept.median"
+    expected_band: [0.0, 0.02]
+
+  - claim_id: "V.RQ2.verifier_frr_median"
+    section: "V.B"
+    prose_excerpt: "false-reject discipline: honest reports keep scheduler authority"
+    anchor_key_path: "headline_defense_findings.verifier_false_reject.median"
+    expected_band: [0.0, 0.05]
+
+  - claim_id: "V.RQ2.verifier_targeted_tail_miss"
+    section: "V.B"
+    prose_excerpt: "targeted-tail miss rate counted on event-window slots only"
+    anchor_key_path: "headline_defense_findings.verifier_targeted_tail_miss.median"
+    notes: >-
+      Finiteness-only claim (no band): Section V reports the value but
+      does not commit to a number in prose; the event-window counting
+      discipline is the load-bearing statement (RQ2-G3).
+
+  - claim_id: "V.RQ2.verifier_theta_trust"
+    section: "V.B"
+    prose_excerpt: "frozen full-fusion operating point theta_trust ~= 0.47"
+    anchor_key_path: "headline_defense_findings.verifier_operating_point.theta_trust_median"
+    expected_band: [0.40, 0.55]
+
+  # --- RQ5: compute envelope (no bands -- host-dependent by disclaimer) -------
+  - claim_id: "V.RQ5.policy_forward_p99"
+    section: "V.D"
+    prose_excerpt: "per-slot policy actor forward p99 (compute envelope only)"
+    anchor_key_path: "headline_defense_findings.compute_envelope_per_slot.policy_p99_us"
+    notes: >-
+      Finiteness-only: absolute microseconds are host-dependent by the
+      Sprint-8.3 disclaimers; live timing is deferred to Foresight/ACAR
+      (cite LOLLA arXiv:2606.23110 Table IV for the online budget).
+
+  - claim_id: "V.RQ5.disclaimers_present"
+    section: "V.D"
+    prose_excerpt: "compute-envelope-only framing carried verbatim"
+    anchor_key_path: "headline_defense_findings.compute_envelope_per_slot.n_disclaimers"
+    expected_band: [6, 20]
+
+  # --- Cross-cutting: oracle mediation (the Foresight diff target) ------------
+  - claim_id: "V.scope.oracle_mediated"
+    section: "V.A"
+    prose_excerpt: "verifier evidence is oracle-mediated on the v1 release"
+    anchor_key_path: "headline_defense_findings.oracle_mediation.oracle_mediated"
+    notes: >-
+      Boolean claim: every evidence-dependent Section V metric carries
+      oracle_mediated: true, giving the Foresight/ACAR online run a
+      concrete diff target when real cuSense DMRS evidence replaces the
+      oracle (OFFLINE_DEFENSE.md Sec. 0.2 / RQ2-G4 / DEF-G1).

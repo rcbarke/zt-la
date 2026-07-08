@@ -16,6 +16,20 @@ artifact tree. The dataset itself (under ``dataset/wheatley_csi/
 manifests/v1/``) is the only crypto-signed surface in the repository;
 ``tables_metadata.json`` is now a build-provenance log listing emitted
 filenames, not an integrity manifest.
+
+Phase 8 Sprint 8.4 adds the OPT-IN ``--defense`` mode, which emits ONLY
+the Section V defense artifacts into ``--defense-output-dir`` and exits
+(the frozen rq1 pipeline above is never entered in that mode):
+
+* ``table_4_zt_csi_verifier.{tex,csv,md}`` -- the ONE defense table
+* ``algorithm_ppo_zt_la.tex`` -- the ONE defense algorithm float
+* ``defense_metrics.json`` -- the DEF-G5 claim-anchor surface
+* ``defense_{ladder_summary,detection_summary,compute_envelope}.tex``
+  -- non-float Section V body snippets
+* ``defense_artifacts_metadata.json`` -- provenance log
+
+The ONE defense figure is emitted by ``scripts/10_make_paper_figures.py
+--fig-defense`` (same Sprint 8.4 float budget).
 """
 
 from __future__ import annotations
@@ -124,6 +138,53 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Reduce stderr noise to errors only.",
     )
+    parser.add_argument(
+        "--defense",
+        action="store_true",
+        help=(
+            "Phase 8 Sprint 8.4 mode: emit ONLY the Section V defense "
+            "artifacts (Table 4 CSI Verifier, defense_metrics.json, the "
+            "PPO-ZT-LA algorithm float, and the non-float body snippets) "
+            "into --defense-output-dir, then exit. The frozen Phase-4 "
+            "rq1 pipeline is never touched in this mode, so the default "
+            "(no-flag) invocation stays byte-identical."
+        ),
+    )
+    parser.add_argument(
+        "--detection-metrics",
+        type=Path,
+        default=Path("results/rq2/detection_metrics.json"),
+        help="Sprint 6.2 detection surface (Table 4 + RQ2 findings).",
+    )
+    parser.add_argument(
+        "--defended-rue-metrics",
+        type=Path,
+        default=Path("results/rq4/defended_rue_metrics.json"),
+        help="Sprint 8.2 defended-RUE surface (ladder findings).",
+    )
+    parser.add_argument(
+        "--timing-metrics",
+        type=Path,
+        default=Path("results/rq5/timing_compute_metrics.json"),
+        help="Sprint 8.3 timing surface (RQ5 compute envelope).",
+    )
+    parser.add_argument(
+        "--defense-output-dir",
+        type=Path,
+        default=Path("results/defense"),
+        help="Destination for the Sprint 8.4 defense artifacts.",
+    )
+    parser.add_argument(
+        "--split-kind",
+        type=str,
+        default="blocked_kfold",
+        help=(
+            "Detection split kind for Table 4 and the RQ2 findings "
+            "(default: blocked_kfold, the held-out test partition; "
+            "ood_by_attack_family is the OOD split, whose story stays "
+            "in prose)."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -149,6 +210,116 @@ def _maybe_load_json(path: Path) -> dict[str, Any] | None:
 
 
 # ---------------------------------------------------------------------------
+# Phase 8 Sprint 8.4 -- Section V defense pipeline (opt-in; rq1 untouched)
+# ---------------------------------------------------------------------------
+
+
+def _run_defense_pipeline(args: argparse.Namespace) -> int:
+    """Emit the Sprint 8.4 Section V defense artifacts and return.
+
+    The Phase-8 float budget lands here minus the figure (which lives in
+    ``scripts/10_make_paper_figures.py --fig-defense``): Table 4 (the
+    Zero-Trust CSI Verifier ablation grid, three formats), the PPO-ZT-LA
+    algorithm float, ``defense_metrics.json`` (the DEF-G5 claim-anchor
+    surface), the three non-float body snippets, and a
+    ``defense_artifacts_metadata.json`` provenance log. All writes are
+    byte-stable; ``--no-emit`` walks the inputs without writing.
+    """
+    from attacks.impact.defense_artifacts import (
+        DefenseArtifactError,
+        build_defense_metrics,
+        build_verifier_table_rows,
+        emit_defense_body_snippets,
+        emit_ppo_zt_la_algorithm,
+        emit_verifier_table,
+        load_algorithm_params,
+        load_defended_rue_metrics,
+        load_detection_metrics,
+        load_timing_metrics,
+        write_defense_metrics,
+    )
+
+    defense_output_dir = Path(args.defense_output_dir).resolve()
+    try:
+        detection_payload = load_detection_metrics(Path(args.detection_metrics).resolve())
+        rue_payload = load_defended_rue_metrics(Path(args.defended_rue_metrics).resolve())
+        timing_payload = load_timing_metrics(Path(args.timing_metrics).resolve())
+        algorithm_params = load_algorithm_params(Path(args.configs_root).resolve())
+        table_rows = build_verifier_table_rows(detection_payload, split_kind=str(args.split_kind))
+        defense_metrics = build_defense_metrics(
+            rue_payload=rue_payload,
+            detection_payload=detection_payload,
+            timing_payload=timing_payload,
+            split_kind=str(args.split_kind),
+        )
+    except DefenseArtifactError as exc:
+        _LOG.error("defense pipeline failed: %s", exc)
+        return 2
+
+    if args.no_emit:
+        _LOG.info(
+            "--no-emit: defense inputs validated (%d table rows, %d headline findings); "
+            "no files written.",
+            len(table_rows),
+            len(defense_metrics.get("headline_defense_findings", {})),
+        )
+        return 0
+
+    table_result = emit_verifier_table(
+        table_rows, output_dir=defense_output_dir, split_kind=str(args.split_kind)
+    )
+    metrics_path = write_defense_metrics(defense_metrics, output_dir=defense_output_dir)
+    algorithm_path = emit_ppo_zt_la_algorithm(defense_output_dir, params=algorithm_params)
+    snippet_paths = emit_defense_body_snippets(defense_metrics, output_dir=defense_output_dir)
+
+    metadata = {
+        "schema_version": defense_metrics["schema_version"],
+        "phase": 8,
+        "sprint": "8.4",
+        "task": "section_v_defense_artifacts",
+        "float_budget": {
+            "figure": "fig_5_defense_ladder (scripts/10_make_paper_figures.py --fig-defense)",
+            "table": table_result.stem,
+            "algorithm": algorithm_path.name,
+        },
+        "artifacts": {
+            "table_4": {fmt: p.name for fmt, p in table_result.paths.items()},
+            "defense_metrics": metrics_path.name,
+            "algorithm": algorithm_path.name,
+            "body_snippets": {k: p.name for k, p in sorted(snippet_paths.items())},
+        },
+        "sources": {
+            "detection_metrics": Path(args.detection_metrics).name,
+            "defended_rue_metrics": Path(args.defended_rue_metrics).name,
+            "timing_compute_metrics": Path(args.timing_metrics).name,
+        },
+        "split_kind": str(args.split_kind),
+        "notes": [
+            "Sprint 8.4: everything beyond the one-figure/one-table/one-"
+            "algorithm float budget is emitted as non-float body snippets.",
+            "Verifier evidence is oracle-mediated on the v1 release; the "
+            "RQ5 numbers are a compute envelope only (no wall-clock claim).",
+            "DEF-G5 claim anchors: configs/paper/claim_anchor_map.yaml "
+            "defense_claims -> defense_metrics.json (gate wired in Sprint 8.5).",
+        ],
+    }
+    meta_path = defense_output_dir / "defense_artifacts_metadata.json"
+    meta_path.parent.mkdir(parents=True, exist_ok=True)
+    meta_path.write_text(
+        json.dumps(metadata, sort_keys=True, indent=2, ensure_ascii=True) + "\n",
+        encoding="ascii",
+        newline="\n",
+    )
+    _LOG.info(
+        "defense artifacts emitted -> %s (table rows=%d, snippets=%d)",
+        defense_output_dir,
+        len(table_rows),
+        len(snippet_paths),
+    )
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # Main pipeline
 # ---------------------------------------------------------------------------
 
@@ -159,6 +330,11 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.ERROR if args.quiet else logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
     )
+
+    if args.defense:
+        # Sprint 8.4 opt-in: the defense emitters run alone so the frozen
+        # Phase-4 rq1 pipeline below cannot be perturbed by this mode.
+        return _run_defense_pipeline(args)
 
     input_dir = Path(args.input_dir).resolve()
     output_dir = Path(args.output_dir).resolve()

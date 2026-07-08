@@ -1,0 +1,7 @@
+% Sprint 8.4 body snippet -- ZT-LA compute envelope (RQ5).
+% Prose material for Section V; NOT a float (the Phase-8 float
+% budget is one figure + one table + one algorithm). Generated from
+% defense_metrics.json; do not hand-edit -- numbers here and the
+% DEF-G5 claim anchors share one source of truth.
+On the eval host, the per-slot forward-compute envelope is 19.2\,$\mu$s median (p99 20.0\,$\mu$s) for feature extraction, 1.2\,$\mu$s (p99 2.8\,$\mu$s) for the verifier forward, and 135.9\,$\mu$s (p99 397.6\,$\mu$s) for the policy actor.
+This is a compute envelope only -- the offline harness has no instrumented slot execution, so no wall-clock slot-timing claim is made; the sub-500\,$\mu$s closed-loop slot budget is the online tier, demonstrated by LOLLA on ACAR (arXiv:2606.23110, Table~IV).
