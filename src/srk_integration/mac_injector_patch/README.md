@@ -4,9 +4,9 @@ OAI / SRK source patch that adds the MAC/scheduler-input injection seam — the 
 
 ```
 mac_injector_patch/
-└── oai_srk.patch       # The patch itself (Phase 9 stub; currently empty)
+└── oai_srk.patch       # The patch itself (online-follow-on stub; currently empty)
 ```
 
 The patch will mirror the offline harness's `injector.py` semantics so that an online attack and its offline counterpart are bit-equivalent at the scheduler-input boundary, modulo the SRK SISO/RFSim restrictions documented in `docs/srk_notes.md`.
 
-Phase 9. Empty until the SRK hardware standup begins.
+Online follow-on (`FORESIGHT_ACAR_ONLINE.md`); out of scope for the closed offline MVP. Empty until the SRK hardware standup begins.

@@ -1,6 +1,6 @@
 # `tests/unit/`
 
-Per-module unit tests — 43 modules, ~19.5 kLOC. Each file targets one module (or one tight cluster) in `src/` and is the gate that module's primary owner runs before merging. Every test asserts deterministic behavior under fixed seeds — non-negotiable for the paired-experiment methodology that holds `x_t` constant across honest-vs-attacked legs.
+Per-module unit tests — 71 modules. Each file targets one module (or one tight cluster) in `src/` and is the gate that module's primary owner runs before merging. Every test asserts deterministic behavior under fixed seeds — non-negotiable for the paired-experiment methodology that holds `x_t` constant across honest-vs-attacked legs.
 
 ## Channel, feedback, attacks
 
@@ -66,6 +66,47 @@ Per-module unit tests — 43 modules, ~19.5 kLOC. Each file targets one module (
 |---|---|
 | `test_sprint_9_1_bug_surface.py` | Records the v1.1 bug surface Sprint 9.2 closed (several nodes intentionally `xfail`) |
 | `test_sprint_9_3_phase_b_regen_list.py` | Sprint 9.3 Phase B regen-list helper contracts |
+
+## Phase-ASR vignettes and numerology
+
+| Test module | Covers |
+|---|---|
+| `test_numerology.py` | `channel/numerology.py` — TS 38.211 mu / T_slot derivation, single source of truth (ASR-G1 input) |
+| `test_mechanism_predicates.py` | Vignette mechanism-predicate dispatch |
+| `test_inspect_data_samples.py` | `data_samples/` artifact structure and preview-block invariants |
+| `test_stage_4d_controller_sinr.py` | Stage 4d controller-input wiring (`HARNESS_BUGS.md` Bug 2 regression pin) |
+
+## Verifier (Phases 5–6, RQ2)
+
+| Test module | Covers |
+|---|---|
+| `test_verifier_features.py` | `verifier/features.py` — 17 features / 5 disjoint streams; pure, torch-free; `FEATURE_NAMES` append-only |
+| `test_verifier_labels_harq.py` | HARQ-side labeling semantics (`harq_tampered` vs `harq_feedback`) |
+| `test_verifier_models.py` | `verifier/models.py` — MoE ensemble, per-expert stream masks, gating saturation in single-stream cells |
+| `test_verifier_ablations.py` | `verifier/ablations.py` — the six-cell ablation grid |
+| `test_verifier_loaders.py` | `dataset/wheatley_csi/loaders.py` — HDF5 + vignette-preview `FeatureBundle` construction (LFS-free) |
+| `test_verifier_splits.py` | `dataset/wheatley_csi/splits.py` — blocked K-fold `pair_group` co-location, OOD-by-attack-family |
+| `test_verifier_train.py` | `verifier/train.py` — determinism, byte-stable provenance |
+| `test_verifier_calibrate.py` | `verifier/calibrate.py` — θ_trust sweep, ECE, event-window targeted-tail miss, frozen calibration JSON |
+| `test_detection_metrics.py` | `metrics/detection.py` — manuscript-§VI FA/FR definitions, ROC/PR, detection delay |
+| `test_detection_eval_stratify.py` | `scripts/04` stratified emission — per-cell CIs, `nan` + `insufficient_n` flags |
+| `test_detection_gates.py` | `validation/detection_gates.py` — RQ2-G1..G4 |
+
+## PPO-ZT-LA and the defense ladder (Phases 7–8, RQ3–RQ5)
+
+| Test module | Covers |
+|---|---|
+| `test_zt_reward.py` | `ppo_zt_la/reward.py` — Lagrangian terms, dual ascent, `C(nominal)==0`, and the mandated goodput-non-fabrication proof |
+| `test_zt_env.py` | `ppo_zt_la/env.py` — bounded LUT-preserving `decode_action`, `z_t`-dependent authority budget, `ScenarioReplay` column contract |
+| `test_zt_actor_critic.py` | `ppo_zt_la/actor_critic.py` — near-zero orthogonal init, Welford normalizer checkpoint parity |
+| `test_zt_train.py` | `ppo_zt_la/train.py` — dual cadence, feasibility-first selection, resume drift rejection, byte-stable provenance |
+| `test_pool_resolution.py`, `test_pool_stratification.py` | Run-4 `(attack, channel)` pool stratification (the measurement-starvation fix) |
+| `test_policy_runtime.py` | `ppo_zt_la/policy_runtime.py::BoundedZTLAAdapter` — DEF-G2 invariant: `δ_ZT=0` ⇒ bit-exact nominal passthrough; MCS always `LUT(γ̂_auth + δ_ZT)`; float64/libm authority path |
+| `test_hard_guard.py` | `link_adaptation/hard_guard.py::HardGuardLinkAdapter` — quarantine clamp semantics, nominal passthrough below θ |
+| `test_resilient_la_eval.py`, `test_defended_rue_eval.py` | `scripts/06` / `07` per-stratum emitters — Pareto verdicts, defended RUE cells |
+| `test_timing_metrics.py` | `metrics/timing.py` — compute-envelope measurement + disclaimers |
+| `test_defense_artifacts.py` | Sprint-8.4 §V assembly — Table 4, `defense_metrics.json`, snippets; double-write byte-stability |
+| `test_defense_gates.py` | `validation/defense_gates.py` + `defense_claims.py` — DEF-G1..G5 |
 
 ## Environment and vendoring
 

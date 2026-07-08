@@ -11,7 +11,7 @@ in `.gitmodules` and the parent repo's tree.
 |---|---|---|---|
 | `salad/` | https://github.com/NVlabs/salad | The SALAD link-adaptation algorithm is research code with no PyPI release. We need its `algos.SALAD`, `algos.OLLA`, and `algos.ILLA` classes plus the sigmoid-fit BLER table at `data/bler_table_sigmoid_fit.csv`. | 2 (Sprint 0/2) |
 | `sionna/` | https://github.com/NVlabs/sionna | Source-level reference. Sionna itself is installed via pip (`sionna==2.0.1` in `requirements.txt`); the submodule is here so contributors can grep upstream tests, the SYS / RT tutorials, and the BLER-table sources offline. Do not import from this directory at runtime. | informational |
-| `sionna-rk/` | https://github.com/NVlabs/sionna-rk | Reference for Phase 9 SRK online integration. Untouched by Phase 2. | 9 |
+| `sionna-rk/` | https://github.com/NVlabs/sionna-rk | Reference for the SRK online follow-on (`FORESIGHT_ACAR_ONLINE.md`); out of scope for the closed offline MVP. | follow-on |
 | `aerial-cuda-accelerated-ran/` | https://github.com/NVIDIA/aerial-cuda-accelerated-ran | Reference for accelerator-resident PHY documentation pointers. Untouched by Phase 2. | informational |
 
 ## How to populate them

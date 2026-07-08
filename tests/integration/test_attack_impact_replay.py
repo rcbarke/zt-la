@@ -1212,12 +1212,20 @@ class TestEmitDispatch:
         Sprint 11 cleanup: the pre-Sprint-11 v95 archive, ``fig_3a``
         / ``fig_3d`` figures, and ``--check-bit-equality`` flag were
         all removed -- the only crypto-signed surface in the repo is
-        now the v1 dataset manifest. This test pins the post-Sprint-11
-        figure surface; Sprint 9.5 then re-introduced ``fig_4``, which
-        consumes ``jain_fairness_selective.json`` (separate from the
-        Sprint 5 ``jain_fairness.json``). The emit list below carries
-        ``jain_fairness_selective`` so 10_make_paper_figures.py has
-        every input it needs.
+        now the v1 dataset manifest. Sprint 9.5 then re-introduced
+        ``fig_4``, which consumes ``jain_fairness_selective.json``
+        (separate from the Sprint 5 ``jain_fairness.json``); the emit
+        list below carries ``jain_fairness_selective`` so
+        10_make_paper_figures.py has every input it needs.
+
+        Sprints 6.1 / 6.3 (Phase ASR Analysis) retired the Fig. 2
+        supplementary: ``make_fig_2_supplementary`` and its filename
+        stem were deleted from ``attacks.impact.figures`` (Fig. 3
+        supersedes the RUE supplementary grid, and the per-channel
+        saturation-regime labels were artifacts of the v1.1 OLLA
+        ``delta_up`` compression, ``HARNESS_BUGS.md`` Bug 1). This
+        test pins the post-6.3 default figure surface: fig_1, fig_2,
+        fig_3, fig_4.
         """
         rq1 = tmp_path / "results" / "rq1"
         rc, _, _ = _run_emit_via_subprocess(
@@ -1253,11 +1261,14 @@ class TestEmitDispatch:
         assert (
             proc.returncode == 0
         ), f"figure pipeline rc={proc.returncode} stdout={proc.stdout!r} stderr={proc.stderr!r}"
-        # Post-Sprint-11 figure set: fig_1 (Phase A signature plot),
-        # fig_2 (Phase B BLER-cliff plot), fig_2_supplementary
-        # (per-channel breakout). Each figure ships in three formats
-        # (svg + pdf + png). The metadata sidecar is provenance-only
-        # (no SHAs) per the Sprint 11 cleanup contract.
+        # Post-Sprint-6.3 default figure set: fig_1 (Phase A
+        # signature plot), fig_2 (Phase B three-way separation),
+        # fig_3 (RUE panel grid), fig_4 (multi-UE fairness panel
+        # grid). Each figure ships in three formats (svg + pdf +
+        # png). The metadata sidecar is provenance-only (no SHAs)
+        # per the Sprint 11 cleanup contract. The opt-in
+        # --fig-defense path is exercised by the Sprint 8.4 defense
+        # artifact tests, not here.
         for relpath in (
             "fig_1.svg",
             "fig_1.pdf",
@@ -1265,9 +1276,12 @@ class TestEmitDispatch:
             "fig_2.svg",
             "fig_2.pdf",
             "fig_2.png",
-            "fig_2_supplementary.svg",
-            "fig_2_supplementary.pdf",
-            "fig_2_supplementary.png",
+            "fig_3.svg",
+            "fig_3.pdf",
+            "fig_3.png",
+            "fig_4.svg",
+            "fig_4.pdf",
+            "fig_4.png",
             "fig_metadata.json",
         ):
             assert (fig_dir / relpath).is_file(), f"missing: {relpath}"

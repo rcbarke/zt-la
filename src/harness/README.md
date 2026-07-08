@@ -1,6 +1,6 @@
 # `src/harness/`
 
-Experiment orchestration. Drives the offline Sionna pipeline and (Phase 9) the online SRK pipeline through a single `step()` contract that separates `x_t` (channel-grounded state) from `x̂_t` (scheduler-reported state).
+Experiment orchestration. Drives the offline Sionna pipeline (and, in the online follow-on, the SRK pipeline) through a single `step()` contract that separates `x_t` (channel-grounded state) from `x̂_t` (scheduler-reported state).
 
 | Module | Lines | Status | Purpose |
 |---|---|---|---|
@@ -9,7 +9,7 @@ Experiment orchestration. Drives the offline Sionna pipeline and (Phase 9) the o
 | `offline_runner.py` | 1,483 | ✅ | `run_offline`, `run_offline_multiue`, `step()` (four-stage scheduler), `SinrSource` Protocol |
 | `paired_experiment.py` | 182 | ✅ | `run_paired` for the RQ1 honest-vs-attacked methodology |
 | `sweep.py` | 956 | ✅ | Hydra sweep materializer → deterministic `ScenarioSpec` list |
-| `srk_runner.py` | 0 | ⏳ | Phase 9 online runner stub |
+| `srk_runner.py` | 0 | ⏳ | Online-follow-on runner stub (`FORESIGHT_ACAR_ONLINE.md`; out of scope for the closed offline MVP) |
 
 The harness step is the central control loop. Per `step()`:
 
@@ -19,7 +19,7 @@ The harness step is the central control loop. Per `step()`:
 4. `attacked_report = attack_op(honest_report, true_sinr, t)` (`x̂_t`)
 5. *(Phase 4 Sprint 9.2 four-stage scheduler)* `scheduled_rank ← select_transmission_rank(attacked.ri, ...)`; `precoder_mismatch_db ← compute_precoder_mismatch_db(attacked.pmi, ...)`; `per_layer_sinr ← compute_per_layer_sinr_db(...)`
 6. `controller(num_allocated_re, attacked_report, harq_feedback, rank=scheduled_rank) → mcs`
-7. *(Phase 7 toggle)* `if hard_guard or ppo_zt_la: mcs = bound(mcs, harq_feedback, ...)`
+7. *(Phase 7/8 defense, via the `LinkAdapter` seam)* the defended legs swap `HardGuardLinkAdapter` or `BoundedZTLAAdapter` in as the controller — the runner is unchanged; the DEF-G2 attestation proves `δ_ZT=0` legs byte-identical to the nominal host controller
 8. `trace_writer.append(slot=t, x_t=..., x_hat_t=..., x_gnb=..., mcs=mcs, scheduled_rank=..., ...)`
 
 The four-stage scheduler layer (step 5) runs between attack injection and controller MCS selection; its three rank-selection policies (`ignore_report`, `trust`, `clip_to_true`) control how aggressively the scheduler consumes the attacker-perturbed RI. SISO scenarios collapse it to the v1.1 byte-equality path. See `docs/architecture.md` §9.

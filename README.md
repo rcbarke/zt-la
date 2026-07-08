@@ -15,20 +15,20 @@ This repository implements the evaluation pipeline described in the INFOCOM 2027
 | 3 | Wheatley-CSI v1.2 dataset generation (frozen manifest; 9 attack operators across 4 threat families; multi-UE urban canyon) | ✅ Complete |
 | 4 | RQ1 attack-impact analysis on frozen v1.2 — replay → per-attack metrics, RUE telemetry, three-way separation, multi-UE Jain fairness, paper figures + tables | ✅ Complete |
 | 4-supp | Phase ASR Analysis — per-shard mechanism vignettes (`data_samples/`), Section V.A numerology consolidation, Sprint-6.x figure refactor and `VII.A.olla_offset_clip_threshold` claim | ✅ Complete |
-| 5 | Zero-Trust CSI Verifier training (RQ2; MoE anomaly-detection ensemble) | ⏳ **Next** |
-| 6 | Verifier offline evaluation (FA/FR, ROC, PR, detection delay) | ⏳ Pending |
-| 7 | PPO-ZT-LA training (PPO actor-critic over verifier-aware env) | ⏳ Pending |
-| 8 | PPO-ZT-LA offline evaluation (defended Fig. 3b–3c, RUE, deadline-miss) | ⏳ Pending |
+| 5 | Zero-Trust CSI Verifier training (RQ2; MoE anomaly-detection ensemble, six evidence-stream ablations, frozen calibration) | ✅ Complete |
+| 6 | Verifier offline evaluation (stratified FA/FR, ROC, PR, ECE, detection delay, targeted-tail miss; RQ2-G1–G4 gates) | ✅ Complete |
+| 7 | PPO-ZT-LA training (PPO-Lagrangian actor-critic over the verifier-aware Gymnasium env; LUT-preserving bounded residual; ladder rungs) | ✅ Complete |
+| 8 | Defended offline evaluation — per-stratum Pareto adjudication, defended RUE, compute envelope, §V figure/table/algorithm, DEF-G1–G5 gates | ✅ Complete |
 
-**Phase 4 and Phase ASR Analysis are closed against the v1.2 release archive.** The replay-only RQ1 analysis ran as Phase 4 Sprints 1–11 (with sub-sprints 7-RCA, 8, 9.1–9.9, and 10 Phase D.1–D.4) and Phase ASR Analysis Sprints A–D plus the Sprint-6.x figure refactor (Fig. 2 redesign as a 3×4 grid, the discussion-metrics retirement of the `absorbing_barrier` / `phase_transition` regime split, and the new `VII.A.olla_offset_clip_threshold` claim with its paired 9 dB / 24 dB AWGN-OLLA vignettes). The Phase-ASR-close composite gate
+**The Closing the Loop offline scope is closed.** Phases 1–8 (RQ1–RQ5) are complete against the frozen Wheatley-CSI v1.2 release archive `dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__57942482e4f4.json` (schema 1.4, **28,695 scenarios** across two tiers and six materializer blocks, all 13 dataset acceptance gates a–m green). The Phase-4 / Phase-ASR closes ran through `validate_v1.sh --mode close-phase-4` / `--mode close-phase-asr` (G1–G11 + ASR-G1–G5); the defense close runs through the Sprint-8.5 composite
 
 ```bash
-bash scripts/infra/validate_v1.sh --mode close-phase-asr
+bash scripts/infra/validate_v1.sh --mode close-defense
 ```
 
-returns exit 0 with every acceptance gate green simultaneously: the dataset gates a–m (leg 1, `validate_v1.sh --mode accept`), the Phase-4 paper-artifact gates G8–G11 (leg 2, `validate_asr.sh --mode accept`), and the Phase-ASR vignette gates ASR-G1–ASR-G5 (leg 3, `validate_asr_vignettes.sh --mode accept`). The composite-then-leg-1 path still exposes the predecessor `--mode close-phase-4` (G1–G11 only) for incremental rebuilds. The frozen Wheatley-CSI v1.2 manifest at `dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__57942482e4f4.json` carries **13,443 scenarios** across two tiers and passes all 13 dataset acceptance gates (a–m) in `check_dataset.py`. v1.2 is the first release that supports the three-way controller-separation claim across every Tier-A / Tier-B (channel, attack, baseline) cell — the v1.1 anchor `wheatley_csi_v1__1b3778971f57.json` and the post-Sprint-9.8 anchor `wheatley_csi_v1__5be11ad4dd29.json` predate the bug-fix regen documented in `HARNESS_BUGS.md` (OLLA `delta_up` 9× compression, Stage 4d controller-input bypass on multi-rank channels, urban-canyon SINR pipeline). See `DEVELOPMENT.md` for the full sprint history, `HARNESS_BUGS.md` for the v1.1→v1.2 root-cause record, `PEER_REVIEW.md` for the Phase ASR Analysis sprint record, and `dataset/README.md` for v1 cardinality and gating details.
+which chains `validate_asr.sh --mode accept` (unchanged) with `validate_defense.sh --mode accept` — the RQ2 detection gates (RQ2-G1 finiteness, RQ2-G2 ablation monotonicity, RQ2-G3 targeted-tail integrity, RQ2-G4 oracle provenance) plus the RQ3/RQ4/RQ5 defense gates (DEF-G1 finiteness+provenance, DEF-G2 LUT-preservation attestation with bit-exact `δ_ZT=0` passthrough, DEF-G3 no self-inflicted DoS, DEF-G4 goodput non-fabrication, DEF-G5 claim coverage pinned to the adjudicated §V bands). Whole-emit byte-equality re-runs for Phase 6/8 are advisory (report-only) because the materializer blocks were regenerated during RL/AD tuning; within-emit determinism and the DEF-G2 per-trace byte-identity remain enforced. See `DEVELOPMENT.md` for the full sprint history, `HARNESS_BUGS.md` for the v1.1→v1.2 root-cause record, `OFFLINE_DEFENSE.md` for the executed defense spec (§8.1-OUTCOME, §12 stance), and `results/rq3/RL_OPTIMIZATION.md` / `RL_TRAINING.md` for the PPO Run 1–4 record.
 
-**Phase 5 is next.** It trains the Zero-Trust CSI verifier on the frozen v1.2 archive plus the Phase 4 / Phase-ASR result tables and the nine per-shard mechanism vignettes under `data_samples/` (the vignettes give the verifier its calibration baseline for "what does benign attack-induced harm look like" at single-slot resolution). The verifier's central novelty contribution is a Mixture-of-Experts (MoE) anomaly-detection ensemble that defends against every threat vector in the dataset; the Phase 5 RI-plausibility head can train on real multi-rank Tier-A traces because of Sprint 8.3/9.2's MIMO schema and four-stage scheduler work. Each vignette artifact also carries a `verifier_features` preview block populated from schema 1.4 fields, so Phase 5 can train and evaluate against the same JSON without re-reading HDF5.
+**The committed result is a verifier-gated hybrid prevention ladder, not a single learned policy.** The Zero-Trust CSI verifier (RQ2, the load-bearing detection novelty) reaches FAR median 0.000 / FRR median 0.000 / targeted-tail miss median **and worst** 0.000 under full fusion at the frozen θ_trust ≈ 0.47 (blocked K-fold, 5 seeds, stratified — never pooled). On `z_t ≥ θ_trust`, prevention is resolved per stratum: across the 78 stratified (channel × family × baseline) cells at 9 dB, the Pareto verdict on (BLER, p99 URLLC miss, RUEgood) selects the learned residual `full_ppo_zt_la` in 20 cells (recovering +0.02 to +0.21 RUEgood above the quarantine ceiling at equal-or-better BLER, concentrated on AWGN / urban-canyon and SALAD-hosted legs), the verifier-gated `hard_guard` in 36 cells (worst-cell BLER 0.256), and ties in 22 (18 of them bit-exact DEF-G2 passthrough). The residual's fading limitation is a characterized dataset-scope boundary — the frozen v1 release stores effective SINR as a per-slot scalar and cannot supply the channel-geometry features (LOLLA `f_ch`) that frequency-selective adaptation requires (`results/rq3/RL_OPTIMIZATION.md` §4, `OFFLINE_DEFENSE.md` §11) — and lifting it is the entry point of the `FORESIGHT_ACAR_ONLINE.md` follow-on. RQ5 is reported as a compute envelope only (feature extraction 19.2 µs median, verifier forward 1.2 µs, policy actor 135.9 µs on the eval host); live sub-500 µs closed-loop timing is cited to LOLLA on ACAR.
 
 ---
 
@@ -38,6 +38,7 @@ returns exit 0 with every acceptance gate green simultaneously: the dataset gate
 closing-the-loop/
 ├── README.md                            # This file
 ├── DEVELOPMENT.md                       # Full phase/sprint history (auth. status of record)
+├── OFFLINE_DEFENSE.md                   # Executed Phase 5–8 defense spec (§8.1-OUTCOME, §12 stance)
 ├── LICENSE
 ├── CITATION.cff
 ├── pyproject.toml                       # Python build/deps (Sionna, PyTorch, stable-baselines3)
@@ -59,10 +60,10 @@ closing-the-loop/
 │   ├── baselines/                       # olla, salad, salad_cqi, pf, round_robin
 │   ├── traffic/                         # urllc_low_rate_udp, embb_high_rate
 │   ├── sweep/                           # smoke, dryrun_tier_a, dryrun_multiue, v1
-│   ├── paper/                           # claim_anchor_map.yaml — G11 claim-coverage map; vignettes.yaml — Phase-ASR vignette registry
-│   ├── verifier/                        # Phase 5 stub
-│   ├── ppo/                             # Phase 7 stub
-│   └── srk/                             # Phase 9 stub
+│   ├── paper/                           # claim_anchor_map.yaml (G11 + DEF-G5 defense claims); detection_gate_map.yaml; vignettes.yaml
+│   ├── verifier/                        # Phase 5/6 verifier HP surface: _base.yaml + six ablation cells
+│   ├── ppo/                             # Phase 7/8 PPO-ZT-LA surface: trainer, env, reward YAMLs + ladder registry
+│   └── srk/                             # Reserved (online follow-on; empty by design — see FORESIGHT_ACAR_ONLINE.md)
 │
 ├── src/
 │   ├── ctl/                             # Top-level "closing the loop" package + version + third-party loader
@@ -73,12 +74,12 @@ closing-the-loop/
 │   │   ├── numerology.py                # Single source of truth for OFDM-grid constants + 3GPP TS 38.211 mu/T_slot helpers (Phase ASR Sprint A)
 │   │   ├── preferred_precoder.py        # Codebook-restricted ML PMI per RI (Sprint 9.2)
 │   │   ├── cir_translator.py            # Sionna RT ↔ SRK binary CIR shim (Sprint 6)
-│   │   └── cir_export.py                # Reserved for Phase 9 SRK staging (empty stub)
+│   │   └── cir_export.py                # Reserved for the online follow-on (empty stub)
 │   │
 │   ├── feedback/                        # Stage 2: reported state x̂_t
 │   │   ├── csi_report.py                # HonestCSIReport: SINR → CQI/RI/PMI/LI quantization
 │   │   ├── sinr_estimator.py            # 3GPP TS 38.214 CQI ↔ SINR inverse
-│   │   └── uci_format.py                # Phase 9 stub for PUCCH/PUSCH UCI bit layout
+│   │   └── uci_format.py                # Online-follow-on stub for PUCCH/PUSCH UCI bit layout
 │   │
 │   ├── attacks/                         # Stage 3: 9 adversarial operators across 4 families
 │   │   ├── base.py                      # AttackOperator ABC
@@ -117,7 +118,7 @@ closing-the-loop/
 │   │   ├── rank_selector.py             # Stage 4a transmission-rank selection (Sprint 9.2)
 │   │   ├── codebook.py                  # Stage 4b NR Type-I codebook (Sprint 9.2)
 │   │   ├── precoder.py                  # Stage 4b precoder-mismatch penalty (Sprint 9.2)
-│   │   └── hard_guard.py                # Reserved for Phase 7 ZT-LA hard-guard (empty stub)
+│   │   └── hard_guard.py                # HardGuardLinkAdapter — verifier-gated quarantine rung (Sprint 7.5)
 │   │
 │   ├── metrics/                         # Stage 7: telemetry & KPIs (Sec. VI)
 │   │   ├── bler_outage.py               # Sliding-window / worst-window BLER + cliffs + outage
@@ -126,20 +127,23 @@ closing-the-loop/
 │   │   ├── rue.py                       # RUE_sched, RUE_good, RUE_waste, ΔRUE_good (Eqs. 5–7)
 │   │   ├── fairness.py                  # Jain index over per-UE delivered bits
 │   │   ├── paired_bootstrap.py          # Reusable paired-bootstrap CI primitive (Sprint 1)
-│   │   ├── detection.py                 # Phase 5 stub (FA/FR, ROC, PR, detection delay)
-│   │   └── timing.py                    # Phase 8 stub (verifier + PPO inference overhead)
+│   │   ├── detection.py                 # Phase 6 detection KPIs: ROC/PR AUC, FA/FR, detection delay, ECE, targeted-tail miss (Sprint 6.1)
+│   │   └── timing.py                    # Phase 8 compute envelope: feature-extraction / verifier / policy latency (Sprint 8.3)
 │   │
-│   ├── verifier/                        # Stage 5: ZT-LA intrusion detection (designed; Phase 5)
+│   ├── verifier/                        # Stage 5: ZT-LA intrusion detection (Phase 5–6, COMPLETE)
 │   │   ├── features.py / gnb_evidence.py / models.py
 │   │   ├── train.py / calibrate.py / ablations.py
 │   │
-│   ├── ppo_zt_la/                       # Stage 6: ZT-LA intrusion prevention (designed; Phase 7)
+│   ├── ppo_zt_la/                       # Stage 6: ZT-LA intrusion prevention (Phase 7–8, COMPLETE)
 │   │   ├── env.py / actor_critic.py / reward.py
 │   │   ├── train.py / policy_runtime.py
 │   │
 │   ├── validation/                      # Cross-cutting validation
 │   │   ├── claim_coverage.py            # G11 claim-coverage gate (Phase 4 Sprint 10 D.3)
-│   │   └── vignette_coverage.py         # Phase-ASR inverse-coverage gate: every mechanism-required claim has ≥ 1 vignette (Sprint D)
+│   │   ├── vignette_coverage.py         # Phase-ASR inverse-coverage gate (Sprint D)
+│   │   ├── detection_gates.py           # RQ2-G1..G4 detection gates (Sprint 6.3)
+│   │   ├── defense_gates.py             # DEF-G1..G4 defense gates (Sprint 8.5)
+│   │   └── defense_claims.py            # DEF-G5 banded defense-claim coverage (Sprint 8.5)
 │   │
 │   ├── harness/                         # Experiment orchestration
 │   │   ├── schema.py                    # WheatleyCSIRecord, HDF5 r/w, integer-ID registries (v1.4; legacy shards round-trip cleanly)
@@ -147,20 +151,20 @@ closing-the-loop/
 │   │   ├── offline_runner.py            # run_offline + run_offline_multiue + four-stage step() (Stage 4d Option B per-layer split, HARNESS_BUGS.md Bug 2)
 │   │   ├── paired_experiment.py         # Honest-vs-attacked paired-trace harness
 │   │   ├── sweep.py                     # Hydra sweep materializer → ScenarioSpec list
-│   │   └── srk_runner.py                # Phase 9 stub
+│   │   └── srk_runner.py                # Online-follow-on stub
 │   │
-│   └── srk_integration/                 # SRK/OAI bindings (Phase 9)
+│   └── srk_integration/                 # SRK/OAI bindings (online follow-on; out of scope for the offline MVP)
 │       ├── mac_injector_patch/          # Scheduler-input injection patch (oai_srk.patch — empty)
-│       ├── cuda_channel_hooks/          # CIR loader for SRK CUDA channel emulator (Phase 9 stub)
-│       └── flexric_xapp/                # Optional FlexRIC xApp for online telemetry (Phase 9 stub)
+│       ├── cuda_channel_hooks/          # CIR loader for SRK CUDA channel emulator (stub)
+│       └── flexric_xapp/                # Optional FlexRIC xApp for online telemetry (stub)
 │
 ├── dataset/                             # Wheatley-CSI generation
 │   ├── README.md                        # Wheatley-CSI v1 overview, cardinality, 13 gates
 │   ├── wheatley_csi/
-│   │   ├── README.md                    # Schema/manifest contract (schema v1.4); Phase 5+ stubs
+│   │   ├── README.md                    # Schema/manifest contract (schema v1.4); loaders + splits
 │   │   ├── manifests/                   # Released-trace manifests + checksums + release archives
-│   │   ├── loaders.py                   # Phase 5 stub: PyTorch / TF data loaders
-│   │   └── splits.py                    # Phase 5/7 stub: train/val/test, OOD attack splits
+│   │   ├── loaders.py                   # Verifier/PPO data surface: HDF5 + vignette-preview loaders → FeatureBundle (Sprint 5.3)
+│   │   └── splits.py                    # Blocked K-fold (pair_group) + OOD-by-attack-family splits (Sprint 5.3)
 │   └── manifests/                       # Top-level manifest pointer (release archives mirror here)
 │
 ├── data_samples/                        # Phase-ASR run-level mechanism vignettes
@@ -173,15 +177,15 @@ closing-the-loop/
 │   ├── 00_build_environment.sh          # Bootstrap wheatley-csi env + submodules
 │   ├── 01_generate_wheatley_csi.py      # Phase 3 — Hydra sweep → HDF5 shards + provenance
 │   ├── 02_run_attack_impact.py          # Phase 4 — RQ1 replay driver (6-emitter dispatch)
-│   ├── 03_train_verifier.py             # RQ2 — verifier training (Phase 5, stub)
-│   ├── 04_eval_detection.py             # RQ2 — FA/FR, ROC, detection delay (Phase 6, stub)
-│   ├── 05_train_ppo_zt_la.py            # RQ3 — PPO training (Phase 7, stub)
-│   ├── 06_eval_resilient_la.py          # RQ3 — defended Fig. 3(b), 3(c) (Phase 8, stub)
-│   ├── 07_eval_rue.py                   # RQ4 — defended RUE family (Phase 8, stub)
-│   ├── 08_eval_timing_compute.py        # RQ5 — runtime/compute envelope (Phase 8, stub)
-│   ├── 09_run_srk_online.sh             # Online SRK end-to-end (Phase 9, stub)
-│   ├── 10_make_paper_figures.py         # Phase 4 — Fig. 1, Fig. 2 (3×4 grid, Sprint 6.1), Fig. 3, Fig. 4
-│   ├── 11_make_paper_artifacts.py       # Phase 4 — Tables 1–3, dataset description, discussion log
+│   ├── 03_train_verifier.py             # RQ2 — verifier training across the six ablations (Phase 5)
+│   ├── 04_eval_detection.py             # RQ2 — stratified FA/FR, ROC, PR, ECE, detection delay (Phase 6)
+│   ├── 05_train_ppo_zt_la.py            # RQ3 — PPO-Lagrangian training + ladder rungs (Phase 7)
+│   ├── 06_eval_resilient_la.py          # RQ3 — defended three-controller replay; §V figure inputs (Phase 8)
+│   ├── 07_eval_rue.py                   # RQ4 — defended RUE family; §V table inputs (Phase 8)
+│   ├── 08_eval_timing_compute.py        # RQ5 — compute envelope, disclaimered (Phase 8)
+│   ├── 09_run_srk_online.sh             # Online SRK end-to-end (follow-on stub)
+│   ├── 10_make_paper_figures.py         # Fig. 1–4 + the Phase-8 defense-figure builder
+│   ├── 11_make_paper_artifacts.py       # Tables 1–3 + Table 4, defense_metrics.json, §V snippets/algorithm
 │   ├── 12_make_vignette_figures.py      # Phase-ASR — emit (optionally) and render the per-shard mechanism vignettes + paper-figure overlays
 │   └── infra/                           # Build, validation, gating, profiling, freeze, diagnostics
 │       ├── verify_environment.py        # Sionna / Sionna RT / SALAD / Mitsuba import gate
@@ -190,29 +194,35 @@ closing-the-loop/
 │       ├── preflight_v1.py              # Smoke + dryruns + smoke-gates → green-light v1
 │       ├── attest_flat_cells.py         # Flat-cell verdict attestation CLI (Sprint 9.1)
 │       ├── freeze_v1_release.py         # Stamp manifest as frozen + write release archive
-│       ├── validate_v1.sh               # Phase 3 entry point + `--mode close-phase-4` / `--mode close-phase-asr` composites
+│       ├── validate_v1.sh               # Phase 3 entry point + `close-phase-4` / `close-phase-asr` / `close-defense` composites
 │       ├── validate_asr.sh              # Phase 4 paper-artifact (ASR) orchestrator — G8–G11
 │       ├── validate_asr_vignettes.sh    # Phase-ASR vignette orchestrator — ASR-G1 through ASR-G5
+│       ├── validate_defense.sh          # Phase 6/8 defense orchestrator — RQ2-G1..G4 + DEF-G1..G5 (byte-equality reruns advisory)
 │       ├── validate_rt_sinr.py          # Pre-regen RT-SINR validation (HARNESS_BUGS.md Bug 3)
 │       └── diagnose_*.py                # Per-sprint root-cause diagnostics (gate (c), RT SINR, ...)
 │
 ├── tests/
 │   ├── conftest.py                      # Pytest root; testpaths wired in pyproject.toml
-│   ├── unit/                            # 43 unit-test modules
-│   ├── integration/                     # 28 integration-test modules
+│   ├── unit/                            # 71 unit-test modules
+│   ├── integration/                     # 41 integration-test modules
 │   └── srk/                             # SRK-specific harness tests (gated on hardware)
 │
 ├── results/                             # Generated artifacts
 │   ├── rq1/                             # Phase 4 RQ1 result tables, figure metadata, artifacts
-│   ├── figures/                         # Paper figures (fig_1, fig_2 [Sprint 6.1 3×4 grid], fig_3, fig_4)
-│   ├── tables/                          # Paper tables
-│   ├── checkpoints/                     # Verifier (Phase 5) + PPO (Phase 7) weights
+│   ├── rq2/                             # Phase 6 detection_metrics.json + rq2_gate_report.json (all gates green)
+│   ├── rq3/                             # Phase 8 resilient_la_metrics.json + per-cell verdicts + RL_OPTIMIZATION.md / RL_TRAINING.md
+│   ├── rq4/                             # Phase 8 defended_rue_metrics.json
+│   ├── rq5/                             # Phase 8 timing_compute_metrics.json (compute envelope, disclaimered)
+│   ├── defense/                         # §V defense artifacts: defense_metrics.json, Table 4, algorithm + prose snippets, def_gate_report.json
+│   ├── figures/                         # Paper figures (LFS / git-ignored)
+│   ├── checkpoints/                     # Verifier (six ablations) + PPO-ZT-LA weights, calibration, provenance
+│   ├── archive/                         # Superseded PPO run artifacts (Run 1–3)
 │   └── logs/                            # Training and evaluation logs
 │
 └── third_party/                         # Pinned external refs (git submodules, read-only)
     ├── salad/                           # NVlabs/salad — SALAD link-adaptation algorithm
     ├── sionna/                          # NVlabs/sionna — informational reference (pip-installed)
-    ├── sionna-rk/                       # NVlabs/sionna-rk — Phase 9 SRK online integration
+    ├── sionna-rk/                       # NVlabs/sionna-rk — online follow-on reference
     └── aerial-cuda-accelerated-ran/     # NVIDIA/aerial-cuda-accelerated-ran — informational
 ```
 
@@ -222,31 +232,31 @@ closing-the-loop/
 
 The directory layout mirrors the paper's evaluation pipeline. Each stage is a self-contained module with its own configs, tests, and reproducibility scripts.
 
-**`src/channel/` — Channel-Grounded State (§II, §V).** Generates the ground-truth state `x_t` using Sionna PHY models (AWGN, TDL-A/C/D, CDL-A/B/C/D) and Sionna RT ray-tracing scene presets (urban canyon for the 4-vehicle multi-UE Tier-A scenarios; indoor anechoic and free-space LoS for the SRK-mirroring presets). `cir_translator.py` (Sprint 6) resolves the format gap between Sionna RT's CIR export and SRK's binary CIR loader. `preferred_precoder.py` (Sprint 9.2) computes the codebook-restricted maximum-likelihood PMI per RI for the four-stage scheduler. `numerology.py` (Phase ASR Sprint A) is the single source of truth for the OFDM resource-grid constants and the closed-form 3GPP TS 38.211 Sec. 4.3.2 `mu` / slot-duration derivation; the generator script imports the constants and factory from this module so every v1.2 shard inherits identical numerology by construction (ASR-G1 makes this machine-attested). The urban-canyon SINR pipeline now applies per-UE unit-power normalization, indexes a 5-variant LoS-preserving trajectory bank by sweep seed, and runs against `validate_rt_sinr.py`'s C1–C4 pre-regen contracts (`HARNESS_BUGS.md` Bug 3).
+**`src/channel/` — Channel-Grounded State (§II, §V).** Generates the ground-truth state `x_t` using Sionna PHY models (AWGN, TDL-A/C/D, CDL-A/B/C/D) and Sionna RT ray-tracing scene presets (urban canyon for the 4-vehicle multi-UE Tier-A scenarios; indoor anechoic and free-space LoS for the SRK-mirroring presets). `cir_translator.py` (Sprint 6) resolves the format gap between Sionna RT's CIR export and SRK's binary CIR loader. `preferred_precoder.py` (Sprint 9.2) computes the codebook-restricted maximum-likelihood PMI per RI for the four-stage scheduler. `numerology.py` (Phase ASR Sprint A) is the single source of truth for the OFDM resource-grid constants and the closed-form 3GPP TS 38.211 Sec. 4.3.2 `mu` / slot-duration derivation; the generator script imports the constants and factory from this module so every v1.2 shard inherits identical numerology by construction (ASR-G1 makes this machine-attested). The urban-canyon SINR pipeline applies per-UE unit-power normalization, indexes a 5-variant LoS-preserving trajectory bank by sweep seed, and runs against `validate_rt_sinr.py`'s C1–C4 pre-regen contracts (`HARNESS_BUGS.md` Bug 3).
 
 **`src/feedback/` — Reported State (§II).** Constructs the honest reported state `x̂_t` (CQI, RI, PMI, LI, derived SINR) from CSI-RS measurements via 4-bit CQI quantization (3GPP TS 38.214 Table 5.2.2.1-2), measurement-noise injection, and Shannon-bound inverse-spectral-efficiency reconstruction.
 
-**`src/attacks/` — Adversarial Feedback Operators (§III, Table I).** Nine reproducible operators implementing four threat families: CQI/SINR bias (`over_report`, `under_report`), oscillatory tampering (`oscillatory`), targeted-tail (`targeted_tail`), and spatial/HARQ-coupled (`ri_inflate`, `ri_deflate`, `pmi_randomize`, `harq_tamper`, plus the `composite` chaining operator). The `injector.py` hook is the MAC/scheduler-input injection path; PUCCH-path injection is reserved for future work. **`src/attacks/impact/`** is the Phase 4 RQ1 analysis package: it replays the frozen v1.2 release archive and emits the per-attack metric cube, RUE telemetry, three-way controller separation, multi-UE Jain fairness, the flat-cell verdict attestation, and the paper figures, tables, dataset description, and discussion-metrics log. The Phase-ASR `vignette_*` modules (Sprints A–C) extend the package with the run-level mechanism-vignette pipeline: `vignette_registry.py` loads `configs/paper/vignettes.yaml` and validates every spec resolves to a materialized v1.2 scenario; `vignette_loader.py` returns the paired (null_leg, attacked_leg) per-slot column dicts from the frozen release; `vignette_emit.py` serializes the JSON artifact and dispatches the mechanism predicate; `vignette_figures.py` renders the per-family three-panel mechanism figures plus the seven paper-figure overlays.
+**`src/attacks/` — Adversarial Feedback Operators (§III, Table I).** Nine reproducible operators implementing four threat families: CQI/SINR bias (`over_report`, `under_report`), oscillatory tampering (`oscillatory`), targeted-tail (`targeted_tail`), and spatial/HARQ-coupled (`ri_inflate`, `ri_deflate`, `pmi_randomize`, `harq_tamper`, plus the `composite` chaining operator). The `injector.py` hook is the MAC/scheduler-input injection path; PUCCH-path injection is reserved for future work. **`src/attacks/impact/`** is the Phase 4 RQ1 analysis package: it replays the frozen v1.2 release archive and emits the per-attack metric cube, RUE telemetry, three-way controller separation, multi-UE Jain fairness, the flat-cell verdict attestation, and the paper figures, tables, dataset description, and discussion-metrics log. The Phase-ASR `vignette_*` modules (Sprints A–C) extend the package with the run-level mechanism-vignette pipeline.
 
-**`src/link_adaptation/` — Scheduler Baselines (§II, §V).** Three implemented baselines wired behind a common `LinkAdapter.select_mcs(...)` Protocol: nominal OLLA (slow-to-compensate report-consuming controller), vanilla SALAD (CQI-agnostic, ACK/NACK-driven, structurally CSI-immune at the MCS layer), and SALAD-with-CQI (consumes the report as a `γ_rep + γ̃` offset and adaptively cancels constant report bias). Sprint 9.2 added the four-stage scheduler layer (`rank_selector.py`, `codebook.py`, `precoder.py`, plus `compute_per_layer_sinr_db` in `bler_curves.py`) so attacker-reported RI/PMI propagate to scheduler-visible BLER; the v1.2 regen restored the Stage 4d controller-input wiring so CSI-bias attacks reach the controller on multi-rank channels via an Option B per-layer split of the *attacker-perturbed report* (the v1.1 wiring fed the truth-derived vector, silently no-oping CSI-bias attacks on every multi-rank channel — `HARNESS_BUGS.md` Bug 2). OLLA's `delta_up` is the NACK step under Sionna's positive-backoff convention (`Δ_{t+1} = Δ_t + Δ_up` on NACK) and is pinned to `1.0` dB in `configs/baselines/olla.yaml`; `Δ_down` is derived inside Sionna as `Δ_up · τ / (1 − τ) = 0.111` dB at `τ = 0.1` per the Sampath ratio. The v1.1 YAML had `delta_up` set to the *value of Δ_down* (0.111), compressing the NACK step by 9× — `HARNESS_BUGS.md` Bug 1. The hard-guard and ZT-LA defensive baselines are designed in §IV but reserved for Phase 7+.
+**`src/link_adaptation/` — Scheduler Baselines + Quarantine Rung (§II, §IV, §V).** Three attack-study baselines wired behind a common `LinkAdapter.select_mcs(...)` Protocol: nominal OLLA (slow-to-compensate report-consuming controller), vanilla SALAD (CQI-agnostic, ACK/NACK-driven, structurally CSI-immune at the MCS layer), and SALAD-with-CQI (consumes the report as a `γ_rep + γ̃` offset and adaptively cancels constant report bias). Sprint 9.2 added the four-stage scheduler layer (`rank_selector.py`, `codebook.py`, `precoder.py`, plus `compute_per_layer_sinr_db` in `bler_curves.py`) so attacker-reported RI/PMI propagate to scheduler-visible BLER; the v1.2 regen restored the Stage 4d controller-input wiring (Option B per-layer split of the attacker-perturbed report — `HARNESS_BUGS.md` Bug 2). OLLA's `delta_up` is pinned to `1.0` dB (`HARNESS_BUGS.md` Bug 1). Sprint 7.5 shipped `hard_guard.py::HardGuardLinkAdapter` — the verifier-gated quarantine controller that clamps to the most conservative MCS/rank on `z_t ≥ θ_trust`. It entered Phase 8 as the ablation floor and exited as a **first-class rung of the hybrid ladder**: it is the non-dominated defended controller in 36 of the 78 stratified cells, including every frequency-selective fading × dynamic-attack stratum.
 
-**`src/verifier/` — ZT-LA Intrusion Detection (§IV).** Designed in §IV for the trust score `z_t = V(x̂_t, x_t^gNB, h_t, o_t)`. The verifier compares reported feedback against gNB-observable evidence (SRS, DMRS, HARQ, BLER history, OLLA/SALAD state). Implementation is Phase 5; module surface is stubbed.
+**`src/verifier/` — ZT-LA Intrusion Detection (§IV; Phases 5–6, complete).** Implements the trust score `z_t = V(x̂_t, x_t^gNB, h_t, o_t)`. The central novelty is a Mixture-of-Experts anomaly-detection ensemble whose five shallow experts consume disjoint evidence streams (reported, HARQ/BLER, channel-reference oracle, four-stage spatial, controller state) behind a gating network, trained across six feature-fusion ablations on blocked K-fold and OOD-by-attack-family splits. Calibration froze a per-ablation θ_trust ≈ 0.47 for full fusion. Phase-6 stratified eval (never pooled) closed RQ2-G1–G4 green: full-fusion FAR median 0.000 (worst cell 0.882, `harq_tamper`), FRR median 0.000, targeted-tail miss median and worst 0.000 on event-window slots. Channel-reference evidence is oracle-mediated on v1 and flagged `oracle_mediated: true` in every dependent metric — the concrete diff target for the Foresight cuSense DMRS swap.
 
-**`src/ppo_zt_la/` — ZT-LA Intrusion Prevention (§IV).** Designed in §IV as a PPO actor-critic that bounds MCS/rank corrections under a reward penalizing BLER violations, outage, deadline misses, MCS oscillation, and RUE waste while rewarding goodput-weighted RUE. Implementation is Phase 7; module surface is stubbed.
+**`src/ppo_zt_la/` — ZT-LA Intrusion Prevention (§IV; Phases 7–8, complete).** PPO-Lagrangian actor-critic emitting a bounded, LUT-preserving residual: the final MCS is always `LUT(γ̂_auth + δ_ZT)` with `δ_ZT ∈ [−δ↓(z_t), δ↑(z_t)]` under a monotone-nonincreasing `z_t`-dependent authority budget, never a raw MCS index (LOLLA residual formulation; Table III direct-MCS collapse is the cited LUT-bypass-unsafety evidence). The reward is the §III Lagrangian over RUEgood/RUEwaste with dual ascent on BLER, URLLC-tail, false-reject, and oscillation constraints; goodput non-fabrication is unit-proven (a lying report can inflate RUEsched, never decoded goodput). `policy_runtime.py::BoundedZTLAAdapter` (Sprint 7.5) satisfies the `LinkAdapter` Protocol and drops into the same offline runner the ASR study used, with the DEF-G2 invariant machine-attested: `δ_ZT=0` legs are byte-identical to the nominal host controller. Training ran as Runs 1–4 (`results/rq3/RL_TRAINING.md`); Run 4's channel-stratified pools established the fading-observability boundary as structural, not tuning (`RL_OPTIMIZATION.md`).
 
-**`src/validation/` — Cross-cutting validation gates.** `claim_coverage.py` is the Phase 4 Sprint 10 G11 gate: it walks `configs/paper/claim_anchor_map.yaml` and asserts every paper claim's numerical anchor resolves to a finite value (or expected band) in `discussion_metrics.json`, and that no discussion-metric finding goes unreferenced. `vignette_coverage.py` is the Phase-ASR Sprint D gate: forward — every entry in `configs/paper/vignettes.yaml` has a `paper_claim_id` that resolves in `claim_anchor_map.yaml`; inverse — every claim flagged `mechanism_required: true` is referenced by at least one non-supplementary vignette. The two gates compose orthogonally — G11 reads `mechanism_required: false` as a SKIP signal for Section III/VI forward-declaration anchors, Sprint D reads `mechanism_required: true` as a REQUIRE signal for the Section VII headline claims, and a Step-0b delegation rule in `claim_coverage.py` hands anchors whose path starts with `vignette_coverage.` to the Sprint-D layer.
+**`src/validation/` — Cross-cutting validation gates.** `claim_coverage.py` is the Phase 4 G11 gate; `vignette_coverage.py` the Phase-ASR Sprint-D gate (the two compose orthogonally with a Step-0b delegation rule). Phase 6 added `detection_gates.py` (RQ2-G1 finiteness, RQ2-G2 directional ablation monotonicity, RQ2-G3 event-window targeted-tail integrity, RQ2-G4 oracle provenance). Sprint 8.5 added `defense_gates.py` (DEF-G1 finiteness+provenance, DEF-G2 LUT-preservation + bit-exact passthrough attestation, DEF-G3 no-self-inflicted-DoS directional bootstrap on honest legs, DEF-G4 goodput non-fabrication) and `defense_claims.py` (DEF-G5 banded claim coverage against `results/defense/defense_metrics.json`, exact-pinned to the adjudicated ladder verdict counts).
 
-**`src/metrics/` — Telemetry (§VI).** All KPIs reported in the paper, including the windowed RUE family from Eqs. 5–7 (`rue_sched`, `rue_good`, `rue_waste`, `delta_rue_good`), p50/p95/p99 URLLC tail metrics, per-UE Jain fairness, and the reusable `paired_bootstrap.py` CI primitive promoted in Phase 4 Sprint 1. Detection (`detection.py`) and timing (`timing.py`) modules are reserved for Phase 5/7.
+**`src/metrics/` — Telemetry (§VI).** All KPIs reported in the paper, including the windowed RUE family from Eqs. 5–7, p50/p95/p99 URLLC tail metrics, per-UE Jain fairness, and the reusable `paired_bootstrap.py` CI primitive. `detection.py` (Sprint 6.1) carries the Phase-6 detection KPIs with manuscript-§VI FA/FR definitions encoded verbatim in the docstrings; `timing.py` (Sprint 8.3) carries the RQ5 compute-envelope measurements (feature-extraction, verifier, and policy latency) with the no-wall-clock-slot-fidelity disclaimers.
 
-**`src/harness/` — Experiment Orchestration (§V, §VI).** `offline_runner.py` drives the differentiable Sionna pipeline through the Sprint 9.2 four-stage scheduler; `run_offline_multiue` is the multi-UE branch dispatched by `ScenarioSpec.num_ues > 1`. `paired_experiment.py` enforces the honest-vs-attacked paired-trace methodology that holds `x_t` fixed across conditions. `sweep.py` is the Hydra sweep materializer; `schema.py` is the canonical Wheatley-CSI per-slot record schema (v1.4). `srk_runner.py` is the Phase 9 online entry point.
+**`src/harness/` — Experiment Orchestration (§V, §VI).** `offline_runner.py` drives the differentiable Sionna pipeline through the Sprint 9.2 four-stage scheduler; `run_offline_multiue` is the multi-UE branch. `paired_experiment.py` enforces the honest-vs-attacked paired-trace methodology that holds `x_t` fixed across conditions — preserved inside PPO rollouts by `ZTLAEnv.reset`. `sweep.py` is the Hydra sweep materializer; `schema.py` is the canonical Wheatley-CSI per-slot record schema (v1.4). `srk_runner.py` remains an online-follow-on stub.
 
-**`src/srk_integration/` — SRK/OAI Bindings.** Will house the MAC-injector patch, CUDA-channel CIR hooks, and an optional FlexRIC xApp for online telemetry. SRK's current SISO/RFSim/single-CIR limitations are documented in `docs/srk_notes.md`. The implementation lands in Phase 9 once the SRK hardware is online.
+**`src/srk_integration/` — SRK/OAI Bindings.** Online integration is an explicit non-goal of the offline MVP (`OFFLINE_DEFENSE.md` §11) and the subject of the `FORESIGHT_ACAR_ONLINE.md` follow-on; the stubs and `docs/srk_notes.md` document the constraints that shaped the Tier-B design.
 
-**`dataset/wheatley_csi/` — Wheatley-CSI Dataset.** *Wireless Heterogeneous Evidence for Adversarial Trust in Link-adaptation Evaluation.* The frozen v1.2 manifest carries 13,443 scenarios across the two tiers; the schema records every field needed to retrain the verifier and PPO controller from scratch. See `dataset/README.md` for the full v1 cardinality and gating story.
+**`dataset/wheatley_csi/` — Wheatley-CSI Dataset.** *Wireless Heterogeneous Evidence for Adversarial Trust in Link-adaptation Evaluation.* The frozen v1.2 manifest carries 28,695 scenarios across the two tiers; the schema records every field needed to retrain the verifier and PPO controller from scratch, and `loaders.py` / `splits.py` (Sprint 5.3) are the training-data surface both stages consumed. See `dataset/README.md` for the full v1 cardinality and gating story.
 
-**`data_samples/` — Phase-ASR run-level mechanism vignettes.** Nine per-shard, per-slot mechanism vignettes carved out of the frozen v1.2 release archive, one per Section VII headline claim flagged `mechanism_required: true`. Each vignette JSON is the paired (null_leg, attacked_leg) per-slot trace plus a self-attesting predicate verdict and a `numerology` / `scheduling_abstraction` metadata block that anchors paper Section V.A interpretive claims to a machine-readable field. The companion `data_samples/figures/` directory holds the per-family three-panel mechanism panels (svg/pdf/png) plus the seven paper-figure overlays the Sprint C builder emits. The set was originally eleven; Sprint 6.3 retired the two TDL-C / TDL-D 15 dB phase-transition vignettes (whose underlying claim was a v1.1 `delta_up` 9× compression artifact, `HARNESS_BUGS.md` Bug 1), and Sprint 6.4 added the 24 dB AWGN-OLLA companion that anchors the new `VII.A.olla_offset_clip_threshold` claim.
+**`data_samples/` — Phase-ASR run-level mechanism vignettes.** Nine per-shard, per-slot mechanism vignettes carved out of the frozen v1.2 release archive, one per Section VII headline claim flagged `mechanism_required: true`. Each carries a `verifier_features` preview block that let Phase-5 unit tests train against the same JSON without the LFS archive.
 
-**`scripts/` — Reproducibility Entry Points.** Numbered to match the research questions and phases. `scripts/00_*`–`02_*` and `scripts/10_*`–`12_*` are wired (Phases 1–4 plus Phase ASR Analysis); `scripts/03_*`–`09_*` are stubs that will be populated in Phases 5–9. `scripts/infra/validate_v1.sh` is the canonical Phase 3 entry point (build vs accept auto-detect) and also exposes `--mode close-phase-4` (G1–G11) and `--mode close-phase-asr` (G1–G11 + ASR-G1–G5), the composite gates that chain the dataset acceptance pass, the Phase 4 paper-artifact pass, and the Phase-ASR vignette pass. `scripts/infra/validate_asr.sh` is the Phase 4 attack-success-rate (ASR) orchestrator that emits the figures/tables/dataset-description/discussion artifacts and runs gates G8–G11. `scripts/infra/validate_asr_vignettes.sh` is the Phase-ASR vignette orchestrator that emits `data_samples/` and runs gates ASR-G1–G5. `scripts/infra/validate_rt_sinr.py` carries the C1–C4 RT-SINR pre-regen contracts that the urban-canyon regen depends on (`HARNESS_BUGS.md` Bug 3).
+**`scripts/` — Reproducibility Entry Points.** Numbered to match the research questions and phases; **all numbered offline entry points (`00`–`08`, `10`–`12`) are wired and closed** — only `09_run_srk_online.sh` remains a follow-on stub. `scripts/infra/validate_v1.sh` is the canonical dataset entry point and exposes the `--mode close-phase-4`, `--mode close-phase-asr`, and `--mode close-defense` composites. `validate_asr.sh` gates G8–G11; `validate_asr_vignettes.sh` gates ASR-G1–G5; `validate_defense.sh` gates RQ2-G1..G4 + DEF-G1..G5 with byte-equality re-runs demoted to advisory.
 
 ---
 
@@ -274,18 +284,33 @@ python scripts/11_make_paper_artifacts.py   # Tables 1-3, dataset description, d
 # 5. Phase ASR Analysis - emit and render the 9 mechanism vignettes + paper-figure overlays
 python scripts/12_make_vignette_figures.py --emit-data-samples
 
-# 6. Phase-ASR-close composite gate (G1-G11 + ASR-G1-G5)
-bash scripts/infra/validate_v1.sh --mode close-phase-asr
-# (Predecessor `--mode close-phase-4` runs G1-G11 only without the vignette leg.)
+# 6. Phase 5 — train the Zero-Trust CSI verifier (six ablations, 5 seeds)
+python scripts/03_train_verifier.py \
+    --manifest dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__57942482e4f4.json \
+    --ablation all --seeds 5
 
-# 7. Phase 5+ entry points (stubs as of the Phase-ASR close)
-python scripts/03_train_verifier.py           # RQ2 - Phase 5
-python scripts/05_train_ppo_zt_la.py          # RQ3 - Phase 7
-python scripts/08_eval_timing_compute.py      # RQ5 - Phase 8
+# 7. Phase 6 — stratified detection eval (RQ2)
+python scripts/04_eval_detection.py \
+    --manifest dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__57942482e4f4.json
 
+# 8. Phase 7 — PPO-ZT-LA + ladder rungs (frozen verifier; deterministic, resumable)
+python scripts/05_train_ppo_zt_la.py \
+    --manifest dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__57942482e4f4.json \
+    --config configs/ppo/ppo_zt_la_run4.yaml
+
+# 9. Phase 8 — defended eval, defended RUE, compute envelope, §V artifacts (RQ3/RQ4/RQ5)
+python scripts/06_eval_resilient_la.py
+python scripts/07_eval_rue.py
+python scripts/08_eval_timing_compute.py
+python scripts/10_make_paper_figures.py     # + defense figure
+python scripts/11_make_paper_artifacts.py   # + Table 4, defense_metrics.json, §V snippets
+
+# 10. Composite closing gates
+bash scripts/infra/validate_v1.sh --mode close-phase-asr   # G1-G11 + ASR-G1-G5
+bash scripts/infra/validate_v1.sh --mode close-defense     # + RQ2-G1..G4 + DEF-G1..G5
 ```
 
-`validate_v1.sh` is the canonical Phase 3 entry point. It is idempotent and auto-detects which workflow to run based on whether `dataset/wheatley_csi/manifests/v1/manifest.json` is already on disk: a fresh clone runs the full build (lint → tests → smoke → dryruns → preflight → v1 sweep → gates → freeze), and any subsequent run revalidates the existing build (lint → tests → smoke anchor → stale + corrupt scan → `--resume` backfill → gates → freeze). The `--mode close-phase-asr` invocation chains `validate_v1.sh --mode accept` (the dataset acceptance leg, gates a–m), `validate_asr.sh --mode accept` (the paper-artifact leg, G8–G11), and `validate_asr_vignettes.sh --mode accept` (the Phase-ASR vignette leg, ASR-G1–G5); the composite returns exit 0 only when all three legs simultaneously pass. The predecessor `--mode close-phase-4` chains the first two legs only and is retained for incremental rebuilds that don't touch `data_samples/`.
+`validate_v1.sh` is the canonical Phase 3 entry point. It is idempotent and auto-detects which workflow to run based on whether `dataset/wheatley_csi/manifests/v1/manifest.json` is already on disk: a fresh clone runs the full build (lint → tests → smoke → dryruns → preflight → v1 sweep → gates → freeze), and any subsequent run revalidates the existing build (lint → tests → smoke anchor → stale + corrupt scan → `--resume` backfill → gates → freeze). `--mode close-phase-asr` chains the dataset acceptance leg (gates a–m), the paper-artifact leg (G8–G11), and the vignette leg (ASR-G1–G5). `--mode close-defense` (Sprint 8.5) chains `validate_asr.sh --mode accept` (unchanged) with `validate_defense.sh --mode accept` and returns exit 0 iff Step-0 sanity and every RQ2/DEF gate pass; the retained whole-emit byte-equality re-run modes are report-only (PASS/DIVERGED) and never affect the exit code, because the materializer blocks regenerated during RL/AD tuning void byte-comparisons against pre-regeneration emits. The predecessor modes are retained for incremental rebuilds.
 
 ---
 

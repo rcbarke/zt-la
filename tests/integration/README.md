@@ -1,6 +1,6 @@
 # `tests/integration/`
 
-Cross-module integration tests — 28 modules, ~20.8 kLOC. These exercise the offline runner end-to-end, the dataset acceptance gates, and the Phase-4 paper-artifact pipeline against the harness contracts.
+Cross-module integration tests — 41 modules. These exercise the offline runner end-to-end, the dataset acceptance gates, the Phase-4 paper-artifact pipeline, the Phase-ASR vignette pipeline, and the Phase 5–8 verifier / PPO-ZT-LA / defended-eval drivers against the harness contracts.
 
 ## Offline runner and paired-experiment core
 
@@ -49,6 +49,29 @@ Cross-module integration tests — 28 modules, ~20.8 kLOC. These exercise the of
 | `test_claim_coverage.py` | `src/validation/claim_coverage.py` — the G11 claim-coverage gate |
 | `test_validate_asr.py` | `scripts/infra/validate_asr.sh` — the Phase-4 paper-artifact orchestrator |
 | `test_milcom_calibration.py` | Calibration of the attack-impact contrasts against the MILCOM CSI-tampering reference |
+| `test_csi_bias_reaches_controller_multirank.py` | End-to-end proof that CSI-bias attacks reach the controller on multi-rank channels (`HARNESS_BUGS.md` Bug 2 regression) |
+
+## Phase-ASR vignettes
+
+| Test module | Covers |
+|---|---|
+| `test_vignette_loader.py` | `attacks/impact/vignette_loader.py` — paired-leg replay for one vignette spec |
+| `test_vignette_emit.py` | `attacks/impact/vignette_emit.py` — artifact emit + mechanism-predicate dispatch |
+| `test_vignette_figures.py` | `scripts/12_make_vignette_figures.py` — panels + paper-figure overlays |
+| `test_vignette_coverage.py` | `validation/vignette_coverage.py` — the Sprint-D forward/inverse gate |
+
+## Phases 5–8: verifier, PPO-ZT-LA, defended evaluation
+
+| Test module | Covers |
+|---|---|
+| `test_verifier_training_smoke.py` | `scripts/03_train_verifier.py` end-to-end on vignette previews (LFS-free) |
+| `test_detection_eval_smoke.py` | `scripts/04_eval_detection.py` — stratified emission, gate-report wiring |
+| `test_zt_env_replay.py` | `ZTLAEnv` over real frozen-release replay columns; paired-leg preservation inside rollouts |
+| `test_train_ppo_smoke.py` | `scripts/05_train_ppo_zt_la.py` — dry-run gate, ladder dispatch, resume |
+| `test_policy_runtime_replay.py` | `BoundedZTLAAdapter` in the real offline runner: DEF-G2 bit-exact `δ_ZT=0` passthrough; asserts `ScenarioReplay.from_columns` raises `EnvConfigError` naming the missing columns on mechanism vignettes (detection-side artifacts, not replay shards) |
+| `test_resilient_la_replay.py` | `scripts/06_eval_resilient_la.py` — three-controller defended replay, per-stratum Pareto surface |
+| `test_defended_rue_replay.py` | `scripts/07_eval_rue.py` — defended RUE emission over paired legs |
+| `test_timing_compute_smoke.py` | `scripts/08_eval_timing_compute.py` — compute envelope + disclaimers |
 
 Run only this suite when iterating on the harness:
 ```bash

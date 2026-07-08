@@ -18,7 +18,7 @@ Callers that only need the SALAD BLER CSV (`third_party/salad/data/bler_table_si
 
 ## What `ctl` is not
 
-It is not a re-export hub. The `__init__.py` docstring sketches what convenience re-exports could look like once Phase 5+ stage code stabilizes (e.g. `ctl.attacks.OverReportAttack`), but the current convention is to import directly from each sub-package: `from attacks import OverReportAttack`, `from link_adaptation import OLLALinkAdapter`, and so on. Notebooks and ad-hoc scripts follow the same convention.
+It is not a re-export hub. The `__init__.py` docstring sketches what convenience re-exports could look like (e.g. `ctl.attacks.OverReportAttack`) — even with every pipeline stage now implemented through the Phase-8 close, the convention remains to import directly from each sub-package: `from attacks import OverReportAttack`, `from link_adaptation import OLLALinkAdapter`, and so on. Notebooks and ad-hoc scripts follow the same convention.
 
 `ctl.STAGES` is the authoritative tuple of pipeline sub-package names — `channel`, `feedback`, `attacks`, `link_adaptation`, `verifier`, `ppo_zt_la`, `metrics`, `harness`, `srk_integration` — matching the `scripts/0X_*` numbering and §V of the paper. `scripts/infra/verify_environment.py` iterates over it to confirm every sub-package imports cleanly. The Phase-4 `validation` package (the G11 claim-coverage gate) is a tooling package rather than a pipeline stage and is imported directly. New pipeline stages must be added to `STAGES` in the order they appear in §V of the paper.
 

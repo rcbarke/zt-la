@@ -4,4 +4,4 @@ Optional FlexRIC xApp for online telemetry collection during SRK runs. Surfaces 
 
 NVIDIA-specific extensions cover FlexRIC integration; the xApp itself is implementation-pending.
 
-Phase 9. Empty until the SRK hardware standup begins.
+Online follow-on (`FORESIGHT_ACAR_ONLINE.md`); out of scope for the closed offline MVP — the RQ5 answer for the submission is the offline compute envelope in `results/rq5/`, with live timing cited to LOLLA. Empty until the SRK hardware standup begins.

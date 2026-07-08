@@ -492,14 +492,23 @@ class TestEmitVignetteFigureSynthetic:
                 assert path.is_file(), f"{vid!r} {fmt!r} missing: {path}"
         # Every overlay should be present in the dict (even if empty
         # because the synthetic registry doesn't carry its sources).
+        # The registered overlay set is _PAPER_OVERLAYS in
+        # attacks.impact.vignette_figures: Fig 6a-6d plus Fig 7a.
+        # The pre-Sprint-6.4 paper_fig_7b / paper_fig_7c overlays
+        # carried the VII.B.olla_phase_transition claim; that claim
+        # and VII.B.olla_absorbing_barrier were both retired as
+        # artifacts of the v1.1 OLLA delta_up 9x compression
+        # (HARNESS_BUGS.md Bug 1) when Sprint 6.4 replaced the
+        # regime split with the bias-headroom story (see
+        # attacks/impact/vignette_emit.py, discussion.py). Fig 7a
+        # was repointed to VII.A.olla_offset_clip_threshold and is
+        # the sole surviving Fig-7 overlay.
         for stem in (
             "paper_fig_6a",
             "paper_fig_6b",
             "paper_fig_6c",
             "paper_fig_6d",
             "paper_fig_7a",
-            "paper_fig_7b",
-            "paper_fig_7c",
         ):
             assert stem in overlays, f"overlay {stem!r} missing from result map"
         assert meta_path.is_file()

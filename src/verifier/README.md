@@ -2,28 +2,19 @@
 
 ZT-LA Stage 1 — intrusion detection. Computes the calibrated trust score `z_t = V(x̂_t, x_t^gNB, h_t, o_t)` from reported CSI and gNB-observable evidence (SRS, DMRS, HARQ ACK/NACK, BLER history, OLLA/SALAD state). Convention: **larger `z_t` indicates lower trust.**
 
-**Status: Phase 5 complete.** Sprints 5.1 (feature front end), 5.2 (MoE
-detector + ablation grid), 5.3 (splits + training driver), and 5.4
-(calibration) are complete; Phase 6 (stratified detection eval) is next.
-Phases 1-4 are closed; the Wheatley-CSI v1.2 dataset and the RQ1
-attack-impact analysis the verifier trains and evaluates against are
-complete.
+**Status: Phases 5 and 6 complete — RQ2 closed with all gates green.** Sprints 5.1 (feature front end), 5.2 (MoE detector + ablation grid), 5.3 (splits + training driver), and 5.4 (calibration) shipped the detector; Phase 6 (Sprints 6.1–6.3) shipped the stratified detection eval (`scripts/04_eval_detection.py` → `results/rq2/detection_metrics.json`) and the RQ2 gates (`src/validation/detection_gates.py`, orchestrated by `scripts/infra/validate_defense.sh`): RQ2-G1 finiteness, RQ2-G2 directional ablation monotonicity, RQ2-G3 event-window targeted-tail integrity, RQ2-G4 oracle provenance — `results/rq2/rq2_gate_report.json` records the green pass. At the frozen full-fusion operating point (θ_trust ≈ 0.47, held-out blocked K-fold, 5 seeds) the stratified per-cell false-accept rate has median 0.000 (worst cell 0.882, `harq_tamper` — named honestly in §V), false-reject median 0.000, and targeted-tail miss median **and worst** 0.000 on event-window slots — the RQ2-G3 headline. This is the paper's load-bearing detection novelty and what makes the hybrid ladder's quarantine rung safe.
 
 | Module | Status | Purpose |
 |---|---|---|
-| `features.py` | done (5.1) | Cross-layer residuals: reported-vs-inferred SINR disagreement, RI plausibility, ACK/NACK surprise, OLLA offset drift, SALAD effective-SINR drift, RUE-waste growth. Pure, torch-free; 17 features across 5 disjoint streams |
-| `gnb_evidence.py` | done (5.1) | Oracle-mediated gNB evidence (`sinr_true_db` + four-stage-scheduler truth). The one module Foresight rewrites to swap the oracle for cuSense DMRS delay-Doppler |
-| `models.py` | done (5.2) | `ZTCSIVerifier`: MoE ensemble, one shallow expert per evidence stream + a gating network. Ablation-native (per-expert stream mask); lazy torch import |
-| `ablations.py` | done (5.2) | Six-cell feature-ablation grid: reported-only / HARQ-only / channel-ref-only / four-stage-spatial-only / controller-state-only / full-fusion |
-| `train.py` | done (5.3) | `train_verifier(cfg)` + the YAML-tunable experiment-config surface (called from `scripts/03_train_verifier.py`). Deterministic; byte-stable provenance JSON |
-| `calibrate.py` | done (5.4) | `calibrate_threshold(scores, labels, cfg)`: `theta_trust` sweep, operating-point curve, ECE + reliability, event-window-only targeted-tail miss rate. Four selection objectives (`youden_j` / `f1` / `balanced_accuracy` / `min_fr_at_target_fa`). Torch-free pure core; lazy-torch `calibrate_checkpoint` wrapper. Byte-stable frozen `*.calibration.json` |
+| `features.py` | done (5.1) | Cross-layer residuals: reported-vs-inferred SINR disagreement, RI plausibility, ACK/NACK surprise, OLLA offset drift, SALAD effective-SINR drift, RUE-waste growth. Pure, torch-free; 17 features across 5 disjoint streams. `FEATURE_NAMES` is append-only (reordering breaks checkpoints) |
+| `gnb_evidence.py` | done (5.1) | Oracle-mediated gNB evidence (`sinr_true_db` + four-stage-scheduler truth), tagged `evidence_source="oracle_sinr_true"`. The one module Foresight rewrites to swap the oracle for cuSense DMRS delay-Doppler |
+| `models.py` | done (5.2) | `ZTCSIVerifier`: MoE ensemble, one shallow expert per evidence stream + a gating network emitting scalar `z_t` plus per-expert scores. Ablation-native (per-expert stream mask; the gate receives gradients only under full fusion and saturates to one-hot in single-stream cells); lazy torch import; small enough for the RQ5 O-DU latency budget (verifier forward 1.2 µs median on the eval host) |
+| `ablations.py` | done (5.2) | Six-cell feature-ablation grid: reported-only / HARQ-only / channel-ref-only / four-stage-spatial-only / controller-state-only / full-fusion — exactly the manuscript-§VI set, reported per-cell in `results/defense/table_4_zt_csi_verifier.*` |
+| `train.py` | done (5.3) | `train_verifier(cfg)` + the YAML-tunable experiment-config surface (called from `scripts/03_train_verifier.py`). Deterministic; byte-stable provenance JSON pinned to dataset short-SHA `57942482e4f4` |
+| `calibrate.py` | done (5.4) | `calibrate_threshold(scores, labels, cfg)`: `theta_trust` sweep, operating-point curve, ECE + reliability, event-window-only targeted-tail miss rate. Four selection objectives (`youden_j` / `f1` / `balanced_accuracy` / `min_fr_at_target_fa`). Torch-free pure core; lazy-torch `calibrate_checkpoint` wrapper. Byte-stable frozen `*.calibration.json` — the thresholds the Phase-7/8 `FrozenVerifierScorer` and `HardGuardLinkAdapter` consume |
 
-The dataset-side `dataset/wheatley_csi/{loaders,splits}.py` (Sprint 5.3) feed
-this stage: `loaders.py` builds `FeatureBundle` matrices from frozen HDF5
-shards or vignette previews through the single `features.build_verifier_features`
-front end; `splits.py` builds blocked K-fold (block on scenario, co-locate
-paired legs) and OOD-by-attack-family partitions.
+The dataset-side `dataset/wheatley_csi/{loaders,splits}.py` (Sprint 5.3) feed this stage: `loaders.py` builds `FeatureBundle` matrices from frozen HDF5 shards or vignette previews through the single `features.build_verifier_features` front end; `splits.py` builds blocked K-fold (block on scenario, co-locate paired legs) and OOD-by-attack-family partitions.
 
-Per `docs/architecture.md` §4 and `docs/metrics.md` §3, the verifier is a **narrowly scoped CSI plausibility test**, not a complete intrusion-detection system. We will report false accepts, false rejects, detection delay, calibration error, and stratified results per channel / mobility / traffic / unseen-attack-intensity — never a single-number average accuracy.
+Per `docs/architecture.md` §4 and `docs/metrics.md` §3, the verifier is a **narrowly scoped CSI plausibility test**, not a complete intrusion-detection system. Results are reported as false accepts, false rejects, detection delay, calibration error, and targeted-tail misses, stratified per channel × attack family × strength × baseline × traffic — never a single-number average accuracy. Every cell that consumed channel-reference evidence carries `oracle_mediated: true` (RQ2-G4), the concrete diff target for the Foresight online run.
 
 Owners: Ryan Barker (`@rcbarke`) primary; Julia Boone (`@jcboone`) secondary.

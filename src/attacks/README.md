@@ -74,6 +74,6 @@ All emitters write byte-stable JSON to `results/rq1/` with SHA-256 index sibling
 
 ## What is reachable
 
-The bottom band of `docs/figures/attack_taxonomy.svg` summarizes which controllers each family moves at the MCS-selection layer. In one sentence: CSI bias defeats OLLA slowly and SALAD-CQI within ~5–10 slots; vanilla SALAD is structurally inert against the four CSI-only families at MCS but moves under the spatial / HARQ-coupled family — that is the displaced threat surface that motivates the verifier and PPO-ZT-LA stages.
+The bottom band of `docs/figures/attack_taxonomy.svg` summarizes which controllers each family moves at the MCS-selection layer. In one sentence: CSI bias defeats OLLA slowly and SALAD-CQI within ~5–10 slots; vanilla SALAD is structurally inert against the four CSI-only families at MCS but moves under the spatial / HARQ-coupled family — that is the displaced threat surface that motivated the verifier and PPO-ZT-LA stages, now complete: the Phase-5/6 MoE verifier detects every family in this taxonomy (RQ2 gates green, targeted-tail miss worst-case 0.000), and the Phase-7/8 hybrid ladder bounds the harm per stratum (`OFFLINE_DEFENSE.md` §12).
 
 Owners: Ryan Barker (`@rcbarke`) primary; Julia Boone (`@jcboone`) secondary on threat-model formalization.

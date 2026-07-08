@@ -1,6 +1,13 @@
 # `configs/verifier/`
 
-Zero-Trust CSI Verifier hyperparameter configs (Phase 5). Each YAML resolves
+Zero-Trust CSI Verifier hyperparameter configs (Phases 5-6, complete). The
+detectors trained under these configs are frozen -- checkpoints and
+per-ablation `theta_trust` calibrations live under
+`results/checkpoints/verifier/`, the stratified Phase-6 eval they closed
+RQ2 with is `results/rq2/detection_metrics.json`, and
+`results/rq2/rq2_gate_report.json` records RQ2-G1..G4 green (full-fusion
+FAR/FRR median 0.000; targeted-tail miss median and worst 0.000 at
+theta_trust ~= 0.47). Each YAML resolves
 to `verifier.train.VerifierExperimentConfig` via
 `verifier.train.load_experiment_config`, which deep-merges an `extends:`
 chain (base first) and constructs the nested frozen configs. The verifier's

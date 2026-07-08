@@ -1,10 +1,12 @@
 # `configs/paper/`
 
-Paper-claim provenance ledger consumed by the **G11 claim-coverage gate**. This directory binds the numerical claims made in the paper's prose to the metrics emitted by the Phase-4 artifact pipeline, so a claim cannot silently drift out of sync with the dataset it rests on.
+Paper-claim provenance ledger consumed by the **G11 claim-coverage gate** and the **DEF-G5 defense-claim gate**. This directory binds the numerical claims made in the paper's prose to the metrics emitted by the artifact pipelines, so a claim cannot silently drift out of sync with the dataset it rests on.
 
 | File | Purpose |
 |---|---|
-| `claim_anchor_map.yaml` | Maps every numerical claim in paper Section III (Threat Model and Research Questions) and Section VI (Experimental Setup and Metric Telemetry) to a dotted key path in `discussion_metrics.json`. Schema version `p4s10d.v1` |
+| `claim_anchor_map.yaml` | Maps every numerical claim in paper Section III (Threat Model and Research Questions) and Section VI (Experimental Setup and Metric Telemetry) to a dotted key path in `discussion_metrics.json` (schema version `p4s10d.v1`), plus the Sprint-8.5 `defense_claims:` section binding the Section V defense claims to `results/defense/defense_metrics.json` — exact-pinned ladder verdict counts (per-cell 20/36/22 over 78 cells; channel×family 2/5/3/mixed-4 over 14 strata), the goodput-recovery and hard-guard worst-cell-BLER bands, the verifier FAR/FRR/targeted-tail bands and θ_trust, and the finiteness-only RQ5 claims. Consumed by `validation.defense_claims.check_defense_claim_coverage` (banded mode) |
+| `detection_gate_map.yaml` | Phase-6 RQ2 gate configuration consumed by `validation.detection_gates` — the per-gate bindings for RQ2-G1 (finiteness), RQ2-G2 (directional ablation monotonicity), RQ2-G3 (event-window targeted-tail integrity), and RQ2-G4 (oracle provenance) over `results/rq2/detection_metrics.json` |
+| `vignettes.yaml` | Phase-ASR vignette registry: nine mechanism vignettes, each bound to a `paper_claim_id` and validated by the Sprint-D forward/inverse coverage gate |
 
 ## The G11 contract
 
@@ -14,6 +16,8 @@ Paper-claim provenance ledger consumed by the **G11 claim-coverage gate**. This 
 2. **Inverse coverage** — every named entry under `discussion_metrics.headline_findings` and `discussion_metrics.notable_rue_waste_signatures` is referenced by at least one claim, so no emitted value accumulates unclaimed.
 
 The gate closes when both directions hold. Phase 4 closed with **24/24 claims attested** (10 in Section III, 14 in Section VI).
+
+The DEF-G5 gate applies the same two-way contract to the `defense_claims:` section against `results/defense/defense_metrics.json` (whose `headline_defense_findings` and `notable_rue_reduction_signatures` blocks exist precisely so the inverse check binds to no dead values). The Phase-8 eval is deterministic, so the ladder-verdict count claims pin exactly; any drift on a re-emit is the signal that §V prose must be re-adjudicated. DEF-G5 runs inside `scripts/infra/validate_defense.sh` and the `validate_v1.sh --mode close-defense` composite.
 
 ## Claim entry schema
 

@@ -4,4 +4,4 @@ CIR loader hooks for the SRK CUDA channel emulator. Bridges the offline Wheatley
 
 The translator is the most fragile SRK-integration component because either upstream — Sionna RT or SRK — can change its CIR layout at any release. The integration test at `tests/srk/test_cir_translator.py` exists to catch divergence early.
 
-Phase 9. Empty until the SRK hardware standup begins.
+Online follow-on (`FORESIGHT_ACAR_ONLINE.md`); out of scope for the closed offline MVP. Empty until the SRK hardware standup begins.

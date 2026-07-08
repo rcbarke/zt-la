@@ -2,7 +2,7 @@
 
 Output and helper-stub directory for the **Wheatley-CSI** dataset (*Wireless Heterogeneous Evidence for Adversarial Trust in Link-adaptation Evaluation*). This is the consumer-facing layout: a `pip install` of the dataset wheel surfaces the manifest tree, the loaders, and the splits modules from this directory.
 
-For the broader v1 release narrative (13,443-scenario cardinality, the thirteen acceptance gates, tier rationale, release lineage), see `../README.md`.
+For the broader v1 release narrative (28,695-scenario cardinality, the thirteen acceptance gates, tier rationale, release lineage), see `../README.md`.
 
 ---
 
@@ -25,7 +25,7 @@ Each manifest at `manifests/<sweep>/manifest.json` carries:
 
 `scripts/infra/check_dataset.py` reads this manifest and runs thirteen acceptance gates (a–m): Boccuzzi RUE regression, paired-bootstrap directional CSI signature, multi-rank coverage under RI inflation, strength-monotonic HARQ-tamper divergence on vanilla SALAD, multi-UE Jain-fairness sanity, manifest-checksum integrity, byte-equality regression, scenario-id uniqueness, MIMO rank coverage, OLLA NACK transition, urban-canyon multi-UE null threshold, per-UE differentiated separation, and three-way separation on multi-rank channels. On green, `scripts/infra/freeze_v1_release.py` stamps `frozen=true` / `frozen_at` / `manifest_sha256` and writes a release archive at `manifests/v1/release/wheatley_csi_v1__<short-sha>.json`.
 
-The release archive — not the manifest itself — is the input every Phase 5 / Phase 7 / Phase 9 run binds to. Its filename carries the short git SHA so a reviewer can map any reported number back to the exact code that produced it.
+The release archive — not the manifest itself — is the input every downstream run binds to; the closed Phase 5–8 verifier and PPO-ZT-LA results all pin to the v1.2 anchor `wheatley_csi_v1__57942482e4f4.json`. Its filename carries the short git SHA so a reviewer can map any reported number back to the exact code that produced it.
 
 ---
 
@@ -127,7 +127,7 @@ verifier is *not* trained as an attack classifier):
 | `olla_salad_state_only` | `controller_state` (OLLA/SALAD drift) | no |
 | `full_fusion` | all five | yes |
 
-The Phase 7 PPO actor-critic uses the same shards as offline replay buffers, with the verifier checkpoint scoring each report online before the actor selects an MCS / rank correction.
+The Phase 7 PPO actor-critic used the same shards as offline replay buffers (`ppo_zt_la.env.ScenarioReplay.from_columns` over the 22 schema-1.4 replay columns), with the frozen Phase-5 verifier checkpoint scoring each report before the actor selects a bounded MCS / rank correction. Note the mechanism vignettes under `data_samples/` are detection-side artifacts carrying family-specific columns plus the `verifier_features` preview — they do NOT carry the full schema-1.4 replay column set, so they feed the verifier loaders but not `ScenarioReplay` (the loader raises `EnvConfigError` naming the missing columns by design).
 
 ---
 

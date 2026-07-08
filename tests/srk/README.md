@@ -1,6 +1,6 @@
 # `tests/srk/`
 
-SRK-specific harness tests. **Gated on hardware** — these tests will skip cleanly if the SRK submodule is not populated or if the SRK reference passthrough CIR is unavailable.
+SRK-specific harness tests. **Gated on hardware** — these tests skip cleanly if the SRK submodule is not populated or if the SRK reference passthrough CIR is unavailable, so the closed offline MVP's zero-hard-failure discipline (PASS/XFAIL/SKIP only) holds on hosts without SRK. The suite guards the CIR-translator seam the online follow-on (`FORESIGHT_ACAR_ONLINE.md`) will depend on.
 
 | Test module | Covers |
 |---|---|

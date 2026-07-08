@@ -1,6 +1,6 @@
 # `src/link_adaptation/`
 
-Stage 4 of the harness — the scheduler control loop (paper §II, §V). Three link-adaptation baselines wired behind a common `LinkAdapter` Protocol so the offline runner can swap them at scenario-resolution time without code change. The package ships ILLA (inner-loop), OLLA (outer-loop, slow-to-compensate), vanilla SALAD (CQI-agnostic, structurally CSI-immune at the MCS layer), and SALAD-CQI (the `γ_rep + γ̃` variant per Wiesmayr et al. 2025 §III-A Remark, adaptively robust to constant report bias). Phase 4 Sprint 9.2 added the four-stage scheduler layer (`rank_selector.py`, `codebook.py`, `precoder.py`, plus `compute_per_layer_sinr_db` in `bler_curves.py`) that converts attacker-perturbed RI/PMI reports into scheduled rank, precoder mismatch, and per-layer SINR. The hard-guard / ZT-LA defensive baselines are designed in §IV but reserved for Phase 7+.
+Stage 4 of the harness — the scheduler control loop (paper §II, §V). Three link-adaptation baselines wired behind a common `LinkAdapter` Protocol so the offline runner can swap them at scenario-resolution time without code change. The package ships ILLA (inner-loop), OLLA (outer-loop, slow-to-compensate), vanilla SALAD (CQI-agnostic, structurally CSI-immune at the MCS layer), and SALAD-CQI (the `γ_rep + γ̃` variant per Wiesmayr et al. 2025 §III-A Remark, adaptively robust to constant report bias). Phase 4 Sprint 9.2 added the four-stage scheduler layer (`rank_selector.py`, `codebook.py`, `precoder.py`, plus `compute_per_layer_sinr_db` in `bler_curves.py`) that converts attacker-perturbed RI/PMI reports into scheduled rank, precoder mismatch, and per-layer SINR. Phase 7 Sprint 7.5 shipped the §IV defensive controllers behind the same Protocol: `hard_guard.py::HardGuardLinkAdapter` here, and `BoundedZTLAAdapter` in `src/ppo_zt_la/policy_runtime.py`.
 
 | Module | Lines | Status | Purpose |
 |---|---|---|---|
@@ -12,7 +12,7 @@ Stage 4 of the harness — the scheduler control loop (paper §II, §V). Three l
 | `rank_selector.py` | 188 | ✅ | Stage 4a (Phase 4 Sprint 9.2). `select_transmission_rank` consumes the attacker-perturbed reported RI under one of three rank-selection policies (`ignore_report`, `trust`, `clip_to_true`) and emits `scheduled_rank` |
 | `codebook.py` | 428 | ✅ | Stage 4b-codebook (Phase 4 Sprint 9.2). Standalone 3GPP TS 38.214 §5.2.2.2.1 Type-I single-panel codebook used by the precoder-mismatch model |
 | `precoder.py` | 233 | ✅ | Stage 4b-mismatch (Phase 4 Sprint 9.2). `compute_precoder_mismatch_db` computes the per-layer SINR penalty when the reported PMI differs from the channel-preferred PMI |
-| `hard_guard.py` | 0 | ⏳ | Phase 7 stub. Reserved for the §IV.5.1 hard-guard defensive baseline (deterministic MCS / rank cap when verifier trust score `z_t` exceeds threshold). `BASELINE_REGISTRY` slot 2 is reserved for it |
+| `hard_guard.py` | 360 | ✅ | `HardGuardLinkAdapter` (Sprint 7.5) — the §IV.5.1 verifier-gated quarantine controller: on `z_t ≥ θ_trust`, clamp to the most conservative MCS/rank; nominal passthrough otherwise. Entered Phase 8 as the ablation floor and exited as a **first-class rung of the hybrid ladder** — the non-dominated defended controller in 36 of 78 stratified cells, including every frequency-selective fading × dynamic-attack stratum (worst-cell BLER 0.256). Realizes `BASELINE_REGISTRY` slot 2. Tests: `tests/unit/test_hard_guard.py` |
 
 ## The `LinkAdapter` Protocol
 
@@ -51,7 +51,7 @@ The integer IDs that populate `WheatleyCSIRecord.baseline_id` are canonical at `
  4: salad_cqi, 5: pf, 6: round_robin}
 ```
 
-Slots 5 (PF) and 6 (RR) are nominal entries because the per-record `baseline_id` records the inner controller (OLLA / SALAD / SALAD-CQI), while a sibling `allocator_id` records PF / RR through `ALLOCATOR_REGISTRY = {0: none, 1: pf, 2: round_robin}`. Slots 2 (`hard_guard_olla`) and 3 (`ppo_zt_la`) are reserved for Phase 7+.
+Slots 5 (PF) and 6 (RR) are nominal entries because the per-record `baseline_id` records the inner controller (OLLA / SALAD / SALAD-CQI), while a sibling `allocator_id` records PF / RR through `ALLOCATOR_REGISTRY = {0: none, 1: pf, 2: round_robin}`. Slots 2 (`hard_guard_olla`) and 3 (`ppo_zt_la`) are realized by the Phase-7 defensive controllers (`hard_guard.py` here; `src/ppo_zt_la/policy_runtime.py`).
 
 ## Empirical anchor
 
