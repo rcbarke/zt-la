@@ -48,6 +48,10 @@
 #                                                          # accept + asr accept
 #                                                          # + asr-vignettes accept
 #                                                          # (Phase ASR Analysis)
+#   bash scripts/infra/validate_v1.sh --mode close-defense  # composite:
+#                                                          # asr accept + defense
+#                                                          # accept (Phase 8:
+#                                                          # DEF-G1..G5 + RQ2)
 #   bash scripts/infra/validate_v1.sh --skip-tests          # skip Step 1
 #   bash scripts/infra/validate_v1.sh --skip-freeze         # gates only
 #   bash scripts/infra/validate_v1.sh --dry-run             # echo commands
@@ -135,9 +139,9 @@ else
 fi
 
 case "$MODE" in
-    build|accept|close-phase-4|close-phase-asr) ;;
+    build|accept|close-phase-4|close-phase-asr|close-defense) ;;
     *)
-        echo "[validate_v1] FATAL: --mode must be 'build' | 'accept' | 'close-phase-4' | 'close-phase-asr' (got: $MODE)" >&2
+        echo "[validate_v1] FATAL: --mode must be 'build' | 'accept' | 'close-phase-4' | 'close-phase-asr' | 'close-defense' (got: $MODE)" >&2
         exit 1
         ;;
 esac
@@ -304,6 +308,65 @@ if [[ "$MODE" == "close-phase-asr" ]]; then
     log ""
     log "==============================================================="
     log "Phase ASR Analysis CLOSES: G1-G7 + G11 + ASR-G1..G5 + Sprint D all simultaneously green"
+    log "==============================================================="
+    exit 0
+fi
+
+# =============================================================================
+# Phase 8 Sprint 8.5 -- close-defense composite mode
+# =============================================================================
+# Chains validate_asr.sh --mode accept (the frozen Phase-4 attack-surface
+# gate, unchanged) with validate_defense.sh --mode accept (the Phase-6 RQ2
+# detection gates + the Phase-8 DEF-G1..G5 defense gates). Both must return
+# rc=0 simultaneously for the defense to close.
+#
+# Why chain the ASR gate here
+# ---------------------------
+# The Phase-8 defense claim is a paired honest-vs-attacked contrast built on
+# top of the same attack surface the ASR section characterizes; a defense
+# figure is only meaningful if the attack it defends against still gates
+# green. Keeping validate_asr.sh in the chain guarantees the Section V
+# defense narrative and the Section VII attack narrative anchor against a
+# single, consistent artifact identity.
+#
+# Byte-equality is advisory here (Sprint 8.5). The Wheatley-CSI materializer
+# blocks were regenerated during RL/AD tuning, so validate_defense.sh Step 2
+# byte-equality re-runs are report-only and never gate this composite exit.
+# The defense closes IFF validate_asr.sh passes AND DEF-G1..G5 (plus the RQ2
+# detection gates) pass; advisory rerun divergence is logged, never fatal.
+if [[ "$MODE" == "close-defense" ]]; then
+    log "Phase 8 defense close: chaining validate_asr.sh --mode accept and validate_defense.sh --mode accept"
+
+    # Leg 1 -- attack-surface acceptance (frozen Phase-4 gate; unchanged).
+    log ""
+    log "===== Phase 8 defense close leg 1/2: validate_asr.sh --mode accept ====="
+    ASR_ARGS=(--mode accept)
+    if [[ "$DRY_RUN" -eq 1 ]]; then ASR_ARGS+=(--dry-run); fi
+    if bash "$REPO_ROOT/scripts/infra/validate_asr.sh" "${ASR_ARGS[@]}"; then
+        log "===== Leg 1 PASS ====="
+    else
+        rc=$?
+        log "===== Leg 1 FAILED (rc=${rc}); defense does NOT close ====="
+        exit 2
+    fi
+
+    # Leg 2 -- defense acceptance (RQ2 detection gates + DEF-G1..G5).
+    log ""
+    log "===== Phase 8 defense close leg 2/2: validate_defense.sh --mode accept ====="
+    DEF_ARGS=(--mode accept)
+    if [[ "$DRY_RUN" -eq 1 ]]; then DEF_ARGS+=(--dry-run); fi
+    if bash "$REPO_ROOT/scripts/infra/validate_defense.sh" "${DEF_ARGS[@]}"; then
+        log "===== Leg 2 PASS ====="
+    else
+        rc=$?
+        log "===== Leg 2 FAILED (rc=${rc}); defense does NOT close ====="
+        exit 2
+    fi
+
+    log ""
+    log "==============================================================="
+    log "Phase 8 defense CLOSES: ASR accept + RQ2 detection + DEF-G1..G5 all green"
+    log "(byte-equality re-runs were advisory and did not gate this close)"
     log "==============================================================="
     exit 0
 fi

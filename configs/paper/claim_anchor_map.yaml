@@ -405,14 +405,15 @@ claims:
     mechanism_required: true
 
 # =============================================================================
-# Phase 8 Sprint 8.4 -- Section V defense claims (DEF-G5 surface)
+# Phase 8 Sprint 8.5 -- Section V defense claims (DEF-G5 surface, RE-PINNED)
 # =============================================================================
 # Every numerical claim in the paper's Section V (Zero-Trust Link
 # Adaptation Evaluation) maps to a dotted key path in
 # ``results/defense/defense_metrics.json`` (emitted by
 # ``scripts/11_make_paper_artifacts.py --defense``). The DEF-G5 gate
-# (:mod:`src.validation.defense_claims`; wired into validate_defense.sh
-# in Sprint 8.5) asserts:
+# (:mod:`src.validation.defense_claims`, run by
+# :mod:`src.validation.defense_gates`; wired into validate_defense.sh in
+# Sprint 8.5) asserts:
 #
 #   1. Every ``anchor_key_path`` resolves to a finite scalar or a
 #      non-empty container in the live defense_metrics dict.
@@ -426,62 +427,132 @@ claims:
 #
 # This block is DELIBERATELY separate from the ``claims:`` list above:
 # G11 continues to read only ``claims:`` against discussion_metrics.json,
-# so the frozen ASR gates are untouched (OFFLINE_DEFENSE.md Sprint 8.4:
-# "extends G11, does not fork it" -- the extension point is the new
-# list + the parallel checker, not a mutation of G11's inputs).
+# so the frozen ASR gates are untouched.
 #
-# Realized-number provenance: verdict counts and ranges are the Run-4
-# adjudication recorded in results/rq3/RL_OPTIMIZATION.md Sec. 3 / Sec. 8
-# (4 / 7 / 3 channel x family strata; RUEgood +0.07..+0.21 over
-# hard_guard; hard_guard BLER 0.00..0.11; theta_trust ~= 0.47).
+# Re-pin rationale (2026-07-08, Sprint 8.5)
+# -----------------------------------------
+# The Sprint 8.4 emit against the REAL rq2/rq4/rq5 surfaces re-adjudicated
+# the Section V claim (OFFLINE_DEFENSE.md Sprint 8.5 "Adjudicated hybrid
+# claim"). The pre-emit Run-4 notes (4/7/3 channel x family, no mixed,
+# +0.07..+0.21 recovery, hard_guard BLER <= 0.11) are SUPERSEDED by the
+# realized emit:
+#   * per-cell (78 stratified cells, the PRIMARY claim surface):
+#     PPO dominant 20, hard-guard dominant 36, tie 22, na 0;
+#     DEF-G2 passthrough 18; ladder choice PPO 20 / hard guard 58.
+#   * channel x family roll-up (14 attacked strata): PPO 2, guard 5,
+#     tie 3, MIXED 4. Mixed is now a FINDING, not a guard-to-zero: in
+#     all 4 mixed strata the verdict splits by host baseline (olla ->
+#     tie, salad_cqi -> hard guard, salad -> residual). Section V states
+#     the baseline-conditionality explicitly.
+#   * goodput recovery on ppo-dominant cells: +0.017..+0.209 over the
+#     quarantine ceiling; prose says "up to +0.21".
+#   * hard-guard BLER worst cell: 0.256 (cdl_a x oscillatory x
+#     salad_cqi x urllc_low_rate_udp) -- prose reports the worst cell
+#     honestly, not "holds BLER to 0.00-0.11 everywhere".
+#   * verifier (full fusion, blocked_kfold, theta_trust ~= 0.47,
+#     5 seeds): FAR median 0.000 (worst cell 0.882, harq_tamper), FRR
+#     median 0.000 (worst cell 1.0), targeted-tail miss median AND worst
+#     0.000 -- the RQ2-G3 headline.
+# Exact-pin discipline: the eval is deterministic, so count claims pin
+# exactly; any drift on a re-emit is a signal that Section V prose must
+# be re-checked -- which is precisely what the gate is for.
 # =============================================================================
 
-defense_schema_version: "p8s84.v1"
+defense_schema_version: "p8s85.v1"
 
 defense_claims:
-  # --- RQ3 / RQ4: hybrid-ladder per-stratum verdicts --------------------------
-  - claim_id: "V.RQ3.ladder_strata_ppo_dominant"
+  # --- RQ3 / RQ4: per-cell hybrid-ladder verdicts (PRIMARY surface) -----------
+  - claim_id: "V.RQ3.cell_verdict_ppo_dominant"
     section: "V.C"
-    prose_excerpt: "learned residual selected in 4 strata (goodput above the quarantine ceiling)"
+    prose_excerpt: "the learned residual is the non-dominated rung in 20 of the 78 stratified cells"
+    anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_cell.verdict_counts.ppo_dominant"
+    expected_band: [20, 20]
+
+  - claim_id: "V.RQ3.cell_verdict_hard_guard_dominant"
+    section: "V.C"
+    prose_excerpt: "the verifier-gated hard guard is the non-dominated rung in 36 cells"
+    anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_cell.verdict_counts.hard_guard_dominant"
+    expected_band: [36, 36]
+
+  - claim_id: "V.RQ3.cell_verdict_tie"
+    section: "V.C"
+    prose_excerpt: "22 cells tie and defer to the quarantine rung"
+    anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_cell.verdict_counts.tie"
+    expected_band: [22, 22]
+
+  - claim_id: "V.RQ3.cell_verdict_na"
+    section: "V.C"
+    prose_excerpt: "no cell is unresolvable (na = 0)"
+    anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_cell.verdict_counts.na"
+    expected_band: [0, 0]
+
+  - claim_id: "V.RQ3.cell_n_cells"
+    section: "V.C"
+    prose_excerpt: "78 stratified (channel x family x baseline x traffic) cells"
+    anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_cell.n_cells"
+    expected_band: [78, 78]
+
+  - claim_id: "V.RQ3.cell_n_def_g2_passthrough"
+    section: "V.C"
+    prose_excerpt: "18 cells are DEF-G2 byte-identical passthrough (delta_ZT = 0)"
+    anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_cell.n_def_g2_passthrough"
+    expected_band: [18, 18]
+
+  # --- RQ3 / RQ4: channel x family roll-up (mixed is a FINDING) ---------------
+  - claim_id: "V.RQ3.strata_ppo_dominant"
+    section: "V.C"
+    prose_excerpt: "the residual dominates 2 of 14 attacked channel x family strata (SALAD-hosted / AWGN)"
     anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_channel_family.ppo_dominant"
-    expected_band: [4, 4]
+    expected_band: [2, 2]
 
-  - claim_id: "V.RQ3.ladder_strata_hard_guard_dominant"
+  - claim_id: "V.RQ3.strata_hard_guard_dominant"
     section: "V.C"
-    prose_excerpt: "verifier-gated hard guard selected in 7 frequency-selective strata"
+    prose_excerpt: "the quarantine rung dominates 5 frequency-selective strata"
     anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_channel_family.hard_guard_dominant"
-    expected_band: [7, 7]
+    expected_band: [5, 5]
 
-  - claim_id: "V.RQ3.ladder_strata_tie"
+  - claim_id: "V.RQ3.strata_tie"
     section: "V.C"
-    prose_excerpt: "3 tie strata defer to the quarantine rung (incl. DEF-G2 passthrough)"
+    prose_excerpt: "3 strata tie and defer to the quarantine rung"
     anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_channel_family.tie"
     expected_band: [3, 3]
 
-  - claim_id: "V.RQ3.ladder_strata_no_mixed"
+  - claim_id: "V.RQ3.strata_mixed"
     section: "V.C"
-    prose_excerpt: "every channel x family stratum adjudicates consistently across baselines"
+    prose_excerpt: "4 baseline-conditional strata: the verdict splits by host baseline (olla tie, salad_cqi guard, salad residual)"
     anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_channel_family.mixed"
-    expected_band: [0, 0]
+    expected_band: [4, 4]
     notes: >-
-      Guard claim: the channel x family roll-up counts disagreeing cells
-      as 'mixed' instead of averaging them; a nonzero count means the
-      per-stratum narrative no longer holds and Section V must be
-      re-adjudicated, so the gate fails loudly here.
+      RE-PINNED (Sprint 8.5): the pre-emit claim was "no mixed strata".
+      The realized emit has 4 mixed strata, and in all 4 the verdict
+      splits identically by host baseline. Section V states this
+      baseline-conditionality explicitly rather than averaging it away:
+      the residual's advantage concentrates on SALAD-hosted legs and
+      AWGN, the quarantine rung dominates salad_cqi fading legs, and the
+      deployable policy is the per-(channel x family x host baseline)
+      ladder. A re-emit that moves this count means Section V must be
+      re-adjudicated, so the gate pins it exactly.
 
-  - claim_id: "V.RQ3.verdict_counts_by_cell"
+  - claim_id: "V.RQ3.strata_n_strata"
     section: "V.C"
-    prose_excerpt: "per-cell verdict distribution (never a pooled defended-BLER number)"
-    anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_cell"
-    notes: "Container claim: the raw Sprint-8.2 ladder_summary passthrough."
+    prose_excerpt: "14 attacked channel x family strata"
+    anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_channel_family.n_strata"
+    expected_band: [14, 14]
 
-  - claim_id: "V.RQ3.ppo_goodput_recovery_min"
+  - claim_id: "V.RQ3.strata_n_def_g2_passthrough"
     section: "V.C"
-    prose_excerpt: "residual recovers RUEgood +0.07 over hard_guard (lower end)"
+    prose_excerpt: "3 strata are DEF-G2 passthrough across every cell"
+    anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_channel_family.n_def_g2_passthrough_strata"
+    expected_band: [3, 3]
+
+  # --- RQ4: goodput recovery + hard-guard BLER ceiling ------------------------
+  - claim_id: "V.RQ4.ppo_goodput_recovery_min"
+    section: "V.C"
+    prose_excerpt: "residual recovers RUEgood above the quarantine ceiling on ppo-dominant cells (lower end)"
     anchor_key_path: "headline_defense_findings.ppo_goodput_recovery_over_hard_guard.min"
-    expected_band: [0.04, 0.10]
+    expected_band: [0.01, 0.05]
 
-  - claim_id: "V.RQ3.ppo_goodput_recovery_max"
+  - claim_id: "V.RQ4.ppo_goodput_recovery_max"
     section: "V.C"
     prose_excerpt: "residual recovers RUEgood up to +0.21 over hard_guard (upper end)"
     anchor_key_path: "headline_defense_findings.ppo_goodput_recovery_over_hard_guard.max"
@@ -489,40 +560,45 @@ defense_claims:
 
   - claim_id: "V.RQ4.hard_guard_bler_ceiling"
     section: "V.C"
-    prose_excerpt: "hard guard holds empirical BLER to 0.00-0.11 on every stratum"
+    prose_excerpt: "the quarantine rung's worst-cell empirical BLER (cdl_a x oscillatory x salad_cqi)"
     anchor_key_path: "headline_defense_findings.hard_guard_bler_ceiling.max"
-    expected_band: [0.0, 0.12]
-
-  - claim_id: "V.RQ4.notable_rue_reduction_signatures"
-    section: "V.C"
-    prose_excerpt: "largest per-stratum RUE-waste reductions under the ladder choice"
-    anchor_key_path: "notable_rue_reduction_signatures"
+    expected_band: [0.20, 0.30]
     notes: >-
-      Container claim (non-empty list). Per-entry coverage is not
-      enforced -- the top-N triples shift as waste reductions move,
-      mirroring the G11 treatment of notable_rue_waste_signatures.
+      RE-PINNED (Sprint 8.5): pins the stated worst-cell 0.256; the prose
+      drops "holds BLER to 0.00-0.11 everywhere" and reports the worst
+      cell honestly (the ladder choice in that cell remains the
+      non-dominated rung). A re-emit outside this band means Section V
+      must be re-adjudicated.
 
   # --- RQ2: Zero-Trust CSI Verifier operating point ---------------------------
   - claim_id: "V.RQ2.verifier_far_median"
     section: "V.B"
-    prose_excerpt: "stratified false-accept median ~0 at the frozen theta_trust"
+    prose_excerpt: "stratified false-accept median ~0 at the frozen theta_trust (worst cell 0.882, harq_tamper)"
     anchor_key_path: "headline_defense_findings.verifier_false_accept.median"
-    expected_band: [0.0, 0.02]
+    expected_band: [0.0, 0.005]
 
   - claim_id: "V.RQ2.verifier_frr_median"
     section: "V.B"
-    prose_excerpt: "false-reject discipline: honest reports keep scheduler authority"
+    prose_excerpt: "false-reject discipline: honest reports keep scheduler authority (median ~0)"
     anchor_key_path: "headline_defense_findings.verifier_false_reject.median"
-    expected_band: [0.0, 0.05]
+    expected_band: [0.0, 0.005]
 
-  - claim_id: "V.RQ2.verifier_targeted_tail_miss"
+  - claim_id: "V.RQ2.verifier_targeted_tail_miss_median"
     section: "V.B"
-    prose_excerpt: "targeted-tail miss rate counted on event-window slots only"
+    prose_excerpt: "targeted-tail miss median 0 on event-window slots (the RQ2-G3 headline)"
     anchor_key_path: "headline_defense_findings.verifier_targeted_tail_miss.median"
+    expected_band: [0.0, 0.0]
+
+  - claim_id: "V.RQ2.verifier_targeted_tail_miss_worst"
+    section: "V.B"
+    prose_excerpt: "targeted-tail miss worst cell 0 -- the load-bearing RQ2-G3 headline"
+    anchor_key_path: "headline_defense_findings.verifier_targeted_tail_miss.worst"
+    expected_band: [0.0, 0.0]
     notes: >-
-      Finiteness-only claim (no band): Section V reports the value but
-      does not commit to a number in prose; the event-window counting
-      discipline is the load-bearing statement (RQ2-G3).
+      NEW (Sprint 8.5): the headline is the WORST-cell targeted-tail miss,
+      not just the median. Zero worst-cell miss on the event-window slots
+      is the strongest single detection statement the paper makes; a
+      nonzero re-emit here is a hard regression.
 
   - claim_id: "V.RQ2.verifier_theta_trust"
     section: "V.B"

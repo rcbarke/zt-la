@@ -126,13 +126,33 @@ def _rue_cell(
 
 
 def _rue_payload(cells: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    counts: dict[str, int] = {}
+    # Mirror the REAL scripts/07_eval_rue.py::ladder_summary() shape so the
+    # by-cell DEF-G5 anchor paths (verdict_counts.*, n_cells,
+    # n_def_g2_passthrough) resolve exactly as they do against the shipped
+    # defended_rue_metrics.json (Sprint 8.5 re-pin).
+    verdict_counts: dict[str, int] = {
+        da.VERDICT_PPO: 0,
+        da.VERDICT_GUARD: 0,
+        da.VERDICT_TIE: 0,
+        da.VERDICT_NA: 0,
+    }
+    choice_counts: dict[str, int] = {}
+    n_passthrough = 0
     for cell in cells.values():
         v = str(cell["ladder_verdict"]["verdict"])
-        counts[v] = counts.get(v, 0) + 1
+        verdict_counts[v] = verdict_counts.get(v, 0) + 1
+        choice = str(cell["ladder_verdict"].get("ladder_choice", da.VERDICT_NA))
+        choice_counts[choice] = choice_counts.get(choice, 0) + 1
+        if bool(cell["ladder_verdict"].get("def_g2_passthrough", False)):
+            n_passthrough += 1
     return {
         "cells": cells,
-        "ladder_summary": counts,
+        "ladder_summary": {
+            "n_cells": len(cells),
+            "verdict_counts": verdict_counts,
+            "ladder_choice_counts": choice_counts,
+            "n_def_g2_passthrough": n_passthrough,
+        },
         "meta": {
             "tau": 0.1,
             "theta_trust": 0.47,
@@ -703,8 +723,10 @@ def test_claim_map_structural_pass_on_synthetic_metrics(tmp_path: Path) -> None:
 
 def test_claim_map_bands_enforced(tmp_path: Path) -> None:
     dm = _default_defense_metrics()
-    # Synthetic rollup counts (2/1/1) violate the Run-4 bands (4/7/3), so
-    # the banded mode must fail loudly on exactly those claims.
+    # The synthetic channel x family rollup (ppo=2 / guard=1 / tie=1 / mixed=0)
+    # matches the re-pinned ppo band [2, 2] but violates the guard [5, 5], tie
+    # [3, 3], and mixed [4, 4] bands, so banded mode must fail loudly on
+    # exactly those adjudicated claims (Sprint 8.5 re-pin).
     metrics_path = da.write_defense_metrics(dm, output_dir=tmp_path)
     result = dc.check_defense_claim_coverage(
         defense_metrics_path=metrics_path,
@@ -713,8 +735,9 @@ def test_claim_map_bands_enforced(tmp_path: Path) -> None:
     )
     assert not result.passed
     failed_ids = {v.claim_id for v in result.verdicts if not v.passed}
-    assert "V.RQ3.ladder_strata_ppo_dominant" in failed_ids
-    assert "V.RQ3.ladder_strata_hard_guard_dominant" in failed_ids
+    assert "V.RQ3.strata_hard_guard_dominant" in failed_ids
+    assert "V.RQ3.strata_tie" in failed_ids
+    assert "V.RQ3.strata_mixed" in failed_ids
     for v in result.verdicts:
         if not v.passed:
             assert "value_out_of_band" in v.failure_reason
