@@ -1,5 +1,16 @@
 # OFFLINE_DEFENSE.md — Closing the Loop ZT-LA Defense (Offline MVP)
 
+> **Status (2026-07-07): EXECUTED.** Phases 5–8 are complete. This
+> document is the design spec as built; the realized Phase-8 outcome and
+> the committed paper stance are recorded in the new **§8.1-OUTCOME** and
+> **§12 (Stance)** sections at the end, and the fading-observability
+> limitation is added to **§11**. RQ2 gates are green; RQ3/RQ4 are
+> adjudicated by the per-stratum Pareto criterion on
+> `results/rq3_run4/resilient_la_metrics.json` (canonical training input:
+> PPO Run 4, `RL_OPTIMIZATION.md` / `RL_TRAINING.md`). The defended
+> controller is a **verifier-gated hybrid ladder**, not a single learned
+> policy — see §12.
+
 **Target:** INFOCOM submission, 2026-07-31.
 **Scope discipline:** This is the MVP defense contribution for *Closing the Loop*. It closes RQ2–RQ5 **offline only**, on the frozen Wheatley-CSI v1.2 release, and condenses into **one figure and one table in Section V**. Online proof-of-feasibility is *borrowed by citation* from LOLLA (`arXiv:2606.23110`), which already demonstrates a LUT-preserving PPO-Lagrangian LA dApp closing the loop under 500 µs on ACAR. We do not run anything online here; the online blue-team evaluation is the separate `FORESIGHT_ACAR_ONLINE.md` follow-up.
 
@@ -188,6 +199,42 @@ All defense results are reported **in the same units as the attack section** (BL
 ### Sprint 8.1 — Resilient LA eval (`scripts/06_eval_resilient_la.py`)
 Replay paired honest-vs-attacked legs through nominal / hard-guard / PPO-ZT-LA using the frozen verifier thresholds. Emit BLER-target deviation, p95/p99 URLLC decode failures, outage, retransmission bursts, MCS/rank variance, recovery time — stratified, per-seed, bootstrapped. This produces the **§V defense figure** inputs (recommended: a single 2×2 or 1×3 panel contrasting nominal vs guard vs PPO-ZT-LA on BLER + URLLC tail + RUEwaste).
 
+### Sprint 8.1-OUTCOME — realized result and the per-stratum verdict (EXECUTED)
+
+Sprint 8.1 ran against PPO Run 4 (channel-stratified pools;
+`RL_OPTIMIZATION.md`). The three-controller replay (nominal /
+hard_guard / full_ppo_zt_la) at 9 dB over 78 (channel × family ×
+baseline) cells yields the following per-stratum Pareto verdict on
+(BLER, p99 URLLC-miss, RUEgood) — the dominance test that replaces any
+pooled "defended BLER" number:
+
+- **PPO strictly dominant (goodput above the quarantine ceiling): 4
+  strata** — AWGN × {cqi_sinr_bias, oscillatory, targeted_tail},
+  urban_canyon × cqi_sinr_bias. RUEgood 0.35–0.43 vs 0.22–0.31
+  hard_guard at equal/better BLER.
+- **PPO dominated by hard_guard (defer to quarantine): 7 strata** —
+  every cdl_a / tdl_c / tdl_d × {oscillatory, targeted_tail}, plus
+  cdl_a × cqi_sinr_bias. PPO reaches 0.37–0.79 BLER here vs 0.19–0.27
+  nominal.
+- **Tie / DEF-G2 passthrough: 3 strata** — fading × cqi_sinr_bias,
+  urban_canyon × oscillatory.
+
+The detector is not the binding constraint (verifier FAR ≈ 0 on the
+harmful cells; hard_guard drives them to ~0 BLER on the same gate). The
+binding constraint is **channel observability**: the PPO observation
+lacks the per-subcarrier selectivity / deep-fade-percentile /
+Doppler-correlation features (LOLLA `f_ch`, Table V(b)) that
+frequency-selective fading adaptation requires, and the frozen v1
+release cannot supply them because it stores effective SINR as a scalar
+(root-cause chain in `RL_OPTIMIZATION.md` §4/§4.1). This is a
+dataset-scope boundary consistent with §0.2 and §11, not a tuning
+failure — confirmed structural by Run 4 running to the iteration cap
+under full per-stratum measurement.
+
+**Consequence for the §V figure/table:** report all three controllers
+per stratum; the "defended" leg in each cell is the non-dominated one.
+The narrative is the hybrid ladder (§12), not "PPO wins everywhere."
+
 ### Sprint 8.2 — Defended RUE (`scripts/07_eval_rue.py`)
 Reuse `attacks/impact/rue_emitter.py` machinery (per-cell RUE, directional contrasts, paired-bootstrap). Emit `RUEwaste_reduction` and `ΔRUEgood` for the defense vs nominal, on the canonical attack strengths. This produces the **§V defense table** inputs (recommended columns: controller × attack family → BLER, RUEwaste, ΔRUEgood, with CIs).
 
@@ -242,3 +289,45 @@ Phases 5→6 unblock RQ2 (the verifier is the paper's detection claim and the ha
 - No production RL controller claims; PPO-ZT-LA is a research prototype for bounded prevention.
 - No pooled accuracy, no reward-curve-only defense claims.
 - Real DMRS-derived (non-oracle) gNB evidence, live closed-loop deployment, and the sensing↔trust convergence are **out of scope here and are the entirety of `FORESIGHT_ACAR_ONLINE.md`.**
+- **Frequency-selective fading adaptation by the learned residual is out of scope for v1, by dataset construction.** The frozen release stores effective SINR as a per-slot scalar (`sinr_true_db`), the correct abstraction for a scheduler-input-integrity study since effective SINR is exactly what OLLA/SALAD consume. It therefore carries no per-subcarrier selectivity, deep-fade-percentile, or Doppler-correlation statistic (the LOLLA `f_ch` block). PPO-ZT-LA consequently cannot learn a fading-aware residual on frequency-selective channels; on those strata the verifier-gated `hard_guard` is the prevention rung (§8.1-OUTCOME, §12). Lifting this boundary is a **v2 dataset** task and the entry point of `FORESIGHT_ACAR_ONLINE.md`.
+
+---
+
+## 12. Committed stance for Closing the Loop (Path A: the hybrid ZT-LA ladder)
+
+The paper's defended controller is a **verifier-gated prevention
+ladder**, not a single learned policy. This is the honest reading of the
+Phase-8 data and it is *stronger* than an unqualified "learned RL wins"
+claim, because it reports a characterized competence boundary with an
+identified mechanism that falls on a scope line the paper already draws.
+
+1. **Detection (RQ2, solved).** Verifier V emits trust score `z_t`;
+   RQ2 gates green, FAR ≈ 0 on the hard strata. This is the paper's
+   load-bearing novelty.
+2. **`z_t < θ_trust`:** nominal OLLA/SALAD (DEF-G2 byte-identical
+   passthrough).
+3. **`z_t ≥ θ_trust`:** bounded prevention, resolved by per-stratum
+   competence:
+   - the learned residual `full_ppo_zt_la` where its scalar-SINR
+     observation fully describes the channel (AWGN, urban-canyon),
+     recovering goodput above the quarantine ceiling (RUEgood +0.07 to
+     +0.21 over hard_guard at equal/better BLER);
+   - the verifier-gated `hard_guard` under frequency-selective fading,
+     holding BLER to 0.00–0.11 on every channel and family while
+     preserving deliverable goodput.
+
+The claim is therefore conditional and airtight: **a bounded residual
+RL policy recovers goodput above quarantine precisely where its
+observation space suffices, and reduces to a verifier-gated hard guard
+under frequency-selective fading, where the observation lacks the
+channel-geometry features (LOLLA `f_ch`) that fading adaptation provably
+requires — features the frozen v1 release cannot supply.** Quarantine is
+a first-class rung, not a failure: "graceful degradation includes
+knowing when to quarantine" is the manuscript §I/§VI thesis, and the
+verifier's accuracy is what makes the fallback safe.
+
+This closes RQ3 (ladder contrast + prevention effect, per-stratum) and
+RQ4 (defended RUE, per-stratum) without a single pooled number. RQ5 is
+the compute envelope with live timing cited to LOLLA. The Foresight
+follow-on lifts the fading boundary by giving PPO-ZT-LA the
+channel-geometry observability it lacks (§ of `FORESIGHT_ACAR_ONLINE.md`).

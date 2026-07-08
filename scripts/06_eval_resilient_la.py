@@ -649,14 +649,23 @@ def _load_theta_trust(calibration_path: Path) -> float:
     return float(payload["theta_trust"])
 
 
-def _ppo_checkpoint_path(variant: str) -> Path:
+def _ppo_checkpoint_path(experiment_name: str, variant: str) -> Path:
+    """Frozen-policy checkpoint for one trained rung.
+
+    Mirrors the Sprint 7.4 trainer's naming contract exactly
+    (``src/ppo_zt_la/train.py``: ``{cfg.name}__{variant}__seed{seed}``),
+    so the eval always resolves the checkpoints of the experiment named
+    by ``--config`` -- Run-4 checkpoints for the Run-4 leaf, the Run-3
+    canonical names for the base config -- rather than a hard-coded
+    experiment name.
+    """
     return (
         _REPO_ROOT
         / "results"
         / "checkpoints"
         / "ppo_zt_la"
         / variant
-        / f"ppo_zt_la_default__{variant}__seed0.pt"
+        / f"{experiment_name}__{variant}__seed0.pt"
     )
 
 
@@ -664,15 +673,23 @@ def _resolve_controllers(
     controllers: Sequence[str],
     *,
     config_dir: Path,
-    ppo_config: Mapping[str, Any],
+    ppo_cfg: Any,
     rue_params: RUEParams,
 ) -> list[_ControllerBundle]:
-    """Load env/reward config and frozen policy for each requested PPO rung."""
+    """Load env/reward config and frozen policy for each requested PPO rung.
+
+    ``ppo_cfg`` is the validated ``PPOExperimentConfig`` (extends-resolved
+    by ``load_ppo_config``), so leaf configs such as
+    ``ppo_zt_la_run4.yaml`` inherit the base ladder's per-rung env /
+    reward pins instead of silently falling back to defaults -- the
+    ``full_ppo_zt_la`` rung must evaluate under its own bounded-authority
+    env and ``reward_weights_full.yaml``, never the base surfaces.
+    """
     from ppo_zt_la.env import load_env_config
     from ppo_zt_la.policy_runtime import FrozenPolicy
     from ppo_zt_la.reward import ZTReward, load_reward_weights
 
-    ladder = ppo_config.get("ladder", {})
+    rungs = {rung.name: rung for rung in ppo_cfg.ladder}
     bundles: list[_ControllerBundle] = []
     for name in controllers:
         if name not in _KNOWN_CONTROLLERS:
@@ -680,10 +697,10 @@ def _resolve_controllers(
         if name not in _PPO_CONTROLLERS:
             bundles.append(_ControllerBundle(name, False, None, None, None, None))
             continue
-        rung = ladder.get(name, {})
-        env_yaml = config_dir / rung.get("env_config", "env.yaml")
-        reward_yaml = config_dir / rung.get("reward_config", "reward_weights.yaml")
-        ckpt = _ppo_checkpoint_path(name)
+        rung = rungs.get(name)
+        env_yaml = config_dir / ((rung.env_config if rung else None) or "env.yaml")
+        reward_yaml = config_dir / ((rung.reward_config if rung else None) or "reward_weights.yaml")
+        ckpt = _ppo_checkpoint_path(ppo_cfg.name, name)
         if not ckpt.is_file():
             raise DriverError(
                 f"PPO checkpoint not found for rung {name!r}: {ckpt}\n"
@@ -949,10 +966,15 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     started = time.time()
 
-    import yaml
+    from dataclasses import asdict
 
-    ppo_config: dict[str, Any] = yaml.safe_load(args.config.read_text(encoding="utf-8"))
-    split_cfg = dict(ppo_config.get("split", {}))
+    from ppo_zt_la.train import PPOConfigError, load_ppo_config
+
+    try:
+        ppo_cfg = load_ppo_config(args.config)
+    except PPOConfigError as exc:
+        raise DriverError(f"bad ppo config {args.config}: {exc}") from exc
+    split_cfg = asdict(ppo_cfg.split)
     stratify_by = _DEFAULT_STRATIFY_BY
     _validate_stratify_by(stratify_by)
     config_dir = args.config.parent
@@ -1018,14 +1040,10 @@ def main(argv: list[str] | None = None) -> int:
     bundles = _resolve_controllers(
         args.controllers,
         config_dir=config_dir,
-        ppo_config=ppo_config,
+        ppo_cfg=ppo_cfg,
         rue_params=rue_params,
     )
-    window_len = int(
-        ppo_config.get("env", {})
-        .get("observation", {})
-        .get("rho_window", split_cfg.get("window", 10))
-    )
+    window_len = int(ppo_cfg.split.window)
     tau = _resolve_tau(bundles)
     # Resolve the hard-guard clamp MCS against the decode model's representable
     # floor once (the vendored SALAD table starts at MCS 3, so the argparse

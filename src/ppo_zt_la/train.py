@@ -367,14 +367,23 @@ class TrainPoolConfig:
     the honest ``null`` leg stays represented -- the false-reject
     penalty needs honest slots) via :func:`subsample_scenarios`.
     ``max_train_scenarios: null`` uses the whole partition.
+
+    ``stratify_channels: true`` (Run 4) widens the stratum key to
+    ``(attack, channel)`` so every channel x operator cell keeps a
+    floor of one scenario in both pools; see
+    ``docs/dev/RL_OPTIMIZATION.md`` for the Phase-8 evidence behind
+    the default-off flag. The flag participates in
+    :meth:`PPOExperimentConfig.config_hash` only when true, so legacy
+    configs re-hash identically under this code.
     """
 
     max_train_scenarios: int | None = 512
     max_eval_scenarios: int | None = 64
     sample_seed: int = 0
+    stratify_channels: bool = False
 
     _FIELDS: ClassVar[frozenset[str]] = frozenset(
-        {"max_train_scenarios", "max_eval_scenarios", "sample_seed"}
+        {"max_train_scenarios", "max_eval_scenarios", "sample_seed", "stratify_channels"}
     )
 
     def __post_init__(self) -> None:
@@ -382,6 +391,10 @@ class TrainPoolConfig:
             val = getattr(self, name)
             if val is not None and int(val) < 1:
                 raise PPOConfigError(f"train_pool.{name} must be >= 1 or null; got {val}")
+        if not isinstance(self.stratify_channels, bool):
+            raise PPOConfigError(
+                f"train_pool.stratify_channels must be a bool; got {self.stratify_channels!r}"
+            )
 
     @classmethod
     def from_mapping(cls, mapping: Mapping[str, Any]) -> TrainPoolConfig:
@@ -483,14 +496,23 @@ class PPOExperimentConfig:
             raise PPOConfigError(f"ladder rung names must be unique; got {names!r}")
 
     def config_hash(self) -> str:
-        """SHA-256 of the byte-stable JSON form of this config."""
+        """SHA-256 of the byte-stable JSON form of this config.
+
+        ``train_pool.stratify_channels`` enters the payload only when
+        true: the flag postdates the Run-3 canonical hashes, and a
+        default-off knob must not retroactively change the hash of
+        configs whose behavior it does not change.
+        """
+        train_pool = asdict(self.train_pool)
+        if not train_pool.get("stratify_channels", False):
+            train_pool.pop("stratify_channels", None)
         payload = {
             "name": self.name,
             "model": dict(self.model),
             "ppo": asdict(self.ppo),
             "early_stop": asdict(self.early_stop),
             "split": asdict(self.split),
-            "train_pool": asdict(self.train_pool),
+            "train_pool": train_pool,
             "ladder": [asdict(r) for r in self.ladder],
         }
         blob = json.dumps(payload, sort_keys=True, indent=2) + "\n"
@@ -710,13 +732,25 @@ def subsample_scenarios(
     *,
     max_scenarios: int | None,
     seed: int,
+    channels: Sequence[str] | None = None,
 ) -> list[str]:
-    """Deterministic attack-stratified subsample of a scenario pool.
+    """Deterministic stratified subsample of a scenario pool.
 
-    Proportional allocation across attack operators with every operator
-    guaranteed at least one scenario (the honest ``null`` leg must stay
-    represented -- the false-reject penalty is undefined without honest
-    slots). ``max_scenarios=None`` (or >= pool size) returns the pool
+    Default stratification is by attack operator: proportional
+    allocation across operators with every operator guaranteed at
+    least one scenario (the honest ``null`` leg must stay represented
+    -- the false-reject penalty is undefined without honest slots).
+    When ``channels`` is provided (Run 4, ``docs/dev/RL_OPTIMIZATION.md``),
+    the stratum key becomes ``(attack, channel)`` so every channel x
+    operator cell keeps a floor of one scenario; operator-only pools
+    left per-cell coverage to the within-operator RNG and starved both
+    the gradient signal and, critically, best-checkpoint selection on
+    the fading x dynamic-attack strata (the Phase-8 RQ3 finding).
+    ``channels=None`` is byte-identical to the pre-Run-4 behavior:
+    the same RNG draw sequence produces the same pools, so Run-3
+    provenance remains reproducible under this code.
+
+    ``max_scenarios=None`` (or >= pool size) returns the pool
     unchanged. Output order is sorted for byte-stability.
     """
     ids = [str(s) for s in scenario_ids]
@@ -724,43 +758,59 @@ def subsample_scenarios(
         raise PPOTrainError(
             f"scenario_ids ({len(ids)}) and attacks ({len(attacks)}) must share length"
         )
+    if channels is not None and len(ids) != len(channels):
+        raise PPOTrainError(
+            f"scenario_ids ({len(ids)}) and channels ({len(channels)}) must share length"
+        )
     if max_scenarios is None or int(max_scenarios) >= len(ids):
         return sorted(ids)
 
     budget = int(max_scenarios)
-    by_attack: dict[str, list[str]] = {}
-    for sid, attack in sorted(zip(ids, attacks, strict=True)):
-        by_attack.setdefault(str(attack), []).append(sid)
-    families = sorted(by_attack)
-    if budget < len(families):
+    if channels is None:
+        keyed = sorted(zip(ids, ((str(a),) for a in attacks), strict=True))
+        axis_desc = "attack families"
+        knob_hint = "raise train_pool.max_*_scenarios"
+    else:
+        keyed = sorted(
+            zip(
+                ids, ((str(a), str(c)) for a, c in zip(attacks, channels, strict=True)), strict=True
+            )
+        )
+        axis_desc = "(attack, channel) cells"
+        knob_hint = "raise train_pool.max_*_scenarios or set train_pool.stratify_channels: false"
+    by_stratum: dict[tuple[str, ...], list[str]] = {}
+    for sid, key in keyed:
+        by_stratum.setdefault(key, []).append(sid)
+    strata = sorted(by_stratum)
+    if budget < len(strata):
         raise PPOTrainError(
-            f"max_scenarios={budget} cannot cover the {len(families)} attack "
-            f"families present ({families!r}); raise train_pool.max_*_scenarios"
+            f"max_scenarios={budget} cannot cover the {len(strata)} {axis_desc} "
+            f"present; {knob_hint}"
         )
 
     rng = np.random.default_rng(int(seed))
     total = len(ids)
-    # Proportional allocation, floor 1 per family, largest-remainder fill.
-    quotas = {fam: max(1, int(budget * len(by_attack[fam]) / total)) for fam in families}
+    # Proportional allocation, floor 1 per stratum, largest-remainder fill.
+    quotas = {key: max(1, int(budget * len(by_stratum[key]) / total)) for key in strata}
     while sum(quotas.values()) > budget:
-        fam = max((f for f in families if quotas[f] > 1), key=lambda f: quotas[f])
-        quotas[fam] -= 1
+        key = max((k for k in strata if quotas[k] > 1), key=lambda k: quotas[k])
+        quotas[key] -= 1
     remainders = sorted(
-        families,
-        key=lambda f: (budget * len(by_attack[f]) / total) - quotas[f],
+        strata,
+        key=lambda k: (budget * len(by_stratum[k]) / total) - quotas[k],
         reverse=True,
     )
     idx = 0
     while sum(quotas.values()) < budget:
-        fam = remainders[idx % len(remainders)]
-        if quotas[fam] < len(by_attack[fam]):
-            quotas[fam] += 1
+        key = remainders[idx % len(remainders)]
+        if quotas[key] < len(by_stratum[key]):
+            quotas[key] += 1
         idx += 1
 
     chosen: list[str] = []
-    for fam in families:
-        pool = by_attack[fam]
-        take = min(quotas[fam], len(pool))
+    for key in strata:
+        pool = by_stratum[key]
+        take = min(quotas[key], len(pool))
         picks = rng.choice(len(pool), size=take, replace=False)
         chosen.extend(pool[i] for i in sorted(int(p) for p in picks))
     return sorted(chosen)

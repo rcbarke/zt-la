@@ -125,6 +125,12 @@ def _scenario_attack(entry: Mapping[str, Any]) -> str:
     return str(attack) if attack is not None else "null"
 
 
+def _scenario_channel(entry: Mapping[str, Any]) -> str:
+    tup = entry.get("scenario_tuple", {})
+    channel = tup.get("channel") if isinstance(tup, Mapping) else None
+    return str(channel) if channel is not None else "unknown"
+
+
 def _entries_by_id(release: Any) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for entry in release.scenarios:
@@ -186,14 +192,27 @@ def _resolve_pools(
 
     by_id = _entries_by_id(release)
 
+    def _entry(sid: str) -> Mapping[str, Any]:
+        entry = by_id.get(sid)
+        if entry is None:
+            raise DriverError(f"split references unknown scenario_id {sid!r}")
+        return entry
+
     def _attacks(ids: list[str]) -> list[str]:
-        out = []
+        return [_scenario_attack(_entry(sid)) for sid in ids]
+
+    def _channels(ids: list[str]) -> list[str] | None:
+        if not cfg.train_pool.stratify_channels:
+            return None
+        return [_scenario_channel(_entry(sid)) for sid in ids]
+
+    def _composition(ids: list[str]) -> dict[str, int]:
+        counts: dict[str, int] = {}
         for sid in ids:
-            entry = by_id.get(sid)
-            if entry is None:
-                raise DriverError(f"split references unknown scenario_id {sid!r}")
-            out.append(_scenario_attack(entry))
-        return out
+            entry = _entry(sid)
+            key = f"{_scenario_channel(entry)}|{_scenario_attack(entry)}"
+            counts[key] = counts.get(key, 0) + 1
+        return dict(sorted(counts.items()))
 
     pool_cfg = cfg.train_pool
     train_pool = subsample_scenarios(
@@ -201,12 +220,14 @@ def _resolve_pools(
         _attacks(list(train_ids)),
         max_scenarios=pool_cfg.max_train_scenarios,
         seed=pool_cfg.sample_seed,
+        channels=_channels(list(train_ids)),
     )
     eval_pool = subsample_scenarios(
         val_ids,
         _attacks(list(val_ids)),
         max_scenarios=pool_cfg.max_eval_scenarios,
         seed=pool_cfg.sample_seed,
+        channels=_channels(list(val_ids)),
     )
     split_prov = plan.provenance()
     split_prov["val_fold"] = int(val_fold)
@@ -214,11 +235,16 @@ def _resolve_pools(
     split_prov["n_val_partition"] = len(val_ids)
     split_prov["n_train_pool"] = len(train_pool)
     split_prov["n_eval_pool"] = len(eval_pool)
+    split_prov["stratify_channels"] = bool(pool_cfg.stratify_channels)
+    train_comp = _composition(train_pool)
+    eval_comp = _composition(eval_pool)
     return {
         "kind": "blocked_kfold",
         "train_ids": train_pool,
         "eval_ids": eval_pool,
         "split": split_prov,
+        "train_pool_composition": train_comp,
+        "eval_pool_composition": eval_comp,
     }
 
 
@@ -477,6 +503,30 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _eval_coverage_error(pools: Mapping[str, Any], cfg: Any) -> str | None:
+    """Bug-4 recurrence guard (``docs/dev/HARNESS_BUGS.md``).
+
+    On the frozen-release path, every eval must cover the full eval
+    pool: a mismatched ``early_stop.n_eval_episodes`` rotates disjoint
+    pool subsets through the persistent cycling eval env, biasing
+    best-checkpoint selection toward the easiest subset and counting
+    cross-subset variance against patience. Returns an error string on
+    mismatch, ``None`` when the contract holds (vignette smoke pools
+    are exempt).
+    """
+    if pools.get("kind") != "blocked_kfold":
+        return None
+    n_eval_pool = len(pools["eval_ids"])
+    n_eval_episodes = int(cfg.early_stop.n_eval_episodes)
+    if n_eval_episodes == n_eval_pool:
+        return None
+    return (
+        f"early_stop.n_eval_episodes ({n_eval_episodes}) != eval pool size "
+        f"({n_eval_pool}); each eval must cover the full pool (Bug 4). Set "
+        f"early_stop.n_eval_episodes to match train_pool.max_eval_scenarios."
+    )
+
+
 def _write_emit_summary(
     output_root: Path, summary: dict[str, Any], *, filename: str = "emit_summary.json"
 ) -> Path:
@@ -526,6 +576,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
+    coverage_error = _eval_coverage_error(pools, cfg)
+    if coverage_error is not None:
+        print(f"ERROR: {coverage_error}", file=sys.stderr)
+        return 2
+
     grid = [
         {
             "variant": rung.name,
@@ -563,6 +618,16 @@ def main(argv: list[str] | None = None) -> int:
         "dry_run": bool(args.dry_run),
         "resume": bool(args.resume),
     }
+    if "train_pool_composition" in pools:
+        summary["train_pool_composition"] = pools["train_pool_composition"]
+        summary["eval_pool_composition"] = pools["eval_pool_composition"]
+        for label in ("train", "eval"):
+            comp = pools[f"{label}_pool_composition"]
+            counts = sorted(comp.values())
+            print(
+                f"{label} pool: {sum(counts)} scenarios across {len(comp)} "
+                f"(channel x operator) cells; per-cell min={counts[0]} max={counts[-1]}"
+            )
 
     if args.dry_run:
         summary["wall_clock_s"] = round(time.perf_counter() - t_start, 3)

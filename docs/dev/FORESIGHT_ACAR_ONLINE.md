@@ -2,6 +2,22 @@
 
 **Follow-up paper.** Separate, extensive online contribution that evolves the *Closing the Loop* dApp from an offline MVP into a live, GPU-accelerated O-RAN defense, and fuses it with sensing. Not part of the INFOCOM submission.
 
+> **Motivating result carried over from Closing the Loop (Phase 8).** The
+> offline study established the fading-observability boundary that this
+> follow-up is designed to lift. PPO-ZT-LA strictly dominates the
+> quarantine baseline on flat-fading strata but is dominated by the
+> verifier-gated `hard_guard` on frequency-selective fading (cdl_a /
+> tdl_c / tdl_d × dynamic attacks), because its observation lacks the
+> channel-geometry features — per-subcarrier selectivity, deep-fade
+> percentile, Doppler/coherence — that fading adaptation provably
+> requires (LOLLA `f_ch`, Table V(b)), and the frozen v1 release cannot
+> supply them (it stores effective SINR as a scalar). See
+> `RL_OPTIMIZATION.md` §4/§4.1. **Foresight closes exactly this gap:**
+> the same delay–Doppler DMRS readout that supplies non-oracle verifier
+> evidence also supplies the coherence/velocity estimate that *is* the
+> missing `f_ch` observability. The new **§11.0** below makes this the
+> concrete entry point.
+
 **Two theses converge here:**
 1. **Foresight (ISAC → AMC).** A monostatic delay–Doppler readout of uplink DMRS forecasts coherence time and feeds a pre-compensation term forward into the link adapter, making OLLA/SALAD *proactive* instead of reactive (the `Foresight` proposal PDF).
 2. **Zero-Trust ↔ ISAC convergence.** The very DMRS-derived channel estimate that Foresight uses for sensing is *also* the real, non-oracle gNB-side evidence `x_t^gNB` the *Closing the Loop* verifier needs. The offline MVP's central limitation — oracle-mediated evidence (`sinr_true_db` standing in for SRS/DMRS reciprocity) — is dissolved by cuSense. One DMRS readout serves both the feed-forward predictor and the trust score.
@@ -64,6 +80,89 @@ This is the module the offline design deliberately isolated (`src/verifier/gnb_e
 ### Sprint 10.2 — Evidence-quality characterization
 - Before trusting the verifier online, characterize whether real DMRS-derived evidence is accurate enough to drive it at the offline operating point (the manuscript's open "hardware-in-the-loop" question). Report range/Doppler RMSE and detection-quality vs SNR (a cuSense-style sensing-quality panel), establishing the kinematic/SINR estimate is good enough to bound control.
 - **DoD:** ROC/PR/FA/FR/ECE recomputed online per channel; **oracle-vs-real evidence delta** table vs offline `defense_metrics.json`. If the operating point shifts, re-calibrate `θ_trust` online and record the shift as a finding, not a silent adjustment.
+
+---
+
+## Phase 11.0 — Lifting the fading-observability boundary (the PPO-ZT-LA intelligence upgrade)
+
+This section specifies precisely how Foresight upgrades PPO-ZT-LA from
+the flat-fading-only residual of the offline paper into a fading-aware
+controller. It is the direct remediation of the Phase-8 finding
+(`RL_OPTIMIZATION.md` §4). There are two coupled deficits to close — the
+policy's **observation** (what it sees) and the reactive **timing** of
+its correction (when it sees it) — and Foresight closes both with one
+DMRS readout.
+
+### 11.0.1 The three missing observation features (recover LOLLA `f_ch`)
+
+The offline observation carried per-layer SINR **mean** and **min** but
+no frequency-axis statistic, because the harness reduced the
+per-subcarrier resource grid to a scalar effective SINR before writing
+to disk (`compute_effective_sinr_per_slot`, the `mean(dim=(2,3))`
+collapse). Online, the cuSense DMRS channel estimate `Ĥ[τ, ν]` is
+available **before** that reduction, so the three axes LOLLA's `f_ch`
+block needs can be computed per slot and appended to the observation:
+
+1. **Per-subcarrier selectivity `σ_f`** — standard deviation of the
+   per-subcarrier SINR across the resource grid (frequency selectivity;
+   distinguishes a flat channel from a deeply notched one).
+2. **Deep-fade depth** — a low percentile (e.g. p10) of the
+   per-subcarrier SINR (how bad the worst usable subcarriers are; the
+   feature that separates a survivable fade from a decode cliff).
+3. **Cross-slot correlation / Doppler** — the coherence estimate `T̂_c`
+   from the delay–Doppler readout (how fast the channel is moving; tells
+   the policy whether last slot's SINR is still valid).
+
+These map one-to-one onto LOLLA Table V(b)'s `f_ch` block. `FEATURE_NAMES`
+is append-only, so adding them extends the observation without breaking
+the offline checkpoint's feature ordering; the offline weights provide a
+warm start for the frozen-feature subset.
+
+### 11.0.2 The v2 Wheatley-CSI dataset requirement (offline retrain path)
+
+Retraining PPO-ZT-LA to *use* these features offline (the clean,
+gated, reproducible path before any live claim) requires a **v2 dataset
+release** carrying the three columns the v1 `mean()` discarded, added to
+`src/harness/schema.py` alongside the existing `per_layer_sinr_db_str`:
+
+- `per_subcarrier_sinr_std_db` (float64) — `σ_f` per slot.
+- `per_subcarrier_sinr_p10_db` (float64) — deep-fade depth per slot.
+- `cross_slot_sinr_corr` (float64) — lag-1 coherence proxy per slot.
+
+Generation already holds the raw material: `sionna_models.py` produces
+the full 7-D CFR and `_per_re_sinr_lin` the per-RE SINR; the v2 emit adds
+a dispersion-statistics reduction next to the existing linear-mean one
+rather than replacing it (the scalar `sinr_true_db` stays, so the
+scheduler-input-integrity study remains reproducible on v2). This is the
+"Path B" that was correctly ruled out against frozen v1 and is correctly
+in scope here. Re-freeze a new short-SHA; the v1 SHA and all v1 results
+remain valid and citable.
+
+### 11.0.3 Feed-forward closes the reactive-timing half
+
+Even with the features, a purely reactive residual only *chases* a fade
+after BLER has already risen. The Foresight pre-compensation term
+`γ^ff_t = g(T̂_c, T_slot)` (Phase 11.1/11.2) anticipates it: the policy
+adapts to the fade the coherence estimate predicts for the *next* slot,
+not the one it measured in the *last*. Feed-forward and the fading-aware
+residual stack at the same `LinkAdapter` boundary
+(`ForesightAdapter` ∘ `BoundedZTLAAdapter`), so the online controller is
+sense → forecast → verify → bound → actuate, with the residual now
+*observing* the channel geometry the forecast is built from.
+
+### 11.0.4 Expected effect and falsifier
+
+The hybrid ladder's fading rung shifts from `hard_guard` back to a
+(now-observable) learned residual: on cdl_a / tdl_c / tdl_d × dynamic
+attacks the residual should move from dominated (offline BLER 0.37–0.79)
+to non-dominated, recovering goodput above quarantine the way it already
+does on AWGN. **Falsifier:** if, with the `f_ch` features and
+feed-forward both present, the residual still cannot beat `hard_guard` on
+frequency-selective fading at matched spectral efficiency, then the
+limitation is the residual *policy class* itself (not observability), and
+the hybrid ladder's quarantine fallback is the permanent answer — a clean
+negative result either way. This is the online analog of the Run-4
+attribution test.
 
 ---
 
@@ -135,12 +234,13 @@ The offline spine adapts to hardware; the discipline does not relax.
 5. Online metric tables/figures: deadline-vs-velocity, RUE Pareto, oracle-vs-real evidence delta, per-op latency, sensing-quality panel.
 6. OTA UL-DMRS dataset + labeling pipeline.
 7. `defense_metrics_online.json` + online claim-anchor gate; sim-to-online parity report.
-8. The follow-up paper.
+8. **v2 Wheatley-CSI release** carrying the three `f_ch` columns (§11.0.2) + PPO-ZT-LA retrained on the extended observation; the fading-rung ladder-shift result (dominated → non-dominated, or the negative-result falsifier of §11.0.4).
+9. The follow-up paper.
 
 ## 16. Explicit non-goals
 
 - No Sionna-RK anywhere.
 - No OTA PUCCH-path tampering / CSI-bitstream substitution / full MIMO CSI-control-channel emulation unless the hardware demonstrably supports it (reserved, explicitly scoped out otherwise).
-- No verifier/PPO retraining from scratch — weights transfer from the offline checkpoints; only evidence provenance and endpoints change.
+- No verifier retraining from scratch — verifier weights transfer from the offline checkpoints; only evidence provenance and endpoints change. (PPO-ZT-LA *is* retrained here on the extended `f_ch` observation, §11.0 — this is the point of the follow-up, and it warm-starts from the offline frozen-feature subset rather than starting cold.)
 - No live claim from any tier lacking disciplined fronthaul timing.
 - No unauthorized or non-isolated red-team activity.

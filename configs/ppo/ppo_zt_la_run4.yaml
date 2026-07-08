@@ -1,0 +1,34 @@
+# =============================================================================
+# Phase 8 Sprint 8.2 -- PPO-ZT-LA Run 4 experiment leaf
+# =============================================================================
+# YAML-only retrain surface over configs/ppo/ppo_zt_la.yaml (deep-merged
+# extends: chain). Justification, evidence, and falsification targets:
+# docs/dev/RL_OPTIMIZATION.md.
+#
+# Run 4 changes exactly one thing relative to the Run-3 canonical config:
+# pool construction. Operator-only stratification left ~9-10 training and
+# ~1 selection scenario per (channel x operator) cell, so best-checkpoint
+# selection was nearly blind to the fading x dynamic-attack strata where
+# Phase 8 (results/rq3/resilient_la_metrics.json) shows the incumbent
+# policy is net-harmful. Optimizer, duals, constraint budgets, model,
+# split plan, and ladder are untouched: if Run 4 still fails on those
+# strata, the finding is attributable to the policy class, not to
+# measurement starvation.
+#
+# The name change routes checkpoints to ppo_zt_la_run4__<variant>__seed0.*
+# so Run-3 canonical artifacts are never clobbered.
+# =============================================================================
+
+extends: ppo_zt_la.yaml
+
+name: ppo_zt_la_run4
+
+train_pool:
+  max_train_scenarios: 2048   # ~4x per-(channel x operator) gradient signal
+  max_eval_scenarios: 256     # selection can now see every stratum
+  sample_seed: 0
+  stratify_channels: true     # floor 1 scenario per (attack, channel) cell
+
+early_stop:
+  n_eval_episodes: 256        # == eval pool size (Bug 4 contract; the
+                              # driver now fail-fasts on any mismatch)
