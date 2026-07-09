@@ -2641,7 +2641,7 @@ def _render_fig_3_panel_a(
         [f"{chan_labels.get(c, c)}\nnull  {bias_strength:.0f} dB" for c in channels],
         fontsize=7.5,
     )
-    ax.set_ylabel("RUE (per Eqs. 5-7)", fontsize=8)
+    ax.set_ylabel("RUE (per Eqs. 1-3)", fontsize=8)
     ax.set_ylim(0.0, 0.60)
     ax.set_title(
         "(a) Saturated over-report: scheduling persists, OLLA goodput collapses (100% waste on CDL-A)",

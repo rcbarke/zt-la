@@ -1,5 +1,31 @@
 # FORESIGHT_ACAR_ONLINE.md — Online Blue-Team Evaluation on Aerial CUDA-Accelerated RAN
 
+> **⚠ SUPERSEDED / ARCHIVED — read `FORESIGHT_ACAR_FRAMEWORK.md` instead.**
+> This is the original **HIL-first** Foresight plan: it treats live hardware-in-
+> the-loop on Aerial CUDA-Accelerated RAN (ACAR) as the immediate vehicle, gated
+> on the full lab bring-up (PTP grandmaster + O-RAN 7.2x fronthaul + RU). That
+> ordering has been **rescoped**. `FORESIGHT_ACAR_FRAMEWORK.md` is the current
+> plan: it makes **Aerial Framework** (offline CUDA L1 + Sionna-RT shim on a
+> single accelerator, no Omniverse Nucleus, no fronthaul) the near-term T1
+> anchor, promotes the digital twin (AODT) to T2, and demotes live ACAR HIL to
+> the T3 capstone. The two theses, the cuSense evidence tap, and the
+> fading-observability lift are unchanged in substance — only *where they land
+> first* and *what each tier may claim* changed.
+>
+> **What this document is still good for.** Its **Phase 11.0** (lifting the
+> fading-observability boundary: the three missing `f_ch` features, the v2/f_ch
+> derivation from the delay–Doppler DMRS readout, the feed-forward reactive-timing
+> half, and the expected-effect/falsifier) is the detailed online-tier reference
+> that `FORESIGHT_ACAR_FRAMEWORK.md` Phase F3/F4 and its T3 rung fold in by
+> pointer. Treat everything below as **HIL-rung (T3) reference text**, not as an
+> active near-term plan; do not start new Foresight work from this file.
+>
+> **Platform-name correction (matches the Joe RUE thread).** Where this document
+> says "Deploy ACAR in the lab" as the entry point, the current plan instead
+> starts at **Aerial Framework** (offline, no Omniverse Nucleus). Aerial
+> Framework (T1, offline module runner) ≠ AODT (T2, RF twin) ≠ ACAR (T3, live
+> OTA). Only T3 emits live-timing claims.
+
 **Follow-up paper.** Separate, extensive online contribution that evolves the *Closing the Loop* dApp from an offline MVP into a live, GPU-accelerated O-RAN defense, and fuses it with sensing. Not part of the INFOCOM submission.
 
 > **Motivating result carried over from Closing the Loop (Phase 8).** The
@@ -119,6 +145,23 @@ the offline checkpoint's feature ordering; the offline weights provide a
 warm start for the frozen-feature subset.
 
 ### 11.0.2 The v2 Wheatley-CSI dataset requirement (offline retrain path)
+
+> **⚠ SUPERSEDED by the INFOCOM v1.5 regeneration.** This subsection predates
+> the decision to move the offline `f_ch` retrain path *into* the INFOCOM
+> revision. Under the current plan (`DEFENSE_PEER_REVIEW.md` §1), the
+> fading-aware `f_ch` block is a **six-scalar** feature added at **schema 1.5**
+> in the **v1.5** regeneration (not a separate "v2" release, and not three
+> columns), computed at the `compute_effective_sinr_per_slot` seam and consumed
+> by PPO-ZT-LA Run 5. The three columns below are the earlier, narrower draft of
+> that block; the authoritative definition is `DEFENSE_PEER_REVIEW.md` §1.2
+> (selectivity std, deep-fade p10, freq spread, lag-1 coherence, time-delta,
+> deep-fade count). Foresight does **not** create its own offline dataset
+> release: Phase F3 re-derives that same six-scalar vector from *real DMRS/SRS*
+> estimation (`fch_source="cusense_dmrs"`) against the v1.5 schema, tagged
+> alongside the genie `fch_source="sionna_truth"`. Read the three-column plan
+> below only as the original motivation; the offline genie retrain is INFOCOM's,
+> the real-estimation retrain is Foresight's, and both share the schema-1.5
+> six-scalar contract.
 
 Retraining PPO-ZT-LA to *use* these features offline (the clean,
 gated, reproducible path before any live claim) requires a **v2 dataset
