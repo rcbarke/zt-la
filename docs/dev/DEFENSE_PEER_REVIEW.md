@@ -15,7 +15,10 @@ follow-on plan; `FORESIGHT_ACAR_ONLINE.md` is its superseded predecessor), and
 `ADVERSARIAL_COMPETITIVE_MDP.md` (the deferred learned-adversary paper).
 
 Companion source anchors referenced throughout:
-`src/channel/sionna_models.py` (CFR generation and the scalar-SINR collapse),
+`src/channel/sionna_models.py` (PHY CFR generation and the scalar-SINR collapse
+seam `compute_effective_sinr_per_slot`; `SionnaPHYDrivenSinrSource`),
+`src/channel/sionna_rt_scenes.py` (RT CFR generation; `SionnaRTSinrSource` and
+the module-level `_rt_cache_get_or_build` -- the *second* SINR-collapse callsite),
 `src/harness/schema.py` (the versioned per-slot record),
 `src/harness/offline_runner.py` (the `SinrSource` protocol),
 `src/ppo_zt_la/env.py` (the base observation and `ObservationConfig`),
@@ -288,6 +291,48 @@ Goal: record the six-scalar `f_ch` block that the scalar-SINR collapse currently
 discards, additively and reversibly, with exact AWGN sentinels. No learner or
 data touched yet.
 
+**Load-bearing constraint -- identical telemetry across BOTH channel source
+families.** The v1 matrix is split across two source classes, and `f_ch` must be
+emitted identically regardless of which one produced a scenario:
+
+| `source_family` | Channels (v1 matrix) | Source class | Module | Reduction callsite that discards `h_freq` today |
+|---|---|---|---|---|
+| `phy` | `awgn`, `tdl_c`, `tdl_d`, `cdl_a` | `SionnaPHYDrivenSinrSource` | `src/channel/sionna_models.py` | `SionnaPHYDrivenSinrSource._regenerate` |
+| `rt` | `cdl_a_rt`, `urban_canyon_multiue`, `urban_canyon_multiue_mimo` | `SionnaRTSinrSource` | `src/channel/sionna_rt_scenes.py` | `_rt_cache_get_or_build` (module-level cache) |
+
+Three facts make this a phase-goal, not an afterthought:
+
+1. **Two discard sites, one shared reduction.** `compute_effective_sinr_per_slot`
+   is a shared pure function, but it is *called from two places* -- the PHY
+   source's `_regenerate` and the RT module's `_rt_cache_get_or_build` -- each of
+   which keeps only the `[num_slots, num_ut]` scalar and throws `h_freq` away.
+   Wiring the PHY seam alone leaves the three RT channels (the urban-canyon
+   frequency-selective geometry the whole enhancement exists to capture) emitting
+   sentinel/empty `f_ch`. Both callsites must retain and expose the block.
+2. **The RT cache is scalar-typed and shared across UEs.** `_RT_SINR_CACHE:
+   dict[..., np.ndarray]` stores the scalar SINR only, and the multi-UE RT
+   generator builds one `SionnaRTSinrSource` **per UE**. The cached value must
+   become `(sinr_2d, fch_block)` and the cache read/write/eviction updated, or
+   `f_ch` is silently absent on every cache **hit** (which is most urban-canyon
+   cells, since the path solver is amortized across attack/baseline/traffic axes).
+3. **Normalization asymmetry.** The RT callsite applies
+   `normalize_cfr_to_unit_power(h_freq, per_ue=True)` **before** the reduction;
+   the PHY callsite does not (TR 38.901 PDPs are already unit-power). For `f_ch`
+   to be *identical telemetry* (comparable selectivity / deep-fade statistics
+   across channels), it must be computed from the **same tensor that produced
+   `x_t` on that path** -- i.e. post-normalization on RT, on the raw tensor on
+   PHY. This invariant is the definition of "identical telemetry regardless of
+   source" and is asserted directly in R0.2.
+
+**Design that satisfies all three (one computation, two wirings).** Put the
+`f_ch` math in one pure function co-located with the reduction seam (either
+`compute_effective_sinr_per_slot(..., return_fch=False)` returning
+`(sinr_2d, fch_2d)` when asked, so the scalar-only default stays byte-identical,
+or a sibling `compute_fch_block(h_freq, *, mean_snr_db, ...)`), and call it from
+**both** `_regenerate` and `_rt_cache_get_or_build` on the tensor each already
+feeds to the reduction. This keeps a single computation and guarantees the
+normalization invariant for free.
+
 ### Sprint R0.1 -- Schema Block 10 + version bump + sentinel synthesis
 - **Deliverables.**
   - `src/harness/schema.py`: add Block 10 (six `f_ch` fields) to
@@ -312,50 +357,126 @@ data touched yet.
 - **DoD.** `pytest tests/unit/test_harness_schema.py tests/unit/test_manifest_schema.py`
   green; ruff clean; the 1.4-byte-identity test is present and green.
 
-### Sprint R0.2 -- `f_ch` computation at the collapse seam + `SinrSource` vector accessor
+### Sprint R0.2 -- `f_ch` computation at the shared collapse seam, wired through BOTH source families
 - **Deliverables.**
-  - `src/channel/sionna_models.py`: compute the six `f_ch` scalars from
-    `per_re_sinr` / `h_freq` **inside `compute_effective_sinr_per_slot`, before**
-    the `per_slot_lin = per_re_sinr.mean(dim=(2,3))` collapse. The scalar `x_t`
-    (the mean) is unchanged; only the additional statistics are recorded.
-  - `src/harness/offline_runner.py`: extend the `SinrSource` protocol with a
-    **sibling** vector accessor (e.g. `fch_vector(t)`) rather than changing the
-    existing `sinr_db(t)` scalar contract.
-- **Unit tests.** `tests/unit/test_sionna_models_fch.py` (new):
+  - `src/channel/sionna_models.py` (the computation, once): add the pure `f_ch`
+    computation co-located with the reduction seam. Preferred form:
+    `compute_effective_sinr_per_slot(..., return_fch: bool = False)` returns
+    `(sinr_2d, fch_2d)` when `return_fch=True` and the bare scalar otherwise, so
+    the scalar-only default is byte-identical for every existing caller;
+    equivalently, a sibling `compute_fch_block(h_freq, *, mean_snr_db, ...)`. The
+    six scalars are computed from `per_re_sinr` / `h_freq` **before** the
+    `per_slot_lin = per_re_sinr.mean(dim=(2,3))` collapse. The scalar `x_t` (the
+    mean) is unchanged.
+  - `src/channel/sionna_models.py` (PHY wiring): in
+    `SionnaPHYDrivenSinrSource._regenerate`, request the block on the same
+    `h_freq` already passed to the reduction, retain it on the source, and add a
+    `fch_vector(t)` accessor mirroring the `[idx, ue_id]` semantics of
+    `sinr_db(t)`.
+  - `src/channel/sionna_rt_scenes.py` (**RT wiring -- the second discard site;
+    this is the load-bearing addition**): change `_rt_cache_get_or_build` to
+    compute the block on the **post-`normalize_cfr_to_unit_power`** `h_freq` (the
+    exact tensor it already reduces), change the `_RT_SINR_CACHE` value type and
+    cache read/write/eviction from `np.ndarray` to a `(sinr_2d, fch_block)`
+    struct, and add the matching `fch_vector(t)` accessor to `SionnaRTSinrSource`
+    (per-UE indexing, mirroring its `sinr_db`). Do the same for the analytic
+    fallback sources in `src/harness/offline_runner.py` so every `source_family`
+    -- including `analytic` -- returns a well-defined block (sentinels for the
+    analytic surrogate).
+  - `src/harness/offline_runner.py`: extend the `SinrSource` protocol with the
+    **sibling** `fch_vector(t)` accessor (not a change to the `sinr_db(t)` scalar
+    contract). Every concrete source (`SionnaPHYDrivenSinrSource`,
+    `SionnaRTSinrSource`, `ConstantSinrSource`, `StochasticSinrSource`) satisfies
+    it.
+  - **Normalization invariant (write it into the docstring at both callsites).**
+    `f_ch` is computed from the same tensor that produced `x_t` on that path:
+    post-normalization on RT, on the raw (already unit-power) tensor on PHY. This
+    is what makes the block comparable channel-to-channel.
+- **Unit tests.** `tests/unit/test_sionna_models_fch.py` (new, PHY + shared math):
   - `test_awgn_sentinels_exact` on an AWGN CFR asserts selectivity == 0.0,
     freq_spread == 0.0, p10 == mean, `coherence_slot_corr` == 1.0,
     `n_deep_fade_subcarriers` == 0 (exact-value gates, fail-loud).
-  - `test_cdl_a_selectivity_positive` asserts a CDL-A CFR yields
+  - `test_cdl_a_phy_selectivity_positive` asserts a CDL-A **PHY** CFR yields
     `sinr_selectivity_std_db > 0` and `n_deep_fade_subcarriers > 0`.
   - `test_xt_unchanged` asserts the returned scalar `x_t` equals the pre-change
-    `mean(dim=(2,3))` value bit-for-bit on a fixed CFR fixture.
-  - `test_fch_channel_only` asserts the block is invariant to the MCS/report/attack
+    `mean(dim=(2,3))` value bit-for-bit on a fixed CFR fixture, and that the
+    `return_fch=False` default path is byte-identical to the pre-change function.
+  - `test_fch_channel_only` asserts the block is invariant to MCS/report/attack
     inputs (functions of `h_freq`/`per_re_sinr` + calibration SNR only).
-- **Acceptance criteria.** AWGN sentinels are exact; CDL-A is selective; `x_t` is
-  bit-unchanged; the block is channel-only.
-- **DoD.** New test file green; `x_t`-unchanged test present and green; ruff
-  clean.
+  - `test_phy_source_exposes_fch_vector` asserts `SionnaPHYDrivenSinrSource`
+    satisfies the extended protocol and `fch_vector(t)` indexes per-UE like
+    `sinr_db(t)`.
+  - `tests/unit/test_sionna_rt_fch.py` (new, **RT path -- the coverage the
+    old plan missed**):
+    - `test_rt_urban_canyon_selectivity_positive` asserts an **RT-sourced**
+      urban-canyon scenario yields `sinr_selectivity_std_db > 0`, populated
+      (non-sentinel) `f_ch`, and `n_deep_fade_subcarriers > 0`.
+    - `test_rt_cache_hit_preserves_fch` builds two `SionnaRTSinrSource` instances
+      in the same `(scene, rg, num_slots, seed, sinr_config, device)` partition,
+      forces a cache **hit** on the second, and asserts the block is returned
+      (not just the scalar) -- guards the scalar-typed-cache regression.
+    - `test_rt_source_exposes_fch_vector` asserts `SionnaRTSinrSource` satisfies
+      the extended protocol with correct per-UE indexing.
+  - `tests/unit/test_fch_phy_rt_parity.py` (new, **the parity gate**):
+    - `test_fch_scale_parity_phy_vs_rt` computes `f_ch` for `cdl_a` (PHY) and
+      `cdl_a_rt` (RT) at a matched calibration point and asserts the block
+      statistics are on the same scale (e.g. selectivity within a documented
+      tolerance band, both non-sentinel), proving the normalization invariant
+      holds across the source boundary rather than each path carrying a
+      different absolute reference.
+    - `test_every_source_family_returns_block` parametrizes over
+      `{phy, rt, analytic}` and asserts each returns a finite-or-sentinel
+      six-scalar block through `fch_vector`.
+- **Acceptance criteria.** The `f_ch` math is computed once and consumed by
+  **both** `_regenerate` and `_rt_cache_get_or_build`; AWGN sentinels exact;
+  CDL-A **PHY** and urban-canyon **RT** are both selective with populated blocks;
+  RT cache hits preserve the block; PHY/RT scale-parity holds at a matched point;
+  `x_t` bit-unchanged and the scalar-only default byte-identical; the block is
+  channel-only; every `source_family` returns a well-defined block.
+- **DoD.** All three new test files green (`test_sionna_models_fch.py`,
+  `test_sionna_rt_fch.py`, `test_fch_phy_rt_parity.py`); the RT cache-hit test and
+  the PHY/RT parity test are present and green; `x_t`-unchanged and
+  default-byte-identical tests present and green; ruff clean.
 
-### Sprint R0.3 -- Runner + generator wiring to stamp the columns
+### Sprint R0.3 -- Runner + generator wiring to stamp the columns (PHY and RT paths)
 - **Deliverables.**
   - `src/harness/offline_runner.py`: stamp the six columns per `(slot, ue)` from
-    the vector accessor.
+    the `fch_vector(t)` accessor, source-family-agnostic (the runner must not
+    branch on PHY vs RT -- it consumes the protocol).
   - `scripts/01_generate_wheatley_csi.py`: thread the columns into the emitted
-    shard; stamp `fch_source = "sionna_truth"` provenance so the Foresight
+    shard for **both** the PHY single-source path and the **RT multi-UE path**
+    (the per-UE `SionnaRTSinrSource` loop must stamp each UE's block into that
+    UE's record; this is the site where a PHY-only patch would silently drop RT
+    coverage). Stamp `fch_source = "sionna_truth"` provenance so the Foresight
     `cusense_dmrs` variant is a labelled sibling later.
 - **Unit tests.** `tests/integration/test_generate_smoke_fch.py` (new):
-  - `test_smoke_shard_has_fch_columns` generates a tiny N-scenario shard and
-    asserts all six columns are present, finite-or-sentinel, and
+  - `test_smoke_shard_phy_has_fch_columns` generates a tiny **PHY** (e.g.
+    `tdl_c`) shard and asserts all six columns present, finite-or-sentinel, and
     `fch_source == "sionna_truth"`.
-- **Acceptance criteria.** A small-N smoke shard generates and loads with the six
-  columns populated; provenance stamped.
-- **DoD.** Smoke integration test green; a generated smoke shard round-trips
-  under the 1.5 reader; ruff clean.
+  - `test_smoke_shard_rt_has_fch_columns` generates a tiny **RT** (urban-canyon)
+    shard and asserts all six columns present, **non-sentinel** (selectivity
+    > 0), and `fch_source == "sionna_truth"` -- this is the coverage the smoke
+    gate must include so Gate 0 cannot go green on PHY-only data.
+  - `test_smoke_shard_rt_multiue_per_ue_block` on a multi-UE RT scenario asserts
+    each UE record carries its own `f_ch` block (per-UE stamping, not a shared
+    row).
+- **Acceptance criteria.** Small-N smoke shards for **both** a PHY and an RT
+  channel generate and load with the six columns populated; RT columns are
+  non-sentinel; multi-UE RT stamps per-UE; provenance stamped.
+- **DoD.** All three smoke integration tests green; both a PHY and an RT smoke
+  shard round-trip under the 1.5 reader; ruff clean.
 
 ### Sprint R0.4 -- Gate-0 validation harness
 - **Deliverables.**
   - `scripts/infra/validate_gate0_fch.sh` (new): orchestrates R0.1-R0.3 checks
-    into one go/no-go gate.
+    into one go/no-go gate, running **both** a PHY and an RT smoke shard so the
+    gate cannot pass on PHY-only coverage.
+  - `scripts/infra/check_fch_source_coverage.py` (new): asserts that for a
+    generated smoke set, **every `source_family` in the manifest**
+    (`phy` and `rt`, and `analytic` if present) emits `f_ch`, and that at least
+    one **RT** channel's block is **non-sentinel** (selectivity > 0) -- the
+    fail-loud inverse of the AWGN exact-sentinel gate, guarding the exact regression
+    where an RT channel silently ships empty telemetry.
   - `scripts/infra/check_verifier_surface_frozen.py` (new): asserts
     `ORACLE_MEDIATED_STREAMS` and `FEATURE_STREAMS` in
     `src/verifier/features.py` are byte-unchanged from the frozen v1 set (the
@@ -363,12 +484,19 @@ data touched yet.
 - **Unit tests.** `tests/unit/test_verifier_surface_frozen.py` (new):
   - `test_oracle_streams_unchanged`, `test_feature_streams_unchanged` pin the
     exact stream tuples.
+  - `tests/unit/test_fch_source_coverage.py` (new): `test_all_source_families_emit_fch`
+    and `test_rt_channel_block_non_sentinel` exercise
+    `check_fch_source_coverage.py` on a fixture manifest.
 - **Acceptance criteria (Gate 0, must be green before any regeneration).** unit
   tests pass; schema round-trips 1.4 shards byte-identically under 1.5; AWGN
-  `f_ch` sentinels exact; a small-N smoke shard generates and loads with the new
-  columns; ruff clean; verifier feature set provably unchanged.
+  `f_ch` sentinels exact; small-N smoke shards for **both** a PHY **and** an RT
+  channel generate and load with the new columns; every `source_family` emits a
+  block and at least one RT channel is non-sentinel; PHY/RT scale-parity (R0.2)
+  green; ruff clean; verifier feature set provably unchanged.
 - **DoD.** `bash scripts/infra/validate_gate0_fch.sh` exits 0; the frozen-surface
-  test is present and green; Gate 0 recorded as passed in the sprint log.
+  test and the `f_ch`-source-coverage test are present and green; the gate log
+  records that both a PHY and an RT smoke shard were validated; Gate 0 recorded
+  as passed in the sprint log.
 
 ## Phase R1 -- Learners and configs `[SANDBOX]`
 
@@ -563,7 +691,13 @@ execution + adjudication step. Honor every go/no-go gate; do not proceed on red.
 - **Gate 1.** shard count == 28,695 (driver asserts, surfaces per-scenario FAILED
   lines); zero LFS pointer stubs; new short SHA recorded;
   `python3 scripts/infra/check_dataset.py dataset/wheatley_csi/manifests/v1/manifest.json`
-  passes.
+  passes; **`f_ch` source-family coverage on the FULL release:** run
+  `check_fch_source_coverage.py` (R0.4) over the whole manifest, not just the
+  smoke set -- every channel carries the six columns, AWGN/analytic are exact
+  sentinels, and **every RT channel (`cdl_a_rt`, `urban_canyon_multiue`,
+  `urban_canyon_multiue_mimo`) is non-sentinel on at least the selectivity and
+  deep-fade axes.** This catches a per-cell RT regression a small-N smoke shard
+  can miss.
 - **Adjudication.** Re-pin the frozen-manifest reference and `dataset/README.md`
   to the new SHA. A short count is a hard failure, not a re-pin.
 - **DoD.** 28,695 shards at one new SHA; Gate 1 green; SHA recorded in the run log
@@ -706,7 +840,7 @@ Phase R4 (paper integration + close)
 
 - **Gate 0** (before any regeneration): R0.1-R0.4 green; schema 1.4 byte-identity;
   AWGN sentinels exact; verifier surface frozen; smoke shard loads.
-- **Gate 1**: 28,695 shards, one new SHA, zero LFS stubs, dataset check passes.
+- **Gate 1**: 28,695 shards, one new SHA, zero LFS stubs, dataset check passes, full-release `f_ch` coverage (every RT channel non-sentinel).
 - **Gate 2**: ASR acceptance + vignette gates; Table II reproduced-or-adjudicated.
 - **Gate 3**: RQ2 detection medians reproduce at `theta_trust ~= 0.47`;
   HARQ-history null-or-win recorded; verifier surface still frozen.
@@ -724,9 +858,9 @@ R0.1 fixes the schema field names; only the `[HOST]` phase is strictly serial.
 
 Code (SANDBOX, coding agent):
 - [ ] R0.1 schema 1.4 -> 1.5, Block 10 (`f_ch`), sentinel synthesis, 1.4-byte-identity test.
-- [ ] R0.2 `f_ch` at the `compute_effective_sinr_per_slot` seam; `x_t` bit-unchanged; AWGN sentinels exact.
-- [ ] R0.3 runner/generator stamp columns + `fch_source="sionna_truth"`; smoke shard loads.
-- [ ] R0.4 Gate-0 harness + verifier-surface-frozen test.
+- [ ] R0.2 `f_ch` computed once at the shared seam, wired through BOTH `sionna_models.py` (PHY) and `sionna_rt_scenes.py` (RT `_rt_cache_get_or_build` + struct cache); `x_t` bit-unchanged; AWGN sentinels exact; urban-canyon RT non-sentinel; PHY/RT scale-parity + RT-cache-hit tests green; normalization invariant asserted.
+- [ ] R0.3 runner/generator stamp columns for PHY and RT (per-UE on multi-UE RT) + `fch_source="sionna_truth"`; both a PHY and an RT smoke shard load with populated (RT non-sentinel) columns.
+- [ ] R0.4 Gate-0 harness runs a PHY *and* an RT smoke shard; `check_fch_source_coverage.py` asserts every `source_family` emits `f_ch` and >=1 RT channel is non-sentinel; verifier-surface-frozen test.
 - [ ] R1.1 `ObservationConfig.include_fch`; default bit-identical to Run-4; action head untouched.
 - [ ] R1.2 `ppo_zt_la_run5.yaml` (fch + stratify_channels + n_eval_episodes=64); Run-4 preserved.
 - [ ] R1.3 DQN learner + config (item 2); same env/reward/obs; emits diagnostics schema.
@@ -737,7 +871,7 @@ Code (SANDBOX, coding agent):
 - [ ] R2.4 `make_fig_defense` six-controller contrast + Pareto; Table IV + training-diag table; anchors.
 
 Host (Ryan, is-win-14):
-- [ ] R3.1 regen 28,695 shards -> one new SHA (Gate 1).
+- [ ] R3.1 regen 28,695 shards -> one new SHA (Gate 1); full-release `f_ch` source-family coverage, every RT channel non-sentinel.
 - [ ] R3.2 ASR re-run reproduced-or-adjudicated (Gate 2).
 - [ ] R3.3 verifier re-eval frozen-feature + HARQ history ablation null-or-win (Gate 3).
 - [ ] R3.4 PPO Run 5 + DQN(+/-fch) + 78-cell eval with all KPIs; DECISION GATE resolved (Gate 4).
