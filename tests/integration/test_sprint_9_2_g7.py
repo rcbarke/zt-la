@@ -457,7 +457,11 @@ class TestSprint92ModulesImportable:
             default_rank_selection_policy_registry,
         )
 
-        assert SCHEMA_VERSION == "1.4"
+        # Sprint 9.2 shipped these extensions at schema 1.4;
+        # Revision Sprint R0.1 bumped the writer to 1.5 (additive
+        # Block 10 f_ch columns), which does not alter any 1.4-era
+        # extension asserted below. Pin the current floor.
+        assert SCHEMA_VERSION == "1.5"
         assert callable(default_rank_selection_policy_registry)
         assert set(RANK_SELECTION_POLICY_REGISTRY.values()) == {
             "ignore_report",

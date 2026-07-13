@@ -7,6 +7,9 @@ Covers:
 * Registry persistence + integer-key recovery.
 * :mod:`harness.mcs_tables` LUT correctness against TS 38.214
   Table 5.1.3.1-2 spot-checks.
+* Sprint R0.1 (schema 1.5) Block 10 ``f_ch`` extensions: version
+  bump, round-trip, pre-1.5 sentinel synthesis, and the 1.4-byte-
+  identity additive-only proof.
 
 These tests do not depend on torch / Sionna / SALAD; they only need
 ``h5py`` and ``numpy`` (both of which are in ``requirements.txt``).
@@ -14,6 +17,8 @@ These tests do not depend on torch / Sionna / SALAD; they only need
 
 from __future__ import annotations
 
+import json
+from dataclasses import fields as dataclass_fields
 from pathlib import Path
 
 import numpy as np
@@ -30,6 +35,8 @@ from harness.schema import (
     BASELINE_REGISTRY,
     CHANNEL_REGISTRY,
     DTYPE_MAP,
+    FCH_FIELDS,
+    FCH_SENTINELS,
     SCHEMA_VERSION,
     WheatleyCSIRecord,
     default_attack_label_registry,
@@ -652,3 +659,220 @@ class TestMCSTables:
         """
         assert abs(mcs_to_code_rate(20) - 682.5 / 1024.0) < 1e-12
         assert abs(mcs_to_code_rate(26) - 916.5 / 1024.0) < 1e-12
+
+
+# ---------------------------------------------------------------------------
+# Sprint R0.1 -- schema 1.5 Block 10 (f_ch) extensions
+# ---------------------------------------------------------------------------
+
+
+def _write_v14_fixture(path: Path, records: list[WheatleyCSIRecord]) -> dict[str, np.ndarray]:
+    """Write a synthetic *schema 1.4* shard: the current column set
+    minus the six Block 10 ``f_ch`` datasets, stamped
+    ``schema_version = "1.4"``.
+
+    This reproduces what the pre-R0.1 writer emitted (Block 10 did
+    not exist at 1.4, and every other column is unchanged by R0.1),
+    so the fixture is a faithful stand-in for a frozen v1.4 shard
+    without shipping a binary fixture in the repo. Returns the
+    exact column arrays written, keyed by field name, so the caller
+    can assert byte-identity after a 1.5 read.
+    """
+    import h5py  # local import, mirroring harness.schema
+
+    columns = records_to_columns(records)
+    v14_columns = {name: arr for name, arr in columns.items() if name not in FCH_FIELDS}
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with h5py.File(path, "w") as f:
+        f.attrs["schema_version"] = "1.4"
+        f.attrs["attack_label_registry"] = json.dumps(
+            {str(k): v for k, v in ATTACK_LABEL_REGISTRY.items()}
+        )
+        f.attrs["channel_registry"] = json.dumps({str(k): v for k, v in CHANNEL_REGISTRY.items()})
+        f.attrs["baseline_registry"] = json.dumps({str(k): v for k, v in BASELINE_REGISTRY.items()})
+        f.attrs["run_metadata"] = json.dumps({"fixture": "sprint_r0_1_v14"})
+        f.attrs["n_records"] = len(records)
+        vlen_str_dtype = h5py.special_dtype(vlen=str)
+        for name, arr in v14_columns.items():
+            kwargs: dict = {"data": arr}
+            if DTYPE_MAP[name].kind == "O":
+                kwargs["data"] = np.array(
+                    [str(x) if not isinstance(x, str) else x for x in arr.tolist()],
+                    dtype=object,
+                )
+                kwargs["dtype"] = vlen_str_dtype
+            f.create_dataset(name, **kwargs)
+    return v14_columns
+
+
+def _make_fch_record(slot_idx: int) -> WheatleyCSIRecord:
+    """A record with deliberately non-sentinel Block 10 values so the
+    round-trip test exercises real payloads, not defaults."""
+    base = _make_minimal_record(slot_idx)
+    return WheatleyCSIRecord(
+        **{
+            **{f.name: getattr(base, f.name) for f in dataclass_fields(WheatleyCSIRecord)},
+            "sinr_selectivity_std_db": 3.25 + 0.5 * slot_idx,
+            "sinr_deep_fade_p10_db": -2.75 + 0.25 * slot_idx,
+            "sinr_freq_spread_db": 11.5 + slot_idx,
+            "coherence_slot_corr": 0.875 - 0.01 * slot_idx,
+            "sinr_time_delta_db": -0.5 + 0.125 * slot_idx,
+            "n_deep_fade_subcarriers": 3 + slot_idx,
+        }
+    )
+
+
+class TestSchema15FchExtensions:
+    """Sprint R0.1 gates: version bump, Block 10 round-trip,
+    pre-1.5 sentinel synthesis, and the 1.4-byte-identity
+    additive-only proof."""
+
+    # -- Version bump ------------------------------------------------------
+
+    def test_schema_version_1_5(self) -> None:
+        """R0.1 bumps the schema for the six additive Block 10
+        columns; downstream sprint code keys on this value."""
+        assert SCHEMA_VERSION == "1.5"
+
+    # -- Field catalog invariants -----------------------------------------
+
+    def test_fch_fields_present_in_dtype_map(self) -> None:
+        """Every Block 10 field has a DTYPE_MAP entry, otherwise
+        records_to_columns would KeyError at write time."""
+        for name in FCH_FIELDS:
+            assert name in DTYPE_MAP, f"DTYPE_MAP missing field '{name}'"
+
+    def test_fch_field_names_frozen(self) -> None:
+        """The six names are fixed by R0.1 and referenced everywhere
+        downstream (R0.2 computation, R0.3 stamping, R0.4 gates);
+        pin them exactly so a rename fails loud here first."""
+        assert FCH_FIELDS == (
+            "sinr_selectivity_std_db",
+            "sinr_deep_fade_p10_db",
+            "sinr_freq_spread_db",
+            "coherence_slot_corr",
+            "sinr_time_delta_db",
+            "n_deep_fade_subcarriers",
+        )
+        assert set(FCH_SENTINELS) == set(FCH_FIELDS)
+
+    def test_fch_dtypes(self) -> None:
+        """Five float64 scalars plus an int32 subcarrier count."""
+        for name in FCH_FIELDS[:-1]:
+            assert DTYPE_MAP[name] == np.dtype(np.float64), name
+        assert DTYPE_MAP["n_deep_fade_subcarriers"] == np.dtype(np.int32)
+
+    def test_fch_dataclass_defaults_match_sentinels(self) -> None:
+        """A record built without Block 10 kwargs must equal the
+        documented SISO/AWGN sentinels (legacy-writer contract)."""
+        rec = _make_minimal_record(0)
+        for name, sentinel in FCH_SENTINELS.items():
+            assert getattr(rec, name) == sentinel, name
+
+    # -- Round-trip --------------------------------------------------------
+
+    def test_block10_roundtrip(self, tmp_path: Path) -> None:
+        """Writes/reads records with non-sentinel f_ch values and
+        asserts field-for-field equality through HDF5."""
+        records = [_make_fch_record(i) for i in range(8)]
+        path = tmp_path / "block10_roundtrip.h5"
+        save_trace_hdf5(path, records, compression=None)
+        loaded, metadata = load_trace_hdf5(path)
+
+        assert metadata["schema_version"] == "1.5"
+        assert len(loaded) == len(records)
+        for original, restored in zip(records, loaded, strict=True):
+            for name in FCH_FIELDS:
+                got = getattr(restored, name)
+                want = getattr(original, name)
+                msg = f"Block 10 field '{name}' did not round-trip: {want!r} -> {got!r}"
+                assert got == want, msg
+
+    # -- Pre-1.5 sentinel synthesis -----------------------------------------
+
+    def test_pre_1_5_shard_sentinel_synthesis(self, tmp_path: Path) -> None:
+        """Loading a synthetic 1.4 record (no Block 10) synthesizes
+        the six columns to the documented sentinels."""
+        records = [_make_minimal_record(i) for i in range(6)]
+        path = tmp_path / "v14_shard.h5"
+        _write_v14_fixture(path, records)
+
+        loaded, metadata = load_trace_hdf5(path)
+
+        assert metadata["schema_version"] == "1.4"
+        assert len(loaded) == len(records)
+        for restored in loaded:
+            for name, sentinel in FCH_SENTINELS.items():
+                got = getattr(restored, name)
+                msg = (
+                    f"pre-1.5 shard did not synthesize sentinel for '{name}': "
+                    f"expected {sentinel!r}, got {got!r}"
+                )
+                assert got == sentinel, msg
+
+    def test_pre_1_5_empty_shard_sentinel_synthesis(self, tmp_path: Path) -> None:
+        """The synthesis path must also handle a zero-record 1.4
+        shard (n_rows falls back to the n_records attribute)."""
+        path = tmp_path / "v14_empty.h5"
+        _write_v14_fixture(path, [])
+        loaded, metadata = load_trace_hdf5(path)
+        assert metadata["schema_version"] == "1.4"
+        assert loaded == []
+
+    # -- 1.4 byte-identity (the additive-only proof) -------------------------
+
+    def test_1_4_bytes_unchanged_under_1_5_reader(self, tmp_path: Path) -> None:
+        """A frozen 1.4 fixture round-trips byte-identically under
+        the 1.5 reader:
+
+        1. Reading the fixture does not mutate the on-disk file.
+        2. Every 1.4-era column survives a 1.5 load -> save -> load
+           cycle with its array bytes identical to what the 1.4
+           writer emitted (the six Block 10 columns are strictly
+           additive on top).
+        """
+        records = [_make_minimal_record(i) for i in range(8)]
+        fixture = tmp_path / "v14_frozen_fixture.h5"
+        written_columns = _write_v14_fixture(fixture, records)
+        fixture_bytes_before = fixture.read_bytes()
+
+        loaded, _metadata = load_trace_hdf5(fixture)
+
+        # (1) The 1.5 reader must not touch the 1.4 file.
+        assert fixture.read_bytes() == fixture_bytes_before
+
+        # (2) Column-level byte identity through the 1.5 reader.
+        loaded_columns = records_to_columns(loaded)
+        for name, original_arr in written_columns.items():
+            restored_arr = loaded_columns[name]
+            assert restored_arr.dtype == original_arr.dtype, name
+            if DTYPE_MAP[name].kind == "O":
+                # Variable-length string column: compare decoded
+                # payloads elementwise (tobytes on object arrays
+                # compares pointers, not payloads).
+                restored_strs = [str(x) for x in restored_arr.tolist()]
+                original_strs = [str(x) for x in original_arr.tolist()]
+                assert restored_strs == original_strs, name
+            else:
+                msg = f"1.4-era column '{name}' is not byte-identical under the 1.5 reader"
+                assert restored_arr.tobytes() == original_arr.tobytes(), msg
+
+        # (3) Additive-only: re-emitting under 1.5 and re-loading
+        # preserves the 1.4 columns byte-for-byte alongside the
+        # synthesized Block 10 sentinels.
+        reemitted = tmp_path / "v14_reemitted_as_15.h5"
+        save_trace_hdf5(reemitted, loaded, compression=None)
+        reloaded, remeta = load_trace_hdf5(reemitted)
+        assert remeta["schema_version"] == "1.5"
+        reloaded_columns = records_to_columns(reloaded)
+        for name, original_arr in written_columns.items():
+            if DTYPE_MAP[name].kind == "O":
+                reloaded_strs = [str(x) for x in reloaded_columns[name].tolist()]
+                original_strs = [str(x) for x in original_arr.tolist()]
+                assert reloaded_strs == original_strs, name
+            else:
+                assert reloaded_columns[name].tobytes() == original_arr.tobytes(), name
+        for name, sentinel in FCH_SENTINELS.items():
+            expected = np.asarray(sentinel, dtype=DTYPE_MAP[name])
+            assert np.all(reloaded_columns[name] == expected), name

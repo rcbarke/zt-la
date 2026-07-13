@@ -60,6 +60,8 @@ __all__ = [
     "BASELINE_REGISTRY",
     "CHANNEL_REGISTRY",
     "DTYPE_MAP",
+    "FCH_FIELDS",
+    "FCH_SENTINELS",
     "RANK_SELECTION_POLICY_REGISTRY",
     "SCHEMA_VERSION",
     "WheatleyCSIRecord",
@@ -134,7 +136,26 @@ __all__ = [
 #: views. SCHEMA_VERSION stays at ``1.4`` because the HDF5 schema
 #: is unchanged; only the manifest's per-scenario JSON record gains
 #: two optional keys.
-SCHEMA_VERSION: str = "1.4"
+#: ``1.5`` -- Revision Phase R0 Sprint R0.1 extension
+#: (``DEFENSE_PEER_REVIEW.md``). Adds Block 10: the six-scalar
+#: channel-geometry ``f_ch`` telemetry that the scalar effective-SINR
+#: collapse (``compute_effective_sinr_per_slot``) previously
+#: discarded. The six strictly additive columns are
+#: ``sinr_selectivity_std_db``, ``sinr_deep_fade_p10_db``,
+#: ``sinr_freq_spread_db``, ``coherence_slot_corr``,
+#: ``sinr_time_delta_db``, and ``n_deep_fade_subcarriers`` (names
+#: fixed here; see :data:`FCH_FIELDS`). Every field carries a
+#: SISO/AWGN sentinel default (:data:`FCH_SENTINELS`) so legacy
+#: writers remain valid, and :func:`load_trace_hdf5` synthesizes the
+#: sentinel columns on any pre-1.5 shard that omits them, mirroring
+#: the Sprint-9.2 column synthesis. The additive-only contract is
+#: pinned by the 1.4-byte-identity regression test: a frozen 1.4
+#: shard round-trips under the 1.5 reader with every 1.4-era column
+#: byte-identical. Sprint R0.1 changes the schema layer only; the
+#: ``f_ch`` computation and source wiring land in Sprint R0.2 and
+#: the runner/generator column stamping (plus the ``fch_source``
+#: provenance attribute) in Sprint R0.3.
+SCHEMA_VERSION: str = "1.5"
 
 
 #: Default attack-label integer enum. Mirrors :mod:`attacks` and the
@@ -279,6 +300,53 @@ RANK_SELECTION_POLICY_REGISTRY: dict[int, str] = {
     0: "ignore_report",
     1: "trust",
     2: "clip_to_true",
+}
+
+
+#: Block 10 ``f_ch`` field names (schema 1.5, Sprint R0.1). The
+#: names are fixed here and referenced everywhere downstream (the
+#: R0.2 computation seam, the R0.3 runner/generator stamping, the
+#: R0.4 Gate-0 coverage checks, and the R1.1 ``ObservationConfig``
+#: plumbing) -- do not rename without a schema bump. Declaration
+#: order matches the dataclass field order and therefore the
+#: on-disk HDF5 dataset order.
+FCH_FIELDS: tuple[str, ...] = (
+    "sinr_selectivity_std_db",
+    "sinr_deep_fade_p10_db",
+    "sinr_freq_spread_db",
+    "coherence_slot_corr",
+    "sinr_time_delta_db",
+    "n_deep_fade_subcarriers",
+)
+
+
+#: SISO/AWGN sentinel value per Block 10 field. These are (a) the
+#: dataclass defaults, so legacy single-UE writers that never touch
+#: Block 10 emit a well-defined flat-channel block, and (b) the
+#: values :func:`load_trace_hdf5` synthesizes for any pre-1.5 shard
+#: that omits the columns (mirroring the Sprint-9.2 synthesis).
+#:
+#: Semantics of the sentinel choice: a flat (frequency-non-selective,
+#: time-static) channel has zero per-subcarrier SINR dispersion
+#: (``sinr_selectivity_std_db = 0.0``), zero frequency spread
+#: (``sinr_freq_spread_db = 0.0``), no deep-fade subcarriers
+#: (``n_deep_fade_subcarriers = 0``), perfect slot-to-slot coherence
+#: (``coherence_slot_corr = 1.0``), and zero slot-over-slot SINR
+#: drift (``sinr_time_delta_db = 0.0``). ``sinr_deep_fade_p10_db``
+#: uses ``0.0`` as its *synthesized-absent* sentinel; on a block
+#: actually computed from an AWGN CFR (Sprint R0.2) the p10 equals
+#: the mean effective SINR ``x_t``, which is generally non-zero.
+#: Downstream sentinel detection therefore keys on
+#: ``sinr_selectivity_std_db == 0.0`` (the R0.4 coverage check's
+#: "non-sentinel" predicate is ``selectivity > 0``) and on the R0.3
+#: ``fch_source`` provenance attribute, never on the p10 value.
+FCH_SENTINELS: dict[str, float | int] = {
+    "sinr_selectivity_std_db": 0.0,
+    "sinr_deep_fade_p10_db": 0.0,
+    "sinr_freq_spread_db": 0.0,
+    "coherence_slot_corr": 1.0,
+    "sinr_time_delta_db": 0.0,
+    "n_deep_fade_subcarriers": 0,
 }
 
 
@@ -554,6 +622,57 @@ class WheatleyCSIRecord:
     applied so downstream analysis can stratify the three-way
     paired-bootstrap CI by policy."""
 
+    # -- Block 10: Revision Sprint R0.1 f_ch channel-geometry telemetry ----
+    # The six-scalar frequency-selectivity / fast-fading block that
+    # the scalar effective-SINR collapse previously discarded. Part
+    # of the channel-grounded state x_t family (computed from the
+    # same h_freq tensor that produced sinr_true_db on that source
+    # path; see the normalization invariant in Sprint R0.2), and an
+    # oracle-mediated quantity on the offline release: a deployed
+    # gNB would derive these from DMRS/SRS estimation (Foresight
+    # removes the splice). Sentinel defaults reproduce a flat
+    # channel per FCH_SENTINELS; load_trace_hdf5 synthesizes them on
+    # any pre-1.5 shard. Sprint R0.1 defines the schema only; the
+    # computation (R0.2) and stamping (R0.3) land in later sprints.
+
+    sinr_selectivity_std_db: float = 0.0
+    """Standard deviation of the per-subcarrier effective SINR
+    across the resource grid (dB) -- the frequency-selectivity
+    scalar. ``0.0`` is both the flat-channel (AWGN) value and the
+    synthesized-absent sentinel; the R0.4 coverage checks use
+    ``> 0`` as the non-sentinel predicate."""
+
+    sinr_deep_fade_p10_db: float = 0.0
+    """10th-percentile per-subcarrier effective SINR (dB) -- the
+    deep-fade floor. On a block computed from a flat (AWGN) CFR
+    this equals the mean effective SINR ``sinr_true_db``; ``0.0``
+    here is the schema-level synthesized-absent sentinel only (see
+    :data:`FCH_SENTINELS` for why sentinel detection never keys on
+    this field)."""
+
+    sinr_freq_spread_db: float = 0.0
+    """Max-minus-min spread of the per-subcarrier effective SINR
+    across the grid (dB). ``0.0`` on flat channels and on
+    synthesized pre-1.5 columns."""
+
+    coherence_slot_corr: float = 1.0
+    """Lag-1 slot-to-slot correlation of the channel frequency
+    response (dimensionless, in ``[-1, 1]``). ``1.0`` (perfect
+    coherence, static channel) is the flat/static sentinel."""
+
+    sinr_time_delta_db: float = 0.0
+    """Slot-over-slot delta of the effective SINR (dB) -- the
+    fast-fading drift scalar. ``0.0`` on the first slot of a shard,
+    on static channels, and on synthesized pre-1.5 columns."""
+
+    n_deep_fade_subcarriers: int = 0
+    """Count of subcarriers whose per-subcarrier effective SINR
+    falls below the deep-fade threshold defined at the R0.2
+    computation seam. ``0`` on flat channels and on synthesized
+    pre-1.5 columns. Stored as ``int32`` on disk: the v1 generation
+    grid has 64 subcarriers and the 273-PRB notional carrier bounds
+    any future widening comfortably below the int32 range."""
+
 
 # ---------------------------------------------------------------------------
 # Field dtype catalog
@@ -629,6 +748,18 @@ DTYPE_MAP: dict[str, np.dtype] = {
     "per_layer_sinr_db_str": np.dtype(object),
     "n_useful_layers": np.dtype(np.uint8),
     "rank_selection_policy_id": np.dtype(np.uint8),
+    # -- Revision Sprint R0.1 extension (schema 1.5) ------------------
+    # Block 10 f_ch channel-geometry telemetry. The five continuous
+    # scalars are float64 for consistency with the other per-slot dB
+    # fields; ``n_deep_fade_subcarriers`` is an int32 count (64
+    # subcarriers on the v1 generation grid; int32 leaves headroom
+    # for any future grid widening without a reader change).
+    "sinr_selectivity_std_db": np.dtype(np.float64),
+    "sinr_deep_fade_p10_db": np.dtype(np.float64),
+    "sinr_freq_spread_db": np.dtype(np.float64),
+    "coherence_slot_corr": np.dtype(np.float64),
+    "sinr_time_delta_db": np.dtype(np.float64),
+    "n_deep_fade_subcarriers": np.dtype(np.int32),
 }
 
 
@@ -870,6 +1001,24 @@ def load_trace_hdf5(
                     "n_useful_layers": 1,
                     "rank_selection_policy_id": 0,
                 }
+                # Sprint R0.1: the six Block 10 f_ch fields are new
+                # in schema 1.5. Synthesize the SISO/AWGN sentinels
+                # (FCH_SENTINELS) on any pre-1.5 shard so legacy 1.4
+                # data loads under the 1.5 reader with every 1.4-era
+                # column untouched -- the additive-only contract the
+                # 1.4-byte-identity regression test pins.
+                if name in FCH_SENTINELS:
+                    n_rows = (
+                        int(np.asarray(next(iter(columns.values()))).shape[0])
+                        if columns
+                        else int(f.attrs.get("n_records", 0))
+                    )
+                    columns[name] = np.full(
+                        n_rows,
+                        FCH_SENTINELS[name],
+                        dtype=DTYPE_MAP[name],
+                    )
+                    continue
                 if name in synth_v1_4 or name == "allocator_id":
                     n_rows = (
                         int(np.asarray(next(iter(columns.values()))).shape[0])

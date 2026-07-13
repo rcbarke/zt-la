@@ -584,14 +584,16 @@ def test_multiue_records_round_trip_through_hdf5(tmp_path: Path) -> None:
     # "1.3" (the ``allocator_id`` column); Sprint 9.2 bumped to
     # "1.4" (the five four-stage scheduler columns: scheduled_rank,
     # precoder_mismatch_db, per_layer_sinr_db_str, n_useful_layers,
-    # rank_selection_policy_id). The assertion accepts the Sprint
-    # 9.2 floor and flags any unexpected drift (a future sprint
-    # that bumps to 1.5 should update this assertion to the new
-    # floor, not relax the equality back to a substring check, so
-    # the version/column-set contract stays inspectable).
-    assert loaded_metadata["schema_version"] == "1.4", (
+    # rank_selection_policy_id); Revision Sprint R0.1 bumped to
+    # "1.5" (the six Block 10 f_ch channel-geometry columns). The
+    # assertion accepts the Sprint R0.1 floor and flags any
+    # unexpected drift (a future sprint that bumps past 1.5 should
+    # update this assertion to the new floor, not relax the
+    # equality back to a substring check, so the version/column-set
+    # contract stays inspectable).
+    assert loaded_metadata["schema_version"] == "1.5", (
         f"schema_version drift: got {loaded_metadata['schema_version']!r}, "
-        f"expected '1.4' (Sprint 9.2 four-stage scheduler columns). If a "
+        f"expected '1.5' (Sprint R0.1 Block 10 f_ch columns). If a "
         f"later sprint bumped the schema, update this assertion to the new floor."
     )
     assert int(loaded_metadata["run_metadata"]["num_ues"]) == NUM_UES
