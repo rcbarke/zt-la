@@ -35,6 +35,29 @@ arithmetic is in numpy. This is deliberate: RUE is reported per-window
 to a metrics aggregator, so a scalar return is more ergonomic than a
 0-d array.
 
+Multi-UE window-length convention
+---------------------------------
+Multi-UE shards carry **one row per (slot, UE) pair** (schema 1.2+,
+``ue_id`` column). Eq. 5's ``|W|`` is the number of *slots* in the
+window, not the number of rows: the numerator already sums the
+per-UE grants ``phi_{i,t}`` over ``i in K_t``, while the grid budget
+``N_PRB^max * N_sym`` exists once per slot. Counting rows instead of
+slots on a K-UE shard silently deflates every RUE quantity by K (the
+Phase-8 multi-UE normalization bug). ``|W|`` is therefore resolved by
+:func:`_num_slots`:
+
+1. If the window exposes ``slot_idx`` (every on-disk shard and every
+   :class:`WheatleyCSIRecord` list does), ``|W|`` is the number of
+   *unique* ``slot_idx`` values.
+2. Else, if the window exposes ``ue_id`` with more than one distinct
+   value, the window is multi-UE but slot identity is unavailable;
+   we raise rather than silently divide by an inflated row count
+   (fail-loud over silent degradation).
+3. Else, ``|W|`` falls back to the row count. This preserves the
+   legacy single-UE partial-column windows (e.g. the verifier's
+   trailing RUE-waste slices and emitter test stubs, which pass only
+   the seven resource-accounting columns).
+
 References
 ----------
 * Boccuzzi 2025: "Spectral efficiency considerations for 6G",
@@ -166,6 +189,64 @@ def _window_len(window: object) -> int:
     )
 
 
+def _optional_column(window: object, name: str) -> np.ndarray | None:
+    """Like :func:`_column` but returns ``None`` when the column is
+    absent, instead of raising. Used by :func:`_num_slots` to probe
+    for ``slot_idx`` / ``ue_id`` on partial-column windows.
+    """
+    if isinstance(window, dict):
+        if name not in window:
+            return None
+        return np.asarray(window[name])
+    if isinstance(window, list):
+        if not window or not hasattr(window[0], name):
+            return None
+        return np.asarray([getattr(r, name) for r in window])
+    raise TypeError(
+        f"RUE input must be list[WheatleyCSIRecord] or "
+        f"dict[str, np.ndarray]; got {type(window).__name__}"
+    )
+
+
+def _num_slots(window: object) -> int:
+    """Resolve Eq. 5's ``|W|`` -- the number of *slots* in the window.
+
+    See the module docstring's "Multi-UE window-length convention".
+    Multi-UE shards carry one row per (slot, UE) pair, so ``|W|`` must
+    count distinct slots, never rows; the grid budget in Eq. 5's
+    denominator exists once per slot regardless of how many UEs share
+    it.
+
+    Raises
+    ------
+    ValueError
+        If the window is detectably multi-UE (a ``ue_id`` column with
+        more than one distinct value) but carries no ``slot_idx``
+        column to recover slot identity from. Falling back to the row
+        count here would silently deflate RUE by the UE count, which
+        is exactly the bug this helper exists to prevent.
+    """
+    n_rows = _window_len(window)
+    if n_rows == 0:
+        return 0
+
+    slot_idx = _optional_column(window, "slot_idx")
+    if slot_idx is not None:
+        return int(np.unique(slot_idx).shape[0])
+
+    ue_id = _optional_column(window, "ue_id")
+    if ue_id is not None and int(np.unique(ue_id).shape[0]) > 1:
+        raise ValueError(
+            "RUE window is multi-UE (ue_id has more than one distinct "
+            "value) but has no slot_idx column; |W| cannot be recovered "
+            "from the row count without deflating RUE by the UE count. "
+            "Pass slot_idx alongside the resource-accounting columns."
+        )
+
+    # Legacy single-UE partial-column window: one row per slot.
+    return n_rows
+
+
 # ---------------------------------------------------------------------------
 # Eq. 5: Scheduled RUE
 # ---------------------------------------------------------------------------
@@ -184,11 +265,17 @@ def rue_sched(window: _WindowInput, params: RUEParams) -> float:  # type: ignore
     window should span the full TDD pattern so that ``1_DL(t)``
     averaging is meaningful.
 
+    ``|W|`` counts *slots*, not rows: on multi-UE shards (one row per
+    (slot, UE) pair) the numerator sums the per-UE grants
+    ``phi_{i,t}`` over ``i in K_t`` while the denominator's grid
+    budget ``N_PRB^max * N_sym`` is charged once per slot. See the
+    module docstring's "Multi-UE window-length convention".
+
     Parameters
     ----------
     window
         Slot-indexed records or column arrays. Empty windows return
-        ``0.0``.
+        ``0.0``. Multi-UE windows must carry ``slot_idx``.
     params
         :class:`RUEParams` for the carrier/numerology.
 
@@ -197,10 +284,11 @@ def rue_sched(window: _WindowInput, params: RUEParams) -> float:  # type: ignore
     float
         RUE in ``[0, eta_BW * eta_CP]``. Above that range almost
         always indicates an inconsistent ``num_prb`` /
-        ``num_data_symbols`` against the configured ``RUEParams``.
+        ``num_data_symbols`` against the configured ``RUEParams``,
+        or a multi-UE allocator over-scheduling past ``N_PRB^max``.
     """
-    n = _window_len(window)
-    if n == 0:
+    n_slots = _num_slots(window)
+    if n_slots == 0:
         return 0.0
 
     is_dl = _column(window, "is_dl_slot").astype(np.float64)
@@ -209,7 +297,7 @@ def rue_sched(window: _WindowInput, params: RUEParams) -> float:  # type: ignore
     code_rate = _column(window, "code_rate").astype(np.float64)
 
     numerator = float(np.sum(is_dl * num_prb * num_data * code_rate))
-    denominator = float(n * params.num_prb_max * params.num_sym)
+    denominator = float(n_slots * params.num_prb_max * params.num_sym)
 
     if denominator == 0.0:
         return 0.0
@@ -249,9 +337,12 @@ def rue_good(window: _WindowInput, params: RUEParams) -> float:  # type: ignore[
     fidelity (e.g., the Sionna SYS link-level harness landing in
     Phase 3) can replace this with a continuous ``q_t`` without
     changing the function signature.
+
+    ``|W|`` counts *slots*, not rows -- same convention as
+    :func:`rue_sched`; multi-UE windows must carry ``slot_idx``.
     """
-    n = _window_len(window)
-    if n == 0:
+    n_slots = _num_slots(window)
+    if n_slots == 0:
         return 0.0
 
     is_dl = _column(window, "is_dl_slot").astype(np.float64)
@@ -271,7 +362,7 @@ def rue_good(window: _WindowInput, params: RUEParams) -> float:  # type: ignore[
     q_t_f = q_t.astype(np.float64)
 
     numerator = float(np.sum(is_dl * q_t_f * num_prb * num_data * code_rate))
-    denominator = float(n * params.num_prb_max * params.num_sym)
+    denominator = float(n_slots * params.num_prb_max * params.num_sym)
 
     if denominator == 0.0:
         return 0.0

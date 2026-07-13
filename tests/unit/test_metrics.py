@@ -69,6 +69,7 @@ def _make_record(
     cqi_honest: int = 9,
     cqi_attacked: int = 9,
     sinr_true_db: float = 10.0,
+    ue_id: int = 0,
 ) -> WheatleyCSIRecord:
     """Build a :class:`WheatleyCSIRecord` with sensible defaults.
 
@@ -105,6 +106,7 @@ def _make_record(
         salad_sinr_estimate_db=0.0,
         urllc_packet_present=bool(urllc_packet_present),
         urllc_deadline_met=bool(urllc_deadline_met),
+        ue_id=int(ue_id),
     )
 
 
@@ -130,6 +132,45 @@ def _boccuzzi_trace() -> list[WheatleyCSIRecord]:
                 mcs=27,
                 bler_predicted=0.0,
             )
+        )
+    return records
+
+
+def _boccuzzi_trace_multiue(num_ues: int = 4) -> list[WheatleyCSIRecord]:
+    """Build the multi-UE sibling of :func:`_boccuzzi_trace`.
+
+    Same 28/40 TDD pattern, 11 data symbols, MCS 27, but the 273-PRB
+    grid is split across ``num_ues`` UEs with **one record per
+    (slot, UE) pair** -- the schema-1.2 multi-UE trace shape. The
+    per-slot PRB split sums to exactly 273 (e.g. 68+68+68+69 for 4
+    UEs), so the per-slot resource grant is identical to the
+    single-UE full-grid trace and Eq. 5 must return the *same* RUE.
+
+    This is the regression fixture for the Phase-8 multi-UE
+    normalization bug: counting rows instead of slots for ``|W|``
+    deflates this trace's RUE by ``num_ues``.
+    """
+    base = 273 // num_ues
+    prb_split = [base] * num_ues
+    prb_split[-1] += 273 - base * num_ues  # remainder onto last UE
+    assert sum(prb_split) == 273
+
+    records: list[WheatleyCSIRecord] = []
+    for t in range(40):
+        is_dl = t < 28
+        records.extend(
+            _make_record(
+                slot_idx=t,
+                is_dl_slot=is_dl,
+                decoded=True,
+                num_prb=prb_split[ue],
+                num_data_symbols=11,
+                code_rate=948.0 / 1024.0,
+                mcs=27,
+                bler_predicted=0.0,
+                ue_id=ue,
+            )
+            for ue in range(num_ues)
         )
     return records
 
@@ -212,6 +253,101 @@ class TestRUE:
         params = RUEParams.boccuzzi_example()
         assert rue_sched(records, params) == rue_sched(columns, params)
         assert rue_good(records, params) == rue_good(columns, params)
+
+    def test_multiue_rue_equals_single_ue_full_grid(self) -> None:
+        """Phase-8 multi-UE normalization regression: a K-UE trace
+        whose per-slot PRB grants sum to the same 273-PRB full-grid
+        allocation as the single-UE Boccuzzi trace must produce the
+        *identical* rue_sched / rue_good. Eq. 5's ``|W|`` counts
+        slots, so the K rows per slot change the numerator's
+        summation structure but not its total, and must not touch
+        the denominator. Before the fix, the multi-UE value was
+        exactly ``1/K`` of the single-UE value.
+        """
+        params = RUEParams.boccuzzi_example()
+        single = _boccuzzi_trace()
+        multi = _boccuzzi_trace_multiue(num_ues=4)
+
+        sched_single = rue_sched(single, params)
+        sched_multi = rue_sched(multi, params)
+        assert abs(sched_multi - sched_single) < 1e-12, (
+            f"multi-UE rue_sched must equal single-UE full-grid "
+            f"rue_sched; got {sched_multi:.6f} vs {sched_single:.6f} "
+            f"(a ~4x gap here is the row-count-as-|W| bug)."
+        )
+        assert abs(rue_good(multi, params) - rue_good(single, params)) < 1e-12
+
+    def test_multiue_and_single_ue_rue_land_in_same_range(self) -> None:
+        """Multi-UE and single-UE honest full-load RUE must land in
+        the same acceptance range -- the paper's Boccuzzi gate band
+        ``[0.38, 0.50]`` around the 47% reference. This is the
+        range-level guard requested after the Phase-8 bug: the
+        deflated multi-UE values (~0.09-0.12 at K=4) sat a factor
+        of K below the single-UE band and no gate caught it because
+        gate (a) is scoped to single-UE AWGN shards.
+        """
+        params = RUEParams.boccuzzi_example()
+        band_lo, band_hi = 0.38, 0.50
+
+        sched_single = rue_sched(_boccuzzi_trace(), params)
+        assert band_lo <= sched_single <= band_hi
+
+        # Exercise more than one UE count so the check is not
+        # accidentally K=4-specific.
+        for num_ues in (2, 4, 8):
+            sched_multi = rue_sched(_boccuzzi_trace_multiue(num_ues=num_ues), params)
+            assert band_lo <= sched_multi <= band_hi, (
+                f"num_ues={num_ues}: multi-UE rue_sched {sched_multi:.4f} "
+                f"outside the single-UE Boccuzzi band [{band_lo}, {band_hi}]."
+            )
+
+        # Dict-of-columns form must agree on the multi-UE trace too
+        # (the emitter's fast path is the one that hit the bug).
+        from harness.schema import records_to_columns
+
+        multi = _boccuzzi_trace_multiue(num_ues=4)
+        columns = records_to_columns(multi)
+        assert rue_sched(columns, params) == rue_sched(multi, params)
+        assert rue_good(columns, params) == rue_good(multi, params)
+
+    def test_multiue_window_without_slot_idx_fails_loud(self) -> None:
+        """A detectably multi-UE window (``ue_id`` with >1 distinct
+        value) that lacks ``slot_idx`` must raise rather than fall
+        back to the row count -- the silent fallback is exactly the
+        K-fold deflation the fix removes. Single-UE partial-column
+        windows (no ``slot_idx``, no ``ue_id``) keep the legacy
+        row-count behavior for the verifier's trailing slices.
+        """
+        import pytest
+
+        params = RUEParams.boccuzzi_example()
+        n_rows = 8
+        base = {
+            "is_dl_slot": np.ones(n_rows, dtype=bool),
+            "num_prb": np.full(n_rows, 68, dtype=np.float64),
+            "num_data_symbols": np.full(n_rows, 11, dtype=np.float64),
+            "code_rate": np.full(n_rows, 948.0 / 1024.0, dtype=np.float64),
+            "decoded": np.ones(n_rows, dtype=bool),
+            "urllc_packet_present": np.zeros(n_rows, dtype=bool),
+            "urllc_deadline_met": np.ones(n_rows, dtype=bool),
+        }
+
+        multi_no_slot = dict(base)
+        multi_no_slot["ue_id"] = np.tile(np.arange(4), 2)
+        with pytest.raises(ValueError, match="slot_idx"):
+            rue_sched(multi_no_slot, params)
+        with pytest.raises(ValueError, match="slot_idx"):
+            rue_good(multi_no_slot, params)
+
+        # Legacy single-UE partial-column window: unchanged fallback.
+        legacy = rue_sched(base, params)
+        assert legacy > 0.0
+
+        # Same rows with slot_idx present: |W| = 2 slots, not 8 rows.
+        multi_with_slot = dict(multi_no_slot)
+        multi_with_slot["slot_idx"] = np.repeat(np.arange(2), 4)
+        fixed = rue_sched(multi_with_slot, params)
+        assert abs(fixed - 4.0 * legacy) < 1e-12
 
 
 # ---------------------------------------------------------------------------
