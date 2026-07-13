@@ -36,7 +36,7 @@ References
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
@@ -46,6 +46,7 @@ from channel.sionna_models import (
     PhyDrivenSinrConfig,
     _seed_sionna,
     compute_effective_sinr_per_slot,
+    compute_fch_block,
     normalize_cfr_to_unit_power,
     subcarrier_frequencies_for_grid,
 )
@@ -108,7 +109,28 @@ __all__ = [
 # under joblib's stochastic scheduling order and the savings are
 # already in the ~10x range against the no-cache baseline.
 
-_RT_SINR_CACHE: dict[tuple[Any, ...], np.ndarray] = {}
+
+class _RTCacheEntry(NamedTuple):
+    """Value type of the shared RT cache (Sprint R0.2).
+
+    Sprint R0.2 widened the cached value from the bare
+    ``[num_slots, num_ut]`` scalar-SINR array to this struct so the
+    ``f_ch`` channel-geometry block survives cache **hits** -- most
+    urban-canyon cells are hits because the path solver is amortized
+    across attack/baseline/traffic axes, so a scalar-typed cache
+    would silently drop the block on exactly the frequency-selective
+    channels the enhancement exists to capture.
+    """
+
+    sinr_db_2d: np.ndarray
+    """Per-slot per-UE effective SINR (dB), shape [num_slots, num_ut]."""
+
+    fch_3d: np.ndarray
+    """f_ch block, shape [num_slots, num_ut, FCH_BLOCK_SIZE], ordered
+    by ``channel.sionna_models.FCH_BLOCK_FIELDS``."""
+
+
+_RT_SINR_CACHE: dict[tuple[Any, ...], _RTCacheEntry] = {}
 _RT_SINR_CACHE_ORDER: list[tuple[Any, ...]] = []
 _RT_SINR_CACHE_MAXLEN: int = 64
 _RT_PATH_SOLVER_CALL_COUNT: int = 0
@@ -215,14 +237,27 @@ def _rt_cache_get_or_build(
     seed: int,
     sinr_config: PhyDrivenSinrConfig,
     device: str | None,
-) -> np.ndarray:
-    """Return the cached ``[num_slots, num_ut]`` SINR array or build it.
+) -> _RTCacheEntry:
+    """Return the cached ``(sinr_db_2d, fch_3d)`` entry or build it.
 
-    Cache miss: invoke :func:`generate_rt_cfr` once, reduce to the
-    per-slot per-UE array, and store. Cache hit: return the stored
-    array directly. The returned array is the *cached* object -- the
-    caller must not mutate it. SionnaRTSinrSource only ever reads
-    via ``arr[idx, ue_id]``, so this contract is safe in practice.
+    Cache miss: invoke :func:`generate_rt_cfr` once, normalize,
+    reduce to the per-slot per-UE scalar array, compute the ``f_ch``
+    block from the same normalized tensor, and store both. Cache
+    hit: return the stored entry directly -- the block is part of
+    the cached value, so hits preserve it (Sprint R0.2). The
+    returned arrays are the *cached* objects -- the caller must not
+    mutate them. SionnaRTSinrSource only ever reads via
+    ``arr[idx, ue_id]`` / copies out of ``fch_3d``, so this contract
+    is safe in practice.
+
+    Sprint R0.2 normalization invariant: the block is computed on
+    the **post-``normalize_cfr_to_unit_power(per_ue=True)``** tensor
+    -- the exact tensor the scalar reduction already consumes on
+    this path. (The PHY callsite computes it on the raw tensor,
+    which TR 38.901 already unit-power normalizes.) This is what
+    makes ``f_ch`` identical telemetry across the two source
+    families rather than each path carrying a different absolute
+    power reference.
     """
     global _RT_PATH_SOLVER_CALL_COUNT, _RT_PATH_SOLVER_HIT_COUNT
 
@@ -275,13 +310,25 @@ def _rt_cache_get_or_build(
         eesm_table_index=int(sinr_config.eesm_table_index),
         eps_db=float(sinr_config.eps_db),
     )
+    # Sprint R0.2: the f_ch block, computed from the SAME
+    # post-normalization tensor the scalar reduction consumed (the
+    # normalization invariant). Called directly (not through the
+    # ``return_fch`` kwarg) so the cache tests that stub
+    # ``compute_effective_sinr_per_slot`` keep their scalar-only
+    # fake, and the block is still real-computed from the tensor.
+    fch_3d = compute_fch_block(
+        h_freq,
+        mean_snr_db=float(sinr_config.mean_snr_db),
+        eps_db=float(sinr_config.eps_db),
+    )
+    entry = _RTCacheEntry(sinr_db_2d=cache_2d, fch_3d=fch_3d)
 
-    _RT_SINR_CACHE[key] = cache_2d
+    _RT_SINR_CACHE[key] = entry
     _RT_SINR_CACHE_ORDER.append(key)
     if len(_RT_SINR_CACHE_ORDER) > _RT_SINR_CACHE_MAXLEN:
         oldest = _RT_SINR_CACHE_ORDER.pop(0)
         _RT_SINR_CACHE.pop(oldest, None)
-    return cache_2d
+    return entry
 
 
 # ---------------------------------------------------------------------------
@@ -1240,6 +1287,7 @@ class SionnaRTSinrSource:
     ue_id: int = 0
     device: str | None = None
     _sinr_db_cache: np.ndarray = field(init=False, default=None)  # type: ignore[assignment]
+    _fch_cache: np.ndarray = field(init=False, default=None)  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
         if self.num_slots < 1:
@@ -1252,7 +1300,7 @@ class SionnaRTSinrSource:
         self._regenerate(int(self.seed))
 
     def _regenerate(self, seed: int) -> None:
-        """Run :func:`generate_rt_cfr` and refresh the SINR cache.
+        """Run :func:`generate_rt_cfr` and refresh the SINR + f_ch caches.
 
         Phase 3 Sprint 5: this method is now backed by the
         process-local shared cache (:func:`_rt_cache_get_or_build`).
@@ -1264,8 +1312,14 @@ class SionnaRTSinrSource:
         solver does not see. ``docs/reproducing_results.md`` Sec. 3.1
         calls out this property: "path solver runs once per source,
         not per slot."
+
+        Sprint R0.2: the cached value is now the
+        ``(sinr_db_2d, fch_3d)`` struct, so a cache **hit** returns
+        the ``f_ch`` block alongside the scalar -- the multi-UE RT
+        generator builds one source per UE against the same
+        partition key, and every UE after the first is a hit.
         """
-        self._sinr_db_cache = _rt_cache_get_or_build(
+        entry = _rt_cache_get_or_build(
             scene_config=self.scene_config,
             resource_grid=self.resource_grid,
             num_slots=int(self.num_slots),
@@ -1273,11 +1327,25 @@ class SionnaRTSinrSource:
             sinr_config=self.sinr_config,
             device=self.device,
         )
+        self._sinr_db_cache = entry.sinr_db_2d
+        self._fch_cache = entry.fch_3d
 
     def sinr_db(self, t: int) -> float:
         """Return the cached per-slot effective SINR (dB) for ``ue_id``."""
         idx = int(t) % int(self.num_slots)
         return float(self._sinr_db_cache[idx, int(self.ue_id)])
+
+    def fch_vector(self, t: int) -> np.ndarray:
+        """Return the cached f_ch block for ``ue_id`` at slot ``t``.
+
+        Sprint R0.2 sibling accessor to :meth:`sinr_db`, mirroring
+        its ``[idx, ue_id]`` cache indexing (including the defensive
+        modulo wrap). Returns a fresh ``(FCH_BLOCK_SIZE,)`` float64
+        copy in ``channel.sionna_models.FCH_BLOCK_FIELDS`` order so
+        callers cannot mutate the shared cache entry.
+        """
+        idx = int(t) % int(self.num_slots)
+        return np.asarray(self._fch_cache[idx, int(self.ue_id), :], dtype=np.float64).copy()
 
     def reset(self, seed: int | None = None) -> None:
         """Re-run the path solver and refresh the SINR cache.

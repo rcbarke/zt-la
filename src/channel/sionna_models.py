@@ -58,6 +58,9 @@ if TYPE_CHECKING:  # pragma: no cover - type-check-only imports
 __all__ = [
     "CANONICAL_CFR_NDIM",
     "CFR_SHAPE_DOC",
+    "FCH_BLOCK_FIELDS",
+    "FCH_BLOCK_SIZE",
+    "FCH_DEEP_FADE_THRESH_DB",
     "AWGNConfig",
     "CDLConfig",
     "ChannelConfig",
@@ -65,6 +68,8 @@ __all__ = [
     "SionnaPHYDrivenSinrSource",
     "TDLConfig",
     "compute_effective_sinr_per_slot",
+    "compute_fch_block",
+    "fch_sentinel_block",
     "generate_cfr",
     "normalize_cfr_to_unit_power",
     "subcarrier_frequencies_for_grid",
@@ -84,6 +89,76 @@ CFR_SHAPE_DOC: str = (
 #: Number of dimensions of a canonical CFR tensor. Used by the smoke
 #: tests as a structural invariant.
 CANONICAL_CFR_NDIM: int = 7
+
+
+# ---------------------------------------------------------------------------
+# f_ch channel-geometry block (Revision Sprint R0.2)
+# ---------------------------------------------------------------------------
+#
+# The six-scalar frequency-selectivity / fast-fading block that the
+# scalar effective-SINR collapse (``per_re_sinr.mean(dim=(2, 3))``)
+# previously discarded. The block is computed once, by the pure
+# function :func:`compute_fch_block` co-located with the reduction
+# seam, and consumed by BOTH source families:
+#
+# * PHY -- :meth:`SionnaPHYDrivenSinrSource._regenerate` (this module)
+#   via ``compute_effective_sinr_per_slot(..., return_fch=True)``.
+# * RT  -- ``sionna_rt_scenes._rt_cache_get_or_build`` via a direct
+#   :func:`compute_fch_block` call on the post-normalization tensor.
+#
+# Layering note: the field names below intentionally duplicate
+# ``harness.schema.FCH_FIELDS`` rather than importing them. The
+# ``channel`` package sits *below* ``harness`` in the dependency
+# graph (``harness.offline_runner`` imports ``channel`` consumers,
+# never the reverse), so importing ``harness.schema`` here would
+# invert the layering. The duplication is pinned by a fail-loud
+# cross-check test (``tests/unit/test_sionna_models_fch.py::
+# test_fch_field_order_matches_schema``) so the two declarations
+# cannot silently drift.
+
+#: Field order of the f_ch block, matching ``harness.schema.FCH_FIELDS``
+#: (schema 1.5, Sprint R0.1) exactly. Index ``i`` of the last axis of
+#: :func:`compute_fch_block`'s output corresponds to
+#: ``FCH_BLOCK_FIELDS[i]``.
+FCH_BLOCK_FIELDS: tuple[str, ...] = (
+    "sinr_selectivity_std_db",
+    "sinr_deep_fade_p10_db",
+    "sinr_freq_spread_db",
+    "coherence_slot_corr",
+    "sinr_time_delta_db",
+    "n_deep_fade_subcarriers",
+)
+
+#: Number of scalars in the f_ch block.
+FCH_BLOCK_SIZE: int = len(FCH_BLOCK_FIELDS)
+
+#: Deep-fade threshold (dB). A subcarrier is counted as a deep fade
+#: when its per-subcarrier effective SINR sits more than this many dB
+#: below the slot's mean effective SINR ``x_t``. 10 dB is a standard
+#: deep-fade criterion for Rayleigh-faded subcarriers (roughly the
+#: p10 of an exponential ``|h|^2`` distribution) and guarantees the
+#: AWGN flat channel counts exactly zero deep fades.
+FCH_DEEP_FADE_THRESH_DB: float = 10.0
+
+#: Flat-channel sentinel values in :data:`FCH_BLOCK_FIELDS` order.
+#: Mirrors ``harness.schema.FCH_SENTINELS`` (same cross-check test):
+#: zero selectivity, absent p10, zero spread, perfect slot-to-slot
+#: coherence, zero SINR drift, zero deep-fade subcarriers.
+_FCH_SENTINEL_VALUES: tuple[float, ...] = (0.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+
+
+def fch_sentinel_block() -> np.ndarray:
+    """Return a fresh flat-channel sentinel f_ch vector.
+
+    Shape ``(FCH_BLOCK_SIZE,)`` float64 in :data:`FCH_BLOCK_FIELDS`
+    order. Used by the analytic fallback sources
+    (``harness.offline_runner.ConstantSinrSource`` /
+    ``StochasticSinrSource``), which have no CFR tensor to compute a
+    real block from, so that every ``source_family`` -- including
+    ``analytic`` -- returns a well-defined block through the
+    ``fch_vector(t)`` accessor.
+    """
+    return np.asarray(_FCH_SENTINEL_VALUES, dtype=np.float64).copy()
 
 
 # ---------------------------------------------------------------------------
@@ -886,6 +961,163 @@ def normalize_cfr_to_unit_power(h_freq: torch.Tensor, *, per_ue: bool = False) -
     return _result(_h * scale)
 
 
+def compute_fch_block(
+    h_freq: torch.Tensor,
+    *,
+    mean_snr_db: float,
+    eps_db: float = -60.0,
+    deep_fade_thresh_db: float = FCH_DEEP_FADE_THRESH_DB,
+) -> np.ndarray:
+    """Compute the six-scalar ``f_ch`` channel-geometry block (Sprint R0.2).
+
+    This is the single computation site for the frequency-selectivity
+    / fast-fading telemetry that the scalar effective-SINR collapse
+    discards. It is a pure function of the CFR tensor and the
+    calibration SNR only -- no MCS, report, or attack input enters --
+    so the block is a *channel-only* property, exactly like ``x_t``.
+
+    **Normalization invariant (load-bearing).** ``f_ch`` must be
+    computed from the same tensor that produced ``x_t`` on that
+    source path: the raw (already unit-power, TR 38.901) tensor on
+    the PHY path (``SionnaPHYDrivenSinrSource._regenerate``), and the
+    post-``normalize_cfr_to_unit_power(..., per_ue=True)`` tensor on
+    the RT path (``sionna_rt_scenes._rt_cache_get_or_build``). This
+    is what makes the block *identical telemetry* -- comparable
+    selectivity / deep-fade statistics -- channel-to-channel across
+    the two source families. Callers own this invariant; both
+    callsites restate it in their docstrings.
+
+    Per-(slot, UE) semantics of the six scalars, in
+    :data:`FCH_BLOCK_FIELDS` order. Let ``sc_db[t, u, k]`` be the
+    per-subcarrier effective SINR (dB): the per-RE SINR averaged over
+    OFDM symbols (the time axis inside a slot) at subcarrier ``k``,
+    floored at ``eps_db`` exactly like the scalar path. Let
+    ``x_db[t, u]`` be the slot's mean effective SINR (the same
+    ``mean(dim=(2, 3))`` collapse the scalar path emits).
+
+    1. ``sinr_selectivity_std_db`` -- population standard deviation
+       of ``sc_db`` across subcarriers. ``0.0`` on a flat channel.
+    2. ``sinr_deep_fade_p10_db`` -- 10th percentile of ``sc_db``
+       across subcarriers (linear interpolation). On a flat channel
+       this equals the common per-subcarrier SINR exactly, which
+       matches the mean effective SINR ``x_t`` up to the float32
+       accumulation order of the scalar collapse (the scalar path
+       sums 896 resource elements jointly; the per-subcarrier path
+       sums 14 symbols per subcarrier -- a one-ulp difference the
+       frozen ``x_t`` contract forbids removing).
+    3. ``sinr_freq_spread_db`` -- max-minus-min spread of ``sc_db``
+       across subcarriers. ``0.0`` on a flat channel.
+    4. ``coherence_slot_corr`` -- Pearson correlation between the
+       ``sc_db`` vectors at slot ``t`` and ``t - 1`` (a CFR-magnitude
+       coherence proxy, dimensionless in ``[-1, 1]``). Defined as
+       ``1.0`` on slot 0 and whenever either slot's vector has zero
+       variance (a flat channel is perfectly coherent with itself).
+    5. ``sinr_time_delta_db`` -- ``x_db[t] - x_db[t - 1]``; ``0.0``
+       on slot 0.
+    6. ``n_deep_fade_subcarriers`` -- count of subcarriers with
+       ``sc_db < x_db - deep_fade_thresh_db``. Stored as a float in
+       the returned array; the schema records it as an integer.
+
+    Exact AWGN sentinels: on a unit flat CFR every subcarrier's SINR
+    is identical, so the block evaluates to exactly
+    ``(0.0, p10, 0.0, 1.0, 0.0, 0)`` with ``p10`` the common
+    per-subcarrier SINR (== ``x_t`` up to the accumulation-order ulp
+    above) -- the fail-loud gate ``test_awgn_sentinels_exact`` pins
+    this.
+
+    Parameters
+    ----------
+    h_freq
+        CFR with the canonical 7-D layout (:data:`CFR_SHAPE_DOC`).
+        Accepts a ``torch.Tensor`` or ``numpy.ndarray``, complex or
+        real dtype (the RT cache tests stub ``generate_rt_cfr`` with
+        real-valued numpy fakes).
+    mean_snr_db
+        Reference SNR (dB) the source is calibrated to; the same
+        value the scalar reduction consumes.
+    eps_db
+        Lower clamp for the dB conversion, mirroring
+        :func:`compute_effective_sinr_per_slot`.
+    deep_fade_thresh_db
+        Deep-fade criterion in dB below the slot mean. Defaults to
+        :data:`FCH_DEEP_FADE_THRESH_DB`.
+
+    Returns
+    -------
+    np.ndarray
+        Shape ``[num_slots, num_ut, FCH_BLOCK_SIZE]`` float64, last
+        axis ordered by :data:`FCH_BLOCK_FIELDS`.
+    """
+    import numpy as _np
+    import torch as _torch
+
+    _h = _torch.as_tensor(h_freq) if isinstance(h_freq, _np.ndarray) else h_freq
+    if _h.dim() != CANONICAL_CFR_NDIM:
+        raise ValueError(
+            f"compute_fch_block expects a {CANONICAL_CFR_NDIM}-D CFR with "
+            f"layout {CFR_SHAPE_DOC}; got {_h.dim()}-D shape {tuple(_h.shape)}."
+        )
+
+    mean_snr_lin = float(10.0 ** (float(mean_snr_db) / 10.0))
+    # Mirror _per_re_sinr_lin exactly for complex CFRs (bitwise parity
+    # with the scalar x_t path); real-dtype fakes take the |h|^2 =
+    # h^2 branch.
+    abs_sq = (_h.real.square() + _h.imag.square()) if _h.is_complex() else _h.square()
+    # Collapse antenna axes (ut_ant=2, bs=3, bs_ant=4) exactly like
+    # the scalar path; per_re shape [num_slots, num_ut, sym, sc].
+    per_re = abs_sq.mean(dim=(2, 3, 4)) * mean_snr_lin
+
+    floor = float(10.0 ** (float(eps_db) / 10.0))
+    # Slot-mean effective SINR: the identical clamp + 10*log10 idiom
+    # the scalar path applies, in the tensor's native dtype, so a
+    # flat channel's per-subcarrier SINR matches x_t bit-for-bit.
+    per_slot_lin = _torch.clamp(per_re.mean(dim=(2, 3)), min=floor)
+    x_db = (10.0 * _torch.log10(per_slot_lin)).cpu().numpy().astype(_np.float64)
+    # Per-subcarrier effective SINR: average over OFDM symbols only.
+    per_sc_lin = _torch.clamp(per_re.mean(dim=2), min=floor)
+    sc_db = (10.0 * _torch.log10(per_sc_lin)).cpu().numpy().astype(_np.float64)
+
+    num_slots, num_ut, _num_sc = sc_db.shape
+
+    selectivity = sc_db.std(axis=2)
+    deep_fade_p10 = _np.percentile(sc_db, 10.0, axis=2)
+    freq_spread = sc_db.max(axis=2) - sc_db.min(axis=2)
+    n_deep_fade = (sc_db < (x_db[:, :, None] - float(deep_fade_thresh_db))).sum(axis=2)
+
+    time_delta = _np.zeros((num_slots, num_ut), dtype=_np.float64)
+    if num_slots > 1:
+        time_delta[1:, :] = x_db[1:, :] - x_db[:-1, :]
+
+    # Lag-1 Pearson correlation of the per-subcarrier SINR pattern.
+    # Vectorized over (slot, ue); degenerate (zero-variance) slots
+    # are defined as perfectly coherent (1.0) -- the flat-channel
+    # convention that makes the AWGN sentinel exact.
+    slot_corr = _np.ones((num_slots, num_ut), dtype=_np.float64)
+    if num_slots > 1:
+        a = sc_db[1:, :, :]
+        b = sc_db[:-1, :, :]
+        a_c = a - a.mean(axis=2, keepdims=True)
+        b_c = b - b.mean(axis=2, keepdims=True)
+        cov = (a_c * b_c).sum(axis=2)
+        denom = _np.sqrt((a_c * a_c).sum(axis=2) * (b_c * b_c).sum(axis=2))
+        with _np.errstate(invalid="ignore", divide="ignore"):
+            corr = _np.where(denom > 0.0, cov / _np.where(denom > 0.0, denom, 1.0), 1.0)
+        slot_corr[1:, :] = _np.clip(corr, -1.0, 1.0)
+
+    block = _np.stack(
+        [
+            selectivity,
+            deep_fade_p10,
+            freq_spread,
+            slot_corr,
+            time_delta,
+            n_deep_fade.astype(_np.float64),
+        ],
+        axis=2,
+    )
+    return block.astype(_np.float64)
+
+
 def compute_effective_sinr_per_slot(
     h_freq: torch.Tensor,
     *,
@@ -894,7 +1126,8 @@ def compute_effective_sinr_per_slot(
     eesm_reference_mcs: int = 14,
     eesm_table_index: int = 1,
     eps_db: float = -60.0,
-) -> np.ndarray:
+    return_fch: bool = False,
+) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     """Reduce a 7-D ``h_freq`` to a per-slot effective SINR (dB).
 
     Implements the SYS-meets-RT tutorial's "compute_effective_sinr"
@@ -920,12 +1153,23 @@ def compute_effective_sinr_per_slot(
     eps_db
         Lower clamp for the dB conversion when the linear average
         underflows to zero.
+    return_fch
+        Sprint R0.2. When ``True``, also compute the six-scalar
+        ``f_ch`` channel-geometry block via :func:`compute_fch_block`
+        on the same tensor and return the pair
+        ``(sinr_2d, fch_3d)``. The default (``False``) path is
+        byte-identical to the pre-R0.2 function -- the scalar-only
+        code below is untouched and the block computation never runs.
 
     Returns
     -------
-    np.ndarray
-        Shape ``[num_slots, num_ut]`` of per-slot per-UE effective
-        SINR in dB.
+    np.ndarray or tuple[np.ndarray, np.ndarray]
+        With ``return_fch=False`` (default): shape
+        ``[num_slots, num_ut]`` of per-slot per-UE effective SINR in
+        dB. With ``return_fch=True``: the pair ``(sinr_2d, fch_3d)``
+        where ``fch_3d`` has shape
+        ``[num_slots, num_ut, FCH_BLOCK_SIZE]`` ordered by
+        :data:`FCH_BLOCK_FIELDS`.
     """
     import numpy as _np
     import torch as _torch
@@ -936,6 +1180,25 @@ def compute_effective_sinr_per_slot(
             f"CFR with layout {CFR_SHAPE_DOC}; got {h_freq.dim()}-D shape "
             f"{tuple(h_freq.shape)}."
         )
+
+    if return_fch:
+        # Compute the scalar exactly as the default path would (a
+        # recursive call with return_fch=False exercises the very
+        # same code), then attach the block. The block is a function
+        # of (h_freq, mean_snr_db, eps_db) only -- reduction and the
+        # EESM knobs never enter, which keeps f_ch a channel-only
+        # property regardless of the scalar reduction in use.
+        sinr_2d = compute_effective_sinr_per_slot(
+            h_freq,
+            mean_snr_db=mean_snr_db,
+            reduction=reduction,
+            eesm_reference_mcs=eesm_reference_mcs,
+            eesm_table_index=eesm_table_index,
+            eps_db=eps_db,
+            return_fch=False,
+        )
+        fch_3d = compute_fch_block(h_freq, mean_snr_db=mean_snr_db, eps_db=eps_db)
+        return sinr_2d, fch_3d
 
     mean_snr_lin = float(10.0 ** (float(mean_snr_db) / 10.0))
     # per_re_sinr shape: [num_slots, num_ut, num_ofdm_symbols, num_subcarriers]
@@ -1057,6 +1320,7 @@ class SionnaPHYDrivenSinrSource:
     ue_id: int = 0
     device: str | None = None
     _sinr_db_cache: np.ndarray = field(init=False, default=None)  # type: ignore[assignment]
+    _fch_cache: np.ndarray = field(init=False, default=None)  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
         if self.num_slots < 1:
@@ -1069,7 +1333,19 @@ class SionnaPHYDrivenSinrSource:
         self._regenerate(int(self.seed))
 
     def _regenerate(self, seed: int) -> None:
-        """Run ``generate_cfr`` and refresh the per-slot SINR cache."""
+        """Run ``generate_cfr`` and refresh the SINR + f_ch caches.
+
+        Sprint R0.2 normalization invariant: the PHY-driven channels
+        (AWGN, TDL, CDL) are unit-power by TR 38.901 construction, so
+        the ``f_ch`` block is computed on the *raw* ``h_freq`` -- the
+        exact tensor the scalar ``x_t`` reduction consumes on this
+        path. (The RT callsite computes the block on its
+        post-``normalize_cfr_to_unit_power`` tensor for the same
+        reason; see ``sionna_rt_scenes._rt_cache_get_or_build``.)
+        The scalar cache remains bit-identical to the pre-R0.2
+        pipeline: ``return_fch=True`` computes the scalar through the
+        unchanged default code path.
+        """
         h_freq = generate_cfr(
             self.channel_config,
             num_slots=int(self.num_slots),
@@ -1077,21 +1353,35 @@ class SionnaPHYDrivenSinrSource:
             seed=int(seed),
             device=self.device,
         )
-        # cache shape: [num_slots, num_ut]
-        cache_2d = compute_effective_sinr_per_slot(
+        # cache shapes: [num_slots, num_ut] and [num_slots, num_ut, 6]
+        cache_2d, fch_3d = compute_effective_sinr_per_slot(
             h_freq,
             mean_snr_db=float(self.sinr_config.mean_snr_db),
             reduction=str(self.sinr_config.reduction),
             eesm_reference_mcs=int(self.sinr_config.eesm_reference_mcs),
             eesm_table_index=int(self.sinr_config.eesm_table_index),
             eps_db=float(self.sinr_config.eps_db),
+            return_fch=True,
         )
         self._sinr_db_cache = cache_2d
+        self._fch_cache = fch_3d
 
     def sinr_db(self, t: int) -> float:
         """Return the cached per-slot effective SINR (dB) for ``ue_id``."""
         idx = int(t) % int(self.num_slots)
         return float(self._sinr_db_cache[idx, int(self.ue_id)])
+
+    def fch_vector(self, t: int) -> np.ndarray:
+        """Return the cached f_ch block for ``ue_id`` at slot ``t``.
+
+        Sprint R0.2 sibling accessor to :meth:`sinr_db`, mirroring
+        its ``[idx, ue_id]`` cache indexing (including the defensive
+        modulo wrap). Returns a fresh ``(FCH_BLOCK_SIZE,)`` float64
+        copy in :data:`FCH_BLOCK_FIELDS` order so callers cannot
+        mutate the cache.
+        """
+        idx = int(t) % int(self.num_slots)
+        return np.asarray(self._fch_cache[idx, int(self.ue_id), :], dtype=np.float64).copy()
 
     def reset(self, seed: int | None = None) -> None:
         """Re-run the channel and refresh the SINR cache.

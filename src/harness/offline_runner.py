@@ -60,6 +60,8 @@ from harness.schema import (
     ATTACK_LABEL_REGISTRY,
     BASELINE_REGISTRY,
     CHANNEL_REGISTRY,
+    FCH_FIELDS,
+    FCH_SENTINELS,
     RANK_SELECTION_POLICY_REGISTRY,
     WheatleyCSIRecord,
 )
@@ -97,6 +99,23 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 
+#: Sprint R0.2 -- the flat-channel/analytic sentinel f_ch block in
+#: ``FCH_FIELDS`` order, built once from the schema-owned sentinel
+#: catalog so the runner and the schema cannot drift. Analytic
+#: surrogate sources have no CFR tensor to compute a real block from;
+#: they return a copy of this vector so every ``source_family`` --
+#: including ``analytic`` -- satisfies the extended
+#: :class:`SinrSource` protocol with a well-defined block.
+_FCH_SENTINEL_BLOCK: np.ndarray = np.asarray(
+    [float(FCH_SENTINELS[name]) for name in FCH_FIELDS], dtype=np.float64
+)
+
+
+def _fch_sentinel_vector() -> np.ndarray:
+    """Return a fresh copy of the sentinel f_ch block."""
+    return _FCH_SENTINEL_BLOCK.copy()
+
+
 @runtime_checkable
 class SinrSource(Protocol):
     """Per-slot true effective SINR ``x_t``.
@@ -104,6 +123,15 @@ class SinrSource(Protocol):
     Sprint 5 supplies analytic sources keyed by a channel name. A
     Sprint 6+ PHY-driven source can be slotted in by exposing the
     same single-method contract.
+
+    Sprint R0.2 extends the protocol with the **sibling**
+    :meth:`fch_vector` accessor (the ``sinr_db(t)`` scalar contract
+    is unchanged): every concrete source returns the six-scalar
+    ``f_ch`` channel-geometry block for slot ``t``, in
+    ``harness.schema.FCH_FIELDS`` order. Sources computed from a
+    real CFR tensor (``SionnaPHYDrivenSinrSource``,
+    ``SionnaRTSinrSource``) return the measured block; analytic
+    surrogates return the flat-channel sentinel block.
     """
 
     def sinr_db(self, t: int) -> float:
@@ -112,6 +140,14 @@ class SinrSource(Protocol):
     def reset(self, seed: int | None = None) -> None:
         """Re-pin the source's RNG to ``seed`` so paired-experiment
         legs share the same trajectory.
+        """
+
+    def fch_vector(self, t: int) -> np.ndarray:
+        """Return the f_ch block at slot ``t``.
+
+        Shape ``(len(FCH_FIELDS),)`` float64 in
+        ``harness.schema.FCH_FIELDS`` order, indexed per-UE exactly
+        like :meth:`sinr_db` on multi-UE sources.
         """
 
 
@@ -132,6 +168,17 @@ class ConstantSinrSource:
 
     def reset(self, seed: int | None = None) -> None:
         del seed
+
+    def fch_vector(self, t: int) -> np.ndarray:
+        """Sprint R0.2: flat-channel sentinel block.
+
+        The analytic surrogate has no CFR tensor; a constant SINR is
+        by definition frequency-flat and time-static, so the
+        sentinel block (zero selectivity, perfect coherence) is the
+        semantically correct value, not merely a placeholder.
+        """
+        del t
+        return _fch_sentinel_vector()
 
 
 @dataclass
@@ -169,6 +216,18 @@ class StochasticSinrSource:
     def sinr_db(self, t: int) -> float:
         del t
         return float(self.mean_db + self.std_db * float(self._rng.standard_normal()))
+
+    def fch_vector(self, t: int) -> np.ndarray:
+        """Sprint R0.2: flat-channel sentinel block.
+
+        The Gaussian surrogate models scalar fading only -- it
+        carries no per-subcarrier structure to measure -- so the
+        analytic ``source_family`` returns the sentinel block. The
+        R0.4 coverage gate keys non-sentinel coverage on the PHY/RT
+        families, never on this surrogate.
+        """
+        del t
+        return _fch_sentinel_vector()
 
     def reset(self, seed: int | None = None) -> None:
         # Rebind the RNG so paired legs share the same fading
@@ -218,6 +277,15 @@ class Channel(Protocol):
 
     def sinr_db(self, t: int, ue_id: int) -> float:
         """Effective SINR (dB) at slot ``t`` for UE ``ue_id``."""
+
+    def fch_vector(self, t: int, ue_id: int) -> np.ndarray:
+        """f_ch block at slot ``t`` for UE ``ue_id`` (Sprint R0.2).
+
+        Shape ``(len(FCH_FIELDS),)`` float64 in
+        ``harness.schema.FCH_FIELDS`` order -- the per-UE sibling of
+        :meth:`sinr_db`, forwarded by the per-UE
+        :class:`SinrSource` slice.
+        """
 
     def reset(self, seed: int | None = None) -> None:
         """Re-pin every shared RNG so paired legs replay identically."""
@@ -365,6 +433,22 @@ class SharedCIRChannel:
             + self.per_ue_independent_std_db * indep_sample
         )
 
+    def fch_vector(self, t: int, ue_id: int) -> np.ndarray:
+        """Sprint R0.2: flat-channel sentinel block, per UE.
+
+        The shared-CIR analytic surrogate models scalar per-UE SINR
+        trajectories only; there is no per-subcarrier structure to
+        measure, so every UE returns the sentinel block. Bounds
+        checking mirrors :meth:`sinr_db` so a bad ``ue_id`` fails
+        loud on either accessor.
+        """
+        del t
+        if int(ue_id) < 0 or int(ue_id) >= self.num_ues:
+            raise IndexError(
+                f"SharedCIRChannel.fch_vector: ue_id={ue_id} out of range [0, {self.num_ues})"
+            )
+        return _fch_sentinel_vector()
+
     def reset(self, seed: int | None = None) -> None:
         """Re-pin both fading RNGs and clear the per-slot caches.
 
@@ -405,6 +489,11 @@ class _PerUEChannelSlice:
 
     def sinr_db(self, t: int) -> float:
         return float(self.channel.sinr_db(int(t), int(self.ue_id)))
+
+    def fch_vector(self, t: int) -> np.ndarray:
+        """Sprint R0.2: forward the per-UE f_ch block from the parent
+        channel, mirroring :meth:`sinr_db` exactly."""
+        return self.channel.fch_vector(int(t), int(self.ue_id))
 
     def reset(self, seed: int | None = None) -> None:
         # Intentional no-op: the multi-UE runner owns channel-wide
