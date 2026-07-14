@@ -52,6 +52,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from harness.schema import FCH_FIELDS, FCH_SENTINELS
 from metrics.rue import RUEParams
 from ppo_zt_la.env import (
     ActionConfig,
@@ -122,6 +123,25 @@ def _make_columns(n: int = 12, *, seed: int = 0) -> dict[str, np.ndarray]:
         "precoder_mismatch_db": rng.uniform(0.0, 3.0, n),
         "per_layer_sinr_db_str": per_layer,
         "n_useful_layers": rng.integers(1, 4, n).astype(np.float64),
+    }
+
+
+def _fch_columns(n: int, *, seed: int = 0) -> dict[str, np.ndarray]:
+    """Deterministic non-sentinel Block-10 ``f_ch`` columns (Sprint R1.1).
+
+    Values are distinct per field and per slot so an append-order or an
+    off-by-one-slot bug in the observation assembly cannot cancel out.
+    ``n_deep_fade_subcarriers`` stays an integer column, matching the
+    schema dtype (the obs assembly must cast it to float).
+    """
+    rng = np.random.default_rng(1_000_003 + seed)
+    return {
+        "sinr_selectivity_std_db": rng.uniform(0.5, 6.0, n),
+        "sinr_deep_fade_p10_db": rng.uniform(-5.0, 10.0, n),
+        "sinr_freq_spread_db": rng.uniform(1.0, 12.0, n),
+        "coherence_slot_corr": rng.uniform(0.2, 0.99, n),
+        "sinr_time_delta_db": rng.uniform(-3.0, 3.0, n),
+        "n_deep_fade_subcarriers": rng.integers(1, 12, n),
     }
 
 
@@ -213,10 +233,11 @@ def _make_env(
     decode_model: Any = None,
     seed: int = 7,
     scenarios: int = 1,
+    fch: bool = False,
 ) -> ZTLAEnv:
     replays = [
         ScenarioReplay.from_columns(
-            _make_columns(n, seed=s),
+            {**_make_columns(n, seed=s), **(_fch_columns(n, seed=s) if fch else {})},
             scenario_id=f"s{s}",
             window=10,
             is_attacked=np.full(n, is_attacked, dtype=np.int64),
@@ -248,6 +269,7 @@ class TestConfig:
         assert cfg.observation.rho_window == 10
         assert cfg.observation.include_running_bler is False
         assert cfg.observation.running_bler_window == 100
+        assert cfg.observation.include_fch is False
         assert cfg.action.delta_max_db == pytest.approx(4.0)
         assert cfg.action.report_authority_max_db == pytest.approx(12.0)
         assert cfg.action.authority_falloff_p == pytest.approx(1.0)
@@ -322,6 +344,45 @@ class TestConfig:
         assert a.config_hash() != c.config_hash()
         d = ZTLAEnvConfig(observation=ObservationConfig(include_running_bler=True))
         assert a.config_hash() != d.config_hash()
+        e = ZTLAEnvConfig(observation=ObservationConfig(include_fch=True))
+        assert a.config_hash() != e.config_hash()
+
+    def test_config_hash_legacy_preserved_when_fch_off(self) -> None:
+        # Sprint R1.1: include_fch enters the hash payload only when true
+        # (the stratify_channels precedent), so every Run-4 env hash is
+        # unchanged under this code. Pin the invariant by recomputing the
+        # legacy payload (no include_fch key) independently.
+        import hashlib
+        import json
+        from dataclasses import asdict
+
+        cfg = ZTLAEnvConfig()
+        observation = asdict(cfg.observation)
+        assert observation.pop("include_fch") is False
+        payload = {
+            "name": cfg.name,
+            "reward_config": cfg.reward_config,
+            "observation": observation,
+            "action": asdict(cfg.action),
+            "episode": asdict(cfg.episode),
+        }
+        blob = json.dumps(payload, sort_keys=True, indent=2) + "\n"
+        legacy_hash = hashlib.sha256(blob.encode("utf-8")).hexdigest()
+        assert cfg.config_hash() == legacy_hash
+
+    def test_include_fch_loads_from_yaml_extends(self, tmp_path: Path) -> None:
+        base = tmp_path / "base.yaml"
+        base.write_text(_ENV_YAML.read_text(encoding="ascii"), encoding="ascii")
+        leaf = tmp_path / "leaf.yaml"
+        leaf.write_text(
+            "extends: base.yaml\nobservation:\n  include_fch: true\n",
+            encoding="ascii",
+        )
+        cfg = load_env_config(leaf)
+        assert cfg.observation.include_fch is True
+        # Inherited from the base (deep merge, not replace).
+        assert cfg.observation.rho_window == 10
+        assert cfg.observation.include_running_bler is False
 
 
 # ---------------------------------------------------------------------------
@@ -426,6 +487,179 @@ class TestObservationWidth:
         env = _make_env(n=8, cfg=cfg)
         obs, _ = env.reset()
         assert obs.shape == (16 + 3 * 5 + 1,)
+
+
+# ---------------------------------------------------------------------------
+# Sprint R1.1 -- ObservationConfig.include_fch (DEFENSE_PEER_REVIEW.md Phase R1)
+# ---------------------------------------------------------------------------
+
+
+def _expected_run4_obs_at_reset(replay: ScenarioReplay, *, z: float, rho_window: int) -> np.ndarray:
+    """Independently assemble the Run-4 observation layout at reset (t=0).
+
+    Pins the exact pre-R1.1 ordering -- x_hat (3), x_gNB (6), z_t (1),
+    h_t (3, rolling BLER 0.0 at reset), o_t (2), d_URLLC (1), rho zeros
+    (3w) -- so the default path's bit-identity is asserted against an
+    implementation-independent reference, not against itself.
+    """
+    cols = replay.columns
+    ev = replay.evidence
+    t = 0
+    parts = [
+        float(cols["sinr_reconstructed_db_attacked"][t]),
+        float(cols["cqi_attacked"][t]),
+        float(cols["ri_attacked"][t]),
+        float(np.asarray(ev["gnb_inferred_sinr_db"])[t]),
+        float(np.asarray(ev["scheduled_rank"])[t]),
+        float(np.asarray(ev["n_useful_layers"])[t]),
+        float(np.asarray(ev["precoder_mismatch_db"])[t]),
+        float(np.asarray(ev["per_layer_sinr_mean_db"])[t]),
+        float(np.asarray(ev["per_layer_sinr_min_db"])[t]),
+        float(z),
+        float(cols["harq_feedback"][t]),
+        float(cols["bler_predicted"][t]),
+        0.0,  # rolling BLER: empty trailing window at reset
+        float(cols["olla_offset_db"][t]),
+        float(cols["salad_sinr_estimate_db"][t]),
+        float(bool(cols["urllc_packet_present"][t])),
+    ]
+    parts.extend([0.0] * (3 * rho_window))  # rho window zero-padded at reset
+    return np.asarray(parts, dtype=np.float32)
+
+
+class TestFchObservation:
+    def test_obs_width_default_unchanged(self) -> None:
+        # The Run-4 width formula is untouched when include_fch is off
+        # (default); the default itself must be off.
+        assert ObservationConfig().include_fch is False
+        assert _obs_width(ObservationConfig(rho_window=10)) == 16 + 3 * 10
+        assert _obs_width(ObservationConfig(rho_window=10, include_running_bler=True)) == (
+            16 + 3 * 10 + 1
+        )
+
+    def test_obs_width_plus_six_when_fch(self) -> None:
+        base = _obs_width(ObservationConfig(rho_window=10))
+        assert _obs_width(ObservationConfig(rho_window=10, include_fch=True)) == base + 6
+        # Stacks with the running-BLER scalar (both optional blocks).
+        assert (
+            _obs_width(
+                ObservationConfig(rho_window=10, include_running_bler=True, include_fch=True)
+            )
+            == base + 1 + 6
+        )
+
+    def test_fch_false_bit_identical_to_run4(self) -> None:
+        # Checkpoint-loadability guarantee: with include_fch=False the
+        # observation vector is bit-identical to the pre-change (Run-4)
+        # layout, even when the shard carries the schema-1.5 columns.
+        z = 0.3
+        env = _make_env(n=10, scorer_value=z, fch=True)  # default cfg: include_fch=False
+        obs, _ = env.reset()
+        replay = ScenarioReplay.from_columns(
+            {**_make_columns(10, seed=0), **_fch_columns(10, seed=0)},
+            scenario_id="s0",
+            window=10,
+            is_attacked=np.zeros(10, dtype=np.int64),
+        )
+        expected = _expected_run4_obs_at_reset(replay, z=z, rho_window=10)
+        assert obs.dtype == np.float32
+        assert np.array_equal(obs, expected)
+
+    def test_fch_appends_six_in_declaration_order(self) -> None:
+        # The f_ch block is the TERMINAL six entries, in FCH_FIELDS
+        # declaration order, at every step (t advances with the slot).
+        cfg = ZTLAEnvConfig(observation=ObservationConfig(include_fch=True))
+        env = _make_env(n=10, scorer_value=0.3, cfg=cfg, fch=True)
+        fch_cols = _fch_columns(10, seed=0)
+
+        obs, _ = env.reset()
+        expected_head = _expected_run4_obs_at_reset(
+            env._scenarios[0], z=0.3, rho_window=10
+        )  # white-box layout pin
+        expected_t0 = np.asarray(
+            [float(fch_cols[name][0]) for name in FCH_FIELDS], dtype=np.float32
+        )
+        assert obs.shape == (16 + 3 * 10 + 6,)
+        assert np.array_equal(obs[:-6], expected_head)
+        assert np.array_equal(obs[-6:], expected_t0)
+
+        obs1, _, _, _, _ = env.step(np.zeros(4, dtype=np.float32))
+        expected_t1 = np.asarray(
+            [float(fch_cols[name][1]) for name in FCH_FIELDS], dtype=np.float32
+        )
+        assert np.array_equal(obs1[-6:], expected_t1)
+
+    def test_fch_appends_after_running_bler(self) -> None:
+        # With both optional blocks on, f_ch stays terminal and the
+        # running-BLER scalar sits immediately before it.
+        cfg = ZTLAEnvConfig(
+            observation=ObservationConfig(include_running_bler=True, include_fch=True)
+        )
+        env = _make_env(n=10, cfg=cfg, fch=True)
+        obs, _ = env.reset()
+        fch_cols = _fch_columns(10, seed=0)
+        expected_t0 = np.asarray(
+            [float(fch_cols[name][0]) for name in FCH_FIELDS], dtype=np.float32
+        )
+        assert obs.shape == (16 + 3 * 10 + 1 + 6,)
+        assert np.array_equal(obs[-6:], expected_t0)
+        assert obs[-7] == np.float32(0.0)  # running BLER at reset
+
+    def test_fch_sentinel_columns_observable(self) -> None:
+        # A flat-channel (sentinel) block is a legitimate observation --
+        # AWGN/analytic shards carry exact sentinels, not NaNs.
+        n = 8
+        sentinel_cols = {
+            name: np.full(n, FCH_SENTINELS[name], dtype=np.float64) for name in FCH_FIELDS
+        }
+        replay = ScenarioReplay.from_columns(
+            {**_make_columns(n, seed=0), **sentinel_cols},
+            scenario_id="s0",
+            window=10,
+            is_attacked=np.zeros(n, dtype=np.int64),
+        )
+        cfg = ZTLAEnvConfig(observation=ObservationConfig(include_fch=True))
+        env = ZTLAEnv(
+            [replay],
+            reward=_reward(),
+            trust_scorer=_StubScorer(0.3),
+            theta_trust=0.5,
+            rue_params=RUEParams.boccuzzi_example(),
+            cfg=cfg,
+            decode_model=_AnalyticDecode(),
+            seed=7,
+        )
+        obs, _ = env.reset()
+        expected = np.asarray([float(FCH_SENTINELS[name]) for name in FCH_FIELDS], np.float32)
+        assert np.array_equal(obs[-6:], expected)
+        assert np.all(np.isfinite(obs))
+
+    def test_fch_enabled_missing_columns_fails_loud(self) -> None:
+        # include_fch=True on a shard without the schema-1.5 columns must
+        # fail at construction (never mid-rollout), naming the columns.
+        cfg = ZTLAEnvConfig(observation=ObservationConfig(include_fch=True))
+        with pytest.raises(EnvConfigError, match=r"include_fch=True.*sinr_selectivity_std_db"):
+            _make_env(n=8, cfg=cfg, fch=False)
+
+    def test_action_head_unchanged(self) -> None:
+        # The bounded-residual action head is untouched by R1.1: with the
+        # widened observation, delta_ZT=0 (the all-zeros action) is still
+        # a bit-exact passthrough of the frozen host-controller MCS/rank,
+        # and the decode model is never consulted (_RaisingDecode).
+        cfg = ZTLAEnvConfig(observation=ObservationConfig(include_fch=True))
+        env = _make_env(n=10, cfg=cfg, fch=True, decode_model=_RaisingDecode())
+        base_cols = _make_columns(10, seed=0)
+        env.reset()
+        terminated = truncated = False
+        t = 0
+        while not (terminated or truncated):
+            _, _, terminated, truncated, info = env.step(np.zeros(4, dtype=np.float32))
+            assert info["nominal"] is True
+            assert info["slot_outcome"]["mcs"] == int(base_cols["mcs"][t])
+            assert info["slot_outcome"]["rank"] == int(base_cols["rank"][t])
+            t += 1
+        # The action space itself is unchanged (4-dim bounded Box).
+        assert env.action_space.shape == (4,)
 
 
 # ---------------------------------------------------------------------------

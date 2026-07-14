@@ -69,6 +69,7 @@ import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 
+from harness.schema import FCH_FIELDS
 from metrics.rue import RUEParams
 from ppo_zt_la.reward import ZTAction, ZTReward, ZTRewardBreakdown
 
@@ -126,11 +127,24 @@ class ObservationConfig:
     running_bler_window
         Window (slots) for ``eps_bar_t`` when
         :attr:`include_running_bler` is true. LOLLA uses 100.
+    include_fch
+        Sprint R1.1 (DEFENSE_PEER_REVIEW.md Phase R1): append the
+        six-scalar Block-10 channel-geometry block ``f_ch``
+        (:data:`harness.schema.FCH_FIELDS`, in declaration order) to the
+        observation. Off by default so every Run-4 config / checkpoint
+        stays loadable bit-identically; Run 5 flips it on. When true, the
+        replayed scenario columns MUST carry all six ``f_ch`` fields
+        (schema >= 1.5, or the reader's sentinel synthesis) -- a missing
+        column fails loudly at env construction, never mid-rollout. The
+        block is a *third* oracle-mediated consumer on v1.5
+        (``fch_source == "sionna_truth"``); the verifier feature surface
+        is unchanged (no ``f_ch`` in the detector -- the R0.4 invariant).
     """
 
     rho_window: int = 10
     include_running_bler: bool = False
     running_bler_window: int = 100
+    include_fch: bool = False
 
     def __post_init__(self) -> None:
         if self.rho_window < 1:
@@ -231,13 +245,23 @@ class ZTLAEnvConfig:
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     def config_hash(self) -> str:
-        """SHA-256 of the byte-stable JSON form of the resolved config."""
+        """SHA-256 of the byte-stable JSON form of the resolved config.
+
+        ``observation.include_fch`` enters the payload only when true:
+        the flag postdates the Run-4 canonical hashes, and a default-off
+        knob must not retroactively change the hash of configs whose
+        behavior it does not change (the ``stratify_channels``
+        precedent in :meth:`ppo_zt_la.train.PPOExperimentConfig.config_hash`).
+        """
         import json
 
+        observation = asdict(self.observation)
+        if not observation.get("include_fch", False):
+            observation.pop("include_fch", None)
         payload = {
             "name": self.name,
             "reward_config": self.reward_config,
-            "observation": asdict(self.observation),
+            "observation": observation,
             "action": asdict(self.action),
             "episode": asdict(self.episode),
         }
@@ -744,6 +768,8 @@ def _obs_width(obs_cfg: ObservationConfig) -> int:
     width = _BASE_OBS_WIDTH + 3 * int(obs_cfg.rho_window)
     if obs_cfg.include_running_bler:
         width += 1
+    if obs_cfg.include_fch:
+        width += len(FCH_FIELDS)
     return width
 
 
@@ -810,6 +836,20 @@ class ZTLAEnv(gym.Env):
         if len(scenarios) == 0:
             raise EnvConfigError("ZTLAEnv requires at least one scenario")
         self._scenarios: tuple[ScenarioReplay, ...] = tuple(scenarios)
+        # Sprint R1.1 fail-loud contract: when the f_ch observation block
+        # is enabled, every replayed scenario must carry all six Block-10
+        # columns (FCH_FIELDS). Validate at construction, never mid-rollout.
+        obs_cfg = (cfg if cfg is not None else ZTLAEnvConfig()).observation
+        if obs_cfg.include_fch:
+            for replay in self._scenarios:
+                missing = [name for name in FCH_FIELDS if name not in replay.columns]
+                if missing:
+                    raise EnvConfigError(
+                        f"scenario {replay.scenario_id!r}: include_fch=True but f_ch "
+                        f"columns {missing!r} are missing; regenerate the shard under "
+                        "schema >= 1.5 or load it through load_trace_hdf5 (which "
+                        "synthesizes sentinel columns for pre-1.5 shards)"
+                    )
         self._reward = reward
         self._trust_scorer = trust_scorer
         self._theta_trust = float(theta_trust)
@@ -1077,6 +1117,12 @@ class ZTLAEnv(gym.Env):
             d_URLLC  : URLLC packet present                         (1)
             rho win  : (RUEsched, RUEgood, RUEwaste) x w            (3w)
             [running BLER scalar]                          (optional 1)
+            [f_ch block, FCH_FIELDS declaration order]     (optional 6)
+
+        The optional blocks append strictly in the order listed, so the
+        ``include_fch=False`` path is bit-identical to the Run-4 layout
+        and the f_ch block, when enabled, always occupies the final six
+        entries (Sprint R1.1).
         """
         replay = self._replay
         z_scores = self._z_scores
@@ -1116,6 +1162,11 @@ class ZTLAEnv(gym.Env):
         parts = x_hat + x_gnb + z + h_t + o_t + d_urllc + rho
         if self._cfg.observation.include_running_bler:
             parts.append(self._running_bler())
+        if self._cfg.observation.include_fch:
+            # Block 10 channel-geometry evidence (Sprint R1.1): the six
+            # per-slot scalars stamped by the R0.3 runner, appended in
+            # FCH_FIELDS declaration order as the terminal obs block.
+            parts.extend(float(cols[name][t]) for name in FCH_FIELDS)
 
         return np.asarray(parts, dtype=np.float32)
 
