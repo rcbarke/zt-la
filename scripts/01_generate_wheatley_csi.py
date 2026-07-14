@@ -789,6 +789,41 @@ def _build_preferred_pmi_cache(
     return cache
 
 
+#: Revision Sprint R0.3 -- f_ch provenance labels, keyed by the
+#: channel YAML's ``source_family``. ``sionna_truth`` marks the
+#: oracle-mediated channel-ground-truth splice (PHY and RT CFR
+#: reductions, Sprint R0.2); ``analytic_sentinel`` marks the
+#: Gaussian/constant surrogate family whose block is the flat-channel
+#: sentinel by construction. Foresight's real-DMRS variant will add
+#: ``cusense_dmrs`` as a labelled sibling -- never overwrite these.
+_FCH_SOURCE_BY_FAMILY: dict[str, str] = {
+    "phy": "sionna_truth",
+    "rt": "sionna_truth",
+    "analytic": "analytic_sentinel",
+}
+
+
+def _resolve_fch_source(spec: ScenarioSpec) -> str:
+    """Resolve the shard-level ``fch_source`` provenance label.
+
+    Reads the same ``source_family`` field that
+    :func:`_build_sinr_source` dispatches on, so the provenance label
+    and the source construction cannot disagree. An unknown family
+    fails loud here exactly as the builder does, rather than stamping
+    a misleading label.
+    """
+    source_family = str(spec.channel_cfg.get("source_family", "analytic")).lower()
+    try:
+        return _FCH_SOURCE_BY_FAMILY[source_family]
+    except KeyError:
+        raise ValueError(
+            f"_resolve_fch_source: unknown source_family={source_family!r} in "
+            f"channel YAML for channel_name={spec.channel_name!r}; expected one "
+            "of {'analytic', 'phy', 'rt'}. Edit configs/channels/<name>.yaml "
+            "to set a valid source_family."
+        ) from None
+
+
 def _run_one_scenario(
     spec: ScenarioSpec,
     *,
@@ -872,6 +907,19 @@ def _run_one_scenario(
         "strength_value": spec.strength_value,
         "seed": int(spec.seed),
         "online_eligible": spec.online_eligible,
+        # Revision Sprint R0.3: f_ch provenance. The Block 10 columns
+        # are stamped per (slot, ue) by the runner (harness.
+        # offline_runner.step, Stage 1b) from the source's
+        # fch_vector(t) accessor; this attribute records WHERE the
+        # block came from so the Foresight ``cusense_dmrs`` variant is
+        # a labelled sibling later rather than an ambiguous overwrite.
+        # ``sionna_truth`` == oracle-mediated channel ground truth
+        # from the Sionna PHY/RT CFR (the INFOCOM splice, see
+        # DEFENSE_PEER_REVIEW.md Part I Sec. 0); the analytic fallback
+        # family carries no CFR and is labelled distinctly so its
+        # sentinel block can never be mistaken for a measured one
+        # (anti-overclaim: a Gaussian surrogate is not sionna truth).
+        "fch_source": _resolve_fch_source(spec),
     }
     # Phase 4 Sprint 9.3 Phase B: stamp the four-stage scheduler axes
     # ONLY on multi-rank channels (ue_rank >= 2). SISO channels (awgn
@@ -1301,6 +1349,16 @@ def _execute_multiue_scenario(
     # report honest channel state.
     from attacks import NullAttack
 
+    # Revision Sprint R0.3 -- per-UE f_ch threading (the RT multi-UE
+    # site a PHY-only patch would silently drop). Each per-UE
+    # SionnaRTSinrSource below is pinned to its ue_id, so its Sprint
+    # R0.2 ``fch_vector(t)`` accessor indexes THAT UE's column of the
+    # cached ``fch_3d`` block. The runner's protocol-consuming Stage
+    # 1b (harness.offline_runner.step) then stamps each UE's block
+    # into that UE's record -- per-UE stamping falls out of the
+    # per-UE source construction with no branching in the runner.
+    # The shard-level ``fch_source`` provenance is stamped by
+    # _run_one_scenario's run_metadata (``sionna_truth`` for rt).
     selective_target = spec.selective_target_ue_id
     ue_contexts: list[UEContext] = []
     for ue_idx in range(int(spec.num_ues)):

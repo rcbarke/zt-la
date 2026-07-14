@@ -116,6 +116,33 @@ def _fch_sentinel_vector() -> np.ndarray:
     return _FCH_SENTINEL_BLOCK.copy()
 
 
+#: Sprint R0.3 -- the single Block 10 field that the schema stores as
+#: an integer count; every other f_ch field is a float column. Keyed
+#: here (next to the sentinel block) so the record-stamping helper
+#: below and the schema's FCH_SENTINELS int entry cannot drift apart.
+_FCH_INT_FIELDS: frozenset[str] = frozenset({"n_deep_fade_subcarriers"})
+
+
+def _fch_record_kwargs(fch_block: np.ndarray) -> dict[str, float | int]:
+    """Map a validated f_ch block to ``WheatleyCSIRecord`` kwargs.
+
+    Sprint R0.3 stamping helper. ``fch_block`` is the
+    ``(len(FCH_FIELDS),)`` float64 vector returned by a source's
+    ``fch_vector(t)`` accessor, in :data:`harness.schema.FCH_FIELDS`
+    order. Keys the kwargs by field NAME so a future schema reorder
+    changes the zip here rather than silently cross-wiring columns;
+    integer-typed fields (:data:`_FCH_INT_FIELDS`) are rounded to
+    the schema's int dtype, all others stamped as floats.
+    """
+    kwargs: dict[str, float | int] = {}
+    for name, value in zip(FCH_FIELDS, fch_block, strict=True):
+        if name in _FCH_INT_FIELDS:
+            kwargs[name] = round(float(value))
+        else:
+            kwargs[name] = float(value)
+    return kwargs
+
+
 @runtime_checkable
 class SinrSource(Protocol):
     """Per-slot true effective SINR ``x_t``.
@@ -1038,6 +1065,31 @@ def step(
     # ---- Stage 1: channel-grounded SINR x_t -------------------------
     sinr_true_db = float(sinr_source.sinr_db(int(t)))
 
+    # ---- Stage 1b (Sprint R0.3): f_ch channel-geometry block --------
+    # Pull the six-scalar Block 10 telemetry through the Sprint R0.2
+    # protocol accessor. The runner is deliberately source-family-
+    # agnostic here: it consumes the ``SinrSource`` protocol only and
+    # never branches on PHY vs RT vs analytic -- PHY/RT sources return
+    # the measured block, analytic surrogates return the flat-channel
+    # sentinel block, and both are stamped identically. Like ``x_t``,
+    # the block is channel-grounded state: it is read BEFORE the
+    # injector runs, so no report or attack input can reach it.
+    fch_block = np.asarray(sinr_source.fch_vector(int(t)), dtype=np.float64)
+    if fch_block.shape != (len(FCH_FIELDS),):
+        raise ValueError(
+            f"step: sinr_source.fch_vector(t={int(t)}) returned shape "
+            f"{fch_block.shape}; expected ({len(FCH_FIELDS)},) in "
+            "harness.schema.FCH_FIELDS order. Every SinrSource must "
+            "satisfy the Sprint R0.2 extended protocol."
+        )
+    if not np.all(np.isfinite(fch_block)):
+        raise ValueError(
+            f"step: sinr_source.fch_vector(t={int(t)}) returned non-finite "
+            f"values {fch_block.tolist()}; the f_ch block must be finite "
+            "(fail-loud: a NaN/inf here indicates a broken CFR reduction "
+            "upstream, not a recordable measurement)."
+        )
+
     # ---- Stages 2-3: honest report + (possibly attacked) report -----
     # InjectionResult holds both legs of the report so the trace
     # recorder can pin the residual the verifier learns to detect.
@@ -1311,6 +1363,16 @@ def step(
         per_layer_sinr_db_str=str(per_layer_sinr_db_str),
         n_useful_layers=int(n_useful_layers),
         rank_selection_policy_id=int(policy_id),
+        # Revision Sprint R0.3 Block 10 stamping: the six f_ch
+        # columns, per (slot, ue), keyed by FCH_FIELDS name (never
+        # positional) so a schema field reorder cannot silently
+        # cross-wire columns. On analytic sources this reproduces
+        # the dataclass sentinel defaults exactly (FCH_SENTINELS),
+        # so legacy analytic/AWGN traces are byte-identical to the
+        # pre-R0.3 writer. The count column travels as a float
+        # inside the block (see compute_fch_block) and is stored
+        # as the schema's int.
+        **_fch_record_kwargs(fch_block),
     )
 
     # Carry forward state for the next slot. Phase 3 Sprint 1 also
