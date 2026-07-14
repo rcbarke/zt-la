@@ -1,0 +1,59 @@
+# =============================================================================
+# Revision Sprint R1.2 -- PPO-ZT-LA Run 5 experiment leaf
+# =============================================================================
+# YAML-only retrain surface over configs/ppo/ppo_zt_la.yaml (deep-merged
+# extends: chain; DEFENSE_PEER_REVIEW.md Phase R1, Sprint R1.2). Run 5 is the
+# post-R0 retrain vehicle: it consumes the schema-1.5 f_ch channel-geometry
+# columns through the widened Sprint R1.1 observation and keeps the Run-4
+# stratified pool construction. Relative to the base config it pins:
+#
+#   1. include_fch: true (via the full_ppo_zt_la rung's env_fch.yaml) -- the
+#      six-scalar f_ch block enters the policy observation (+6 width). The
+#      action head is untouched; the verifier feature surface is untouched
+#      (R0.4 invariant).
+#   2. train_pool.stratify_channels: true -- the Run-4 (attack x channel)
+#      floor-1 stratification carries forward so gradient signal and
+#      best-checkpoint selection see every fading x dynamic-attack stratum.
+#   3. early_stop.n_eval_episodes: 64 -- the DEFENSE_PEER_REVIEW.md R1.2 pin.
+#      The Bug-4 contract (driver fail-fast) requires n_eval_episodes ==
+#      eval-pool size, so train_pool.max_eval_scenarios is pinned to 64 in
+#      lockstep. With stratify_channels: true the subsampler guarantees a
+#      floor of one scenario per populated (attack, channel) cell and
+#      fail-fasts loudly if 64 cannot cover the cells present in the v1.5
+#      val partition -- selection coverage degrades to ~1 scenario per cell
+#      rather than silently losing strata. If the v1.5 regen populates more
+#      than 64 eval cells, this pair must be re-adjudicated (raise BOTH
+#      values together; a lone edit trips the Bug-4 fail-fast by design).
+#
+# max_train_scenarios: 2048 carries the Run-4 body forward (~4x per-cell
+# gradient signal; docs/dev/RL_OPTIMIZATION.md). Optimizer, duals, constraint
+# budgets, model, split plan, and reward YAMLs are untouched: any Run-5 vs
+# Run-4 delta is attributable to the f_ch observation, not to optimization
+# retuning (train-once discipline; the R3.4 decision gate compares the two).
+#
+# The name change routes checkpoints to ppo_zt_la_run5__<variant>__seed<N>.*
+# so Run-4 artifacts (ppo_zt_la_run4__*) are never clobbered. The
+# residual_lut_fixed structural ablation keeps its Run-4 observation surface
+# (env_residual_unbounded.yaml, include_fch: false): it isolates the LUT
+# prior, and widening it would confound that isolation. R3.4 prose refers to
+# this config's full rung as "full_ppo_zt_la_fch"; the registry name stays
+# full_ppo_zt_la and the experiment-name prefix carries the Run-5 identity.
+# =============================================================================
+
+extends: ppo_zt_la.yaml
+
+name: ppo_zt_la_run5
+
+train_pool:
+  max_train_scenarios: 2048   # Run-4 body: ~4x per-(attack x channel) signal
+  max_eval_scenarios: 64      # == early_stop.n_eval_episodes (Bug 4 contract)
+  sample_seed: 0
+  stratify_channels: true     # floor 1 scenario per (attack, channel) cell
+
+early_stop:
+  n_eval_episodes: 64         # DEFENSE_PEER_REVIEW.md R1.2 pin; the driver
+                              # fail-fasts on any mismatch with the eval pool
+
+ladder:
+  full_ppo_zt_la:
+    env_config: env_fch.yaml  # include_fch: true -- the only rung-level delta

@@ -1,0 +1,40 @@
+# =============================================================================
+# Revision Sprint R1.2 -- Run-5 env leaf (f_ch observation enabled)
+# =============================================================================
+# YAML-only observation-surface change over configs/ppo/env.yaml (deep-merged
+# extends: chain; DEFENSE_PEER_REVIEW.md Phase R1). This leaf flips exactly one
+# knob relative to the Run-4 canonical env:
+#
+#   observation.include_fch: true
+#
+# which appends the six-scalar Block-10 channel-geometry block f_ch
+# (harness.schema.FCH_FIELDS, declaration order) as the TERMINAL observation
+# block (+6 obs width; Sprint R1.1). Everything else -- rho_window, the
+# running-BLER toggle, the bounded-residual authority budget, and the episode
+# structure -- inherits from env.yaml unchanged, and the action head is
+# untouched (BoundedResidualHead; LUT(gamma_hat_auth + delta_ZT) preserved).
+#
+# Consumers and constraints:
+# * Pinned by the ppo_zt_la_run5.yaml ladder as full_ppo_zt_la's env_config.
+#   Run-4 configs keep pinning env.yaml (include_fch: false) and stay loadable
+#   bit-identically -- the R1.1 checkpoint-loadability guarantee.
+# * Requires shards carrying the schema-1.5 f_ch columns (or the reader's
+#   sentinel synthesis for pre-1.5 shards); a missing column fails loudly at
+#   env construction, never mid-rollout.
+# * The f_ch block is oracle-mediated on v1.5 (fch_source == "sionna_truth");
+#   the verifier feature surface is unchanged (no f_ch in the detector -- the
+#   R0.4 frozen-surface invariant).
+#
+# References
+# ----------
+# * DEFENSE_PEER_REVIEW.md Sprint R1.1 (widening) / R1.2 (this leaf)
+# * src/ppo_zt_la/env.py :: ObservationConfig.include_fch
+# * configs/ppo/env.yaml (the inherited Run-4 canonical surface)
+# =============================================================================
+
+extends: env.yaml
+
+name: zt_env_fch
+
+observation:
+  include_fch: true
