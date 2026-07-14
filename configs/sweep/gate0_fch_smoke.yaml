@@ -1,0 +1,119 @@
+# =============================================================================
+# Revision Sprint R0.4 -- Gate-0 f_ch smoke sweep (PHY + RT)
+# =============================================================================
+# Materializes exactly 2 scenarios so scripts/infra/validate_gate0_fch.sh can
+# generate BOTH a PHY and an RT smoke shard with a manifest, then run
+# scripts/infra/check_fch_source_coverage.py against it. This is the sweep
+# that makes Gate 0 (DEFENSE_PEER_REVIEW.md, Part III Sprint R0.4)
+# structurally unable to pass on PHY-only coverage:
+#
+#     {tdl_c (PHY, Tier B)} x {null} x {olla} x urllc_low_rate_udp
+#       x stationary x seed=0                                  = 1 scenario
+#     {cdl_a_rt (RT, Tier A)} x {null} x {olla} x urllc_low_rate_udp
+#       x stationary x seed=0                                  = 1 scenario
+#
+# Why these two channels
+# ----------------------
+# * tdl_c is the canonical frequency-selective PHY channel (source_family:
+#   phy) already used by the Sprint 5 CI smoke and by the R0.3 integration
+#   test test_smoke_shard_phy_has_fch_columns. Its shard must carry all six
+#   Block 10 columns, finite, with fch_source == "sionna_truth".
+# * cdl_a_rt is the single-UE RT channel on the urban street canyon scene
+#   (source_family: rt) -- the SECOND SINR-collapse callsite
+#   (_rt_cache_get_or_build) that Sprints R0.2/R0.3 exist to cover, and the
+#   channel the R0.3 test test_smoke_shard_rt_has_fch_columns pins. Its
+#   shard must additionally be NON-sentinel (sinr_selectivity_std_db > 0 on
+#   >= 1 record), which is the coverage check's fail-loud inverse of the
+#   AWGN exact-sentinel gate.
+#
+# The multi-UE RT surface (urban_canyon_multiue) is deliberately NOT in this
+# sweep: per-UE stamping is already pinned by the R0.3 integration test
+# test_smoke_shard_rt_multiue_per_ue_block, which the gate script runs in
+# its pytest step. Keeping the generation leg to 2 scenarios keeps the gate
+# inside a few minutes of wall clock on the reference workstation while the
+# RT path solve dominates.
+#
+# Attack / baseline axes
+# ----------------------
+# null + olla only. The coverage check is about channel-geometry telemetry,
+# which the R0.2 test test_fch_channel_only proves is invariant to
+# MCS/report/attack inputs -- sweeping attacks here would add wall clock
+# without adding f_ch coverage. The directional attack signatures remain
+# the Sprint 5 smoke's job (configs/sweep/smoke.yaml), not this gate's.
+#
+# Output and gating
+# -----------------
+# Outputs land at dataset/wheatley_csi/manifests/gate0_fch_smoke/ -- a
+# sibling of the v1 / smoke / dryrun roots, deliberately disjoint so the
+# gate never clobbers a real generation. validate_gate0_fch.sh may override
+# with --output-root for throwaway runs. Compression off, matching the
+# Sprint 5 smoke rationale (size is irrelevant at 2 shards; ~10 percent
+# faster generation).
+#
+# References
+# ----------
+# * DEFENSE_PEER_REVIEW.md Part III Sprint R0.4 (this gate's spec)
+# * scripts/infra/validate_gate0_fch.sh (the consumer)
+# * scripts/infra/check_fch_source_coverage.py (the checker fed from this)
+# * tests/integration/test_generate_smoke_fch.py (the R0.3 tests this
+#   sweep's channel pair mirrors)
+# * configs/sweep/smoke.yaml, configs/sweep/dryrun_tier_a.yaml (the axis
+#   conventions this file follows)
+# =============================================================================
+
+name: gate0_fch_smoke
+description: Revision Sprint R0.4 Gate-0 smoke -- 1 PHY + 1 RT scenario proving f_ch source-family coverage.
+
+# Same per-scenario slot count as v1 / smoke so the shards exercise the
+# same control-loop transient regimes and the RUE TDD-windowing convention
+# (|W| = k * 40) holds without a special case.
+n_slots: 200
+
+# Disjoint from every other sweep root; the gate never clobbers a real run.
+output_root: dataset/wheatley_csi/manifests/gate0_fch_smoke/
+
+# Compression off for speed at 2 shards (smoke.yaml rationale).
+hdf5_compression: null
+
+# Single seed each. The gate tests coverage plumbing, not seed variability.
+seeds_tier_a: [0]
+seeds_tier_b: [0]
+
+# Stationary only -- mobility overlays add RT path-solver work the
+# coverage gate does not need.
+mobility_profiles:
+  - name: stationary
+    min_speed: 0.0
+    max_speed: 0.0
+
+# Tier-A grid: the RT leg. cdl_a_rt is normally exercised only by the
+# dryrun_tier_a calibration sweep; here it is the load-bearing RT coverage
+# scenario (see header).
+tier_a:
+  channels:
+    - cdl_a_rt
+  attacks:
+    # "null" is quoted (PyYAML keyword collision with Python None);
+    # see configs/sweep/v1.yaml for the rationale.
+    - name: "null"
+      strength_grid: [0.0]
+  baselines:
+    - olla
+  traffic:
+    - urllc_low_rate_udp
+  mobility:
+    - stationary
+
+# Tier-B grid: the PHY leg.
+tier_b:
+  channels:
+    - tdl_c
+  attacks:
+    - name: "null"
+      strength_grid: [0.0]
+  baselines:
+    - olla
+  traffic:
+    - urllc_low_rate_udp
+  mobility:
+    - stationary
