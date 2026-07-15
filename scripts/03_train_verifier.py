@@ -159,6 +159,7 @@ def _samples_from_hdf5(
     scenario_ids: Sequence[str],
     *,
     window: int,
+    harq_history: int | None = None,
     progress_label: str = "",
     progress_every: int = 500,
 ) -> list[ScenarioSample]:
@@ -186,6 +187,7 @@ def _samples_from_hdf5(
                 attack=attack,
                 seed=_seed_of(entry),
                 window=window,
+                harq_history=harq_history,
             )
         )
         if progress_every and (i + 1) % progress_every == 0:
@@ -204,7 +206,9 @@ def _samples_from_hdf5(
 # ---------------------------------------------------------------------------
 
 
-def _samples_from_vignettes(vignette_dir: Path, *, window: int) -> list[ScenarioSample]:
+def _samples_from_vignettes(
+    vignette_dir: Path, *, window: int, harq_history: int | None = None
+) -> list[ScenarioSample]:
     """Load a :class:`ScenarioSample` per ``data_samples/*.json`` preview.
 
     ``is_attacked`` is inferred from the vignette stem (a ``null``/honest
@@ -230,6 +234,7 @@ def _samples_from_vignettes(vignette_dir: Path, *, window: int) -> list[Scenario
                     is_attacked=is_attacked,
                     attack_label_id=label_id,
                     window=window,
+                    harq_history=harq_history,
                 )
             )
         except LoaderError as exc:
@@ -528,6 +533,10 @@ def _build_bundles(
     summary -- the class-balance pre-flight the dry-run cannot do cheaply.
     """
     window = cfg.split.window
+    # Sprint R1.4: the feature contract (frozen v1 vs the HARQ/BLER
+    # history-window sibling) is a model knob; the bundles must be built
+    # with the same setting or train_verifier fail-louds on width.
+    harq_history = cfg.model.harq_history
     if release is not None:
         split = _build_split(release, cfg)
         train_ids, val_ids = _train_val_ids(split, cfg)
@@ -539,15 +548,21 @@ def _build_bundles(
             flush=True,
         )
         train_samples = _samples_from_hdf5(
-            release, train_ids, window=window, progress_label="train"
+            release, train_ids, window=window, harq_history=harq_history, progress_label="train"
         )
         val_samples = (
-            _samples_from_hdf5(release, val_ids, window=window, progress_label="val")
+            _samples_from_hdf5(
+                release, val_ids, window=window, harq_history=harq_history, progress_label="val"
+            )
             if val_ids
             else []
         )
-        train_bundle = build_bundle(train_samples, window=window)
-        val_bundle = build_bundle(val_samples, window=window) if val_samples else None
+        train_bundle = build_bundle(train_samples, window=window, harq_history=harq_history)
+        val_bundle = (
+            build_bundle(val_samples, window=window, harq_history=harq_history)
+            if val_samples
+            else None
+        )
         split_prov = split.provenance()
         split_prov["n_train_scenarios"] = len(train_ids)
         split_prov["n_val_scenarios"] = len(val_ids)
@@ -562,12 +577,13 @@ def _build_bundles(
     # Vignette-preview smoke path: no split (too few samples for CV); the
     # same small bundle is used for train + val so the plumbing exercises
     # the full path without the LFS archive.
-    samples = _samples_from_vignettes(vignette_dir, window=window)
-    bundle = build_bundle(samples, window=window)
+    samples = _samples_from_vignettes(vignette_dir, window=window, harq_history=harq_history)
+    bundle = build_bundle(samples, window=window, harq_history=harq_history)
     split_prov = {
         "kind": "vignette_preview_smoke",
         "n_vignettes": len(samples),
         "window": window,
+        "harq_history": harq_history,
         "train_slots": int(bundle.n_slots),
         "train_positive_rate": round(float(bundle.positive_rate), 6),
     }
@@ -654,6 +670,23 @@ def main(argv: list[str] | None = None) -> int:
         configs = _resolve_ablation_configs(base_cfg, args.ablation, config_dir)
     except (KeyError, TrainConfigError) as exc:
         print(f"error: bad --ablation {args.ablation!r}: {exc}", file=sys.stderr)
+        return 2
+
+    # Sprint R1.4: the train/val bundles are built ONCE from base_cfg and
+    # shared by every resolved config, so every config must agree on the
+    # feature contract. Run the history-window siblings as separate
+    # invocations (one --config per x in {5, 10, 20}).
+    contract_mismatch = [
+        cfg.name for cfg in configs if cfg.model.harq_history != base_cfg.model.harq_history
+    ]
+    if contract_mismatch:
+        print(
+            "error: resolved ablation configs disagree with the base config on "
+            f"model.harq_history={base_cfg.model.harq_history!r}: {contract_mismatch!r}. "
+            "The shared bundle carries one feature contract; run history-window "
+            "siblings as separate invocations.",
+            file=sys.stderr,
+        )
         return 2
 
     if args.seeds < 1:

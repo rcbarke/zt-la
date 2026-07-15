@@ -24,7 +24,11 @@ Design constraints
   and a shallow gate -- no recurrence. The causal window already lives in
   the features (Sprint 5.1), mirroring LOLLA's feedforward-with-history
   choice, so the detector stays small enough to measure a per-slot compute
-  envelope in Phase 8.
+  envelope in Phase 8. The Sprint R1.4 item-5b sibling
+  (``VerifierConfig.harq_history`` in {5, 10, 20}) keeps this constraint:
+  it only widens the ``HarqBlerExpert`` input to the explicit causal
+  history vector -- still no RNN (a GRU is considered only at R3.3, and
+  only with the RQ5 latency cost quantified).
 * **Ablation-native.** The forward pass accepts a per-expert
   ``stream_mask`` (from :func:`verifier.ablations.stream_active_mask`).
   Masked experts have their evidence zeroed *and* their gate weight forced
@@ -57,9 +61,10 @@ from torch import nn
 
 from verifier.ablations import STREAM_ORDER, stream_active_mask
 from verifier.features import (
-    FEATURE_NAMES,
-    FEATURE_STREAMS,
+    HARQ_HISTORY_WINDOWS,
     ORACLE_MEDIATED_STREAMS,
+    feature_names_for,
+    feature_streams_for,
 )
 
 __all__ = [
@@ -118,6 +123,15 @@ class VerifierConfig:
     seed
         If set, initialize all module weights under this seed (via a
         forked RNG so the global stream is untouched).
+    harq_history
+        Sprint R1.4 item-5b flag. ``None`` (default) builds the frozen
+        v1 17-feature detector, byte-identical to pre-R1.4 checkpoints.
+        An entry of :data:`verifier.features.HARQ_HISTORY_WINDOWS`
+        (5/10/20) builds the sibling detector whose ``HarqBlerExpert``
+        consumes the causal history vector instead of the three scalar
+        summaries (same shallow MLP expert, wider input; no recurrence).
+        Must match the ``harq_history`` the feature bundle was built
+        with -- the forward pass fail-louds on a width mismatch.
     """
 
     expert_hidden: int = 16
@@ -125,6 +139,7 @@ class VerifierConfig:
     activation: str = "relu"
     dropout: float = 0.0
     seed: int | None = None
+    harq_history: int | None = None
 
     def __post_init__(self) -> None:
         if self.activation not in _ACTIVATIONS:
@@ -135,10 +150,24 @@ class VerifierConfig:
             raise ValueError("expert_hidden and gate_hidden must be >= 1")
         if not (0.0 <= self.dropout < 1.0):
             raise ValueError(f"dropout must be in [0, 1), got {self.dropout}")
+        if self.harq_history is not None and self.harq_history not in HARQ_HISTORY_WINDOWS:
+            raise ValueError(
+                f"harq_history must be None or one of {HARQ_HISTORY_WINDOWS!r}, "
+                f"got {self.harq_history!r}"
+            )
+
+    def feature_names(self) -> tuple[str, ...]:
+        """Ordered feature contract this config binds to (R1.4-aware)."""
+        return feature_names_for(self.harq_history)
+
+    def feature_streams(self) -> dict[str, tuple[str, ...]]:
+        """Feature -> stream partition this config binds to (R1.4-aware)."""
+        return feature_streams_for(self.harq_history)
 
     def expert_dims(self) -> dict[str, int]:
         """Input dim per expert (== stream feature count), in stream order."""
-        return {stream: len(FEATURE_STREAMS[stream]) for stream in STREAM_ORDER}
+        streams = self.feature_streams()
+        return {stream: len(streams[stream]) for stream in STREAM_ORDER}
 
 
 @dataclass(frozen=True)
@@ -254,8 +283,10 @@ class ZTCSIVerifier(nn.Module):
     Forward
     -------
     ``forward(x, stream_mask=None) -> VerifierOutput`` where ``x`` is a
-    ``(B, n_features)`` feature batch in :data:`verifier.features.FEATURE_NAMES`
-    column order and ``stream_mask`` is an optional ``(n_experts,)`` boolean
+    ``(B, n_features)`` feature batch in the config-resolved contract
+    order (:meth:`VerifierConfig.feature_names`; the frozen v1
+    :data:`verifier.features.FEATURE_NAMES` when ``harq_history`` is
+    ``None``) and ``stream_mask`` is an optional ``(n_experts,)`` boolean
     (or 0/1) mask from :func:`verifier.ablations.stream_active_mask`. When
     omitted, every expert is active (the ``full_fusion`` cell).
     """
@@ -265,16 +296,23 @@ class ZTCSIVerifier(nn.Module):
         self.config = config or VerifierConfig()
         self.stream_order: tuple[str, ...] = STREAM_ORDER
         self.n_experts: int = len(STREAM_ORDER)
-        self.n_features: int = len(FEATURE_NAMES)
+        # R1.4: the feature contract is config-resolved. harq_history=None
+        # returns the frozen v1 module constants (identity), so a default
+        # construction is bit-for-bit the pre-R1.4 architecture and every
+        # existing checkpoint stays loadable.
+        feature_names = self.config.feature_names()
+        feature_streams = self.config.feature_streams()
+        self.feature_names: tuple[str, ...] = feature_names
+        self.n_features: int = len(feature_names)
 
-        # Column indices of each stream within a FEATURE_NAMES-ordered row,
+        # Column indices of each stream within a contract-ordered row,
         # and the owning-stream index of each feature (streams are disjoint,
         # so every feature has exactly one owner). Used to zero masked
         # streams and to slice per-expert inputs.
         stream_cols: dict[str, tuple[int, ...]] = {}
         feature_owner = torch.empty(self.n_features, dtype=torch.long)
         for k, stream in enumerate(STREAM_ORDER):
-            cols = tuple(FEATURE_NAMES.index(name) for name in FEATURE_STREAMS[stream])
+            cols = tuple(feature_names.index(name) for name in feature_streams[stream])
             stream_cols[stream] = cols
             for c in cols:
                 feature_owner[c] = k
@@ -293,7 +331,7 @@ class ZTCSIVerifier(nn.Module):
             self.experts = nn.ModuleDict(
                 {
                     stream: _EXPERT_CLASSES[stream](
-                        in_dim=len(FEATURE_STREAMS[stream]),
+                        in_dim=len(feature_streams[stream]),
                         hidden=cfg.expert_hidden,
                         activation=cfg.activation,
                         dropout=cfg.dropout,
@@ -360,7 +398,8 @@ class ZTCSIVerifier(nn.Module):
     def forward(self, x: torch.Tensor, stream_mask: torch.Tensor | None = None) -> VerifierOutput:
         if x.dim() != 2 or x.shape[1] != self.n_features:
             raise ValueError(
-                f"x must be (B, {self.n_features}) in FEATURE_NAMES order, got {tuple(x.shape)}"
+                f"x must be (B, {self.n_features}) in the model's feature-contract order "
+                f"(harq_history={self.config.harq_history!r}), got {tuple(x.shape)}"
             )
         x = x.to(torch.float32)
         device = x.device

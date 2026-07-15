@@ -44,7 +44,12 @@ from typing import Any
 
 import numpy as np
 
-from verifier.features import DEFAULT_WINDOW, FEATURE_NAMES, FeatureVector, build_verifier_features
+from verifier.features import (
+    DEFAULT_WINDOW,
+    FeatureVector,
+    build_verifier_features,
+    feature_names_for,
+)
 
 __all__ = [
     "FeatureBundle",
@@ -182,6 +187,7 @@ def features_for_columns(
     columns: Mapping[str, Any],
     *,
     window: int = DEFAULT_WINDOW,
+    harq_history: int | None = None,
     is_attacked: int | Sequence[int] | np.ndarray | None = None,
     attack_label_id: int | Sequence[int] | np.ndarray | None = None,
 ) -> FeatureVector:
@@ -192,6 +198,10 @@ def features_for_columns(
     caller passes a scalar (broadcast per slot) or an array. HDF5 shards
     already carry these columns, so callers on that path pass ``None`` and
     let :func:`build_verifier_features` read them from the record.
+
+    ``harq_history`` is the Sprint R1.4 item-5b flag, forwarded verbatim
+    to :func:`verifier.features.build_verifier_features` (``None`` keeps
+    the frozen v1 feature set).
     """
     record: dict[str, Any] = dict(columns)
     n = _infer_n_slots(record)
@@ -199,7 +209,7 @@ def features_for_columns(
         record["is_attacked"] = _broadcast_label(is_attacked, n, "is_attacked")
     if attack_label_id is not None:
         record["attack_label_id"] = _broadcast_label(attack_label_id, n, "attack_label_id")
-    return build_verifier_features(record, window=window)
+    return build_verifier_features(record, window=window, harq_history=harq_history)
 
 
 def _infer_n_slots(record: Mapping[str, Any]) -> int:
@@ -230,10 +240,11 @@ def load_sample_from_hdf5(
     attack: str,
     seed: int = -1,
     window: int = DEFAULT_WINDOW,
+    harq_history: int | None = None,
 ) -> ScenarioSample:
     """Load one scenario's :class:`ScenarioSample` from an HDF5 shard."""
     columns = load_columns_from_hdf5(shard_path)
-    fv = features_for_columns(columns, window=window)
+    fv = features_for_columns(columns, window=window, harq_history=harq_history)
     return ScenarioSample(
         scenario_id=scenario_id,
         attack=attack,
@@ -253,6 +264,7 @@ def load_sample_from_vignette(
     attack_label_id: int = 0,
     seed: int = -1,
     window: int = DEFAULT_WINDOW,
+    harq_history: int | None = None,
 ) -> ScenarioSample:
     """Load one :class:`ScenarioSample` from a vignette preview.
 
@@ -261,7 +273,11 @@ def load_sample_from_vignette(
     """
     columns = load_columns_from_vignette(source)
     fv = features_for_columns(
-        columns, window=window, is_attacked=is_attacked, attack_label_id=attack_label_id
+        columns,
+        window=window,
+        harq_history=harq_history,
+        is_attacked=is_attacked,
+        attack_label_id=attack_label_id,
     )
     return ScenarioSample(
         scenario_id=scenario_id,
@@ -288,7 +304,7 @@ class FeatureBundle:
     Attributes
     ----------
     x
-        ``(N, F)`` float32 feature matrix in :data:`FEATURE_NAMES` order.
+        ``(N, F)`` float32 feature matrix in :attr:`feature_names` order.
     y
         ``(N,)`` int64 ``is_attacked`` labels.
     attack_label_id
@@ -301,11 +317,15 @@ class FeatureBundle:
         Per-scenario metadata (length ``n_scenarios``), in the order the
         bundle was assembled.
     feature_names
-        Column order (== :data:`FEATURE_NAMES`).
+        Column order (the contract the samples were built under; the
+        frozen v1 :data:`FEATURE_NAMES` when ``harq_history`` is None).
     window
         Causal window used to build the features.
     any_oracle_mediated
         Whether any constituent sample consumed oracle-mediated evidence.
+    harq_history
+        Sprint R1.4 item-5b flag the samples were built with (``None``
+        for the frozen v1 feature set).
     """
 
     x: np.ndarray
@@ -318,6 +338,7 @@ class FeatureBundle:
     feature_names: tuple[str, ...]
     window: int
     any_oracle_mediated: bool
+    harq_history: int | None = None
 
     @property
     def n_slots(self) -> int:
@@ -344,6 +365,7 @@ class FeatureBundle:
             "n_scenarios": self.n_scenarios,
             "feature_names": list(self.feature_names),
             "window": int(self.window),
+            "harq_history": None if self.harq_history is None else int(self.harq_history),
             "positive_rate": self.positive_rate,
             "any_oracle_mediated": bool(self.any_oracle_mediated),
         }
@@ -369,6 +391,7 @@ def build_bundle(
     samples: Sequence[ScenarioSample],
     *,
     window: int | None = None,
+    harq_history: int | None = None,
 ) -> FeatureBundle:
     """Concatenate scenario samples into a single :class:`FeatureBundle`.
 
@@ -376,14 +399,21 @@ def build_bundle(
     ----------
     samples
         Non-empty sequence of :class:`ScenarioSample`. All must share the
-        same feature width (:data:`FEATURE_NAMES`) and causal window.
+        feature contract selected by ``harq_history`` and the same causal
+        window.
     window
         Optional expected window; if given, every sample must match it.
+    harq_history
+        Expected Sprint R1.4 feature contract. ``None`` (default) demands
+        the frozen v1 :data:`FEATURE_NAMES`; 5/10/20 demands the matching
+        history-variant contract. Every sample must have been built with
+        the same setting -- a mismatch fails loud here rather than as a
+        shape error inside the detector.
 
     Raises
     ------
     LoaderError
-        On an empty sequence or a window/feature-width disagreement.
+        On an empty sequence or a window/contract disagreement.
     """
     if not samples:
         raise LoaderError("build_bundle: no samples provided")
@@ -395,9 +425,18 @@ def build_bundle(
     if window is not None and window != bundle_window:
         raise LoaderError(f"expected window {window}, samples carry {bundle_window}")
 
+    expected_names = feature_names_for(harq_history)
     for s in samples:
-        if tuple(s.features.names) != FEATURE_NAMES:
-            raise LoaderError(f"sample {s.scenario_id!r} has non-canonical feature order")
+        if s.features.harq_history != harq_history:
+            raise LoaderError(
+                f"sample {s.scenario_id!r} was built with harq_history="
+                f"{s.features.harq_history!r}, expected {harq_history!r}"
+            )
+        if tuple(s.features.names) != expected_names:
+            raise LoaderError(
+                f"sample {s.scenario_id!r} has non-canonical feature order for "
+                f"harq_history={harq_history!r}"
+            )
 
     x_parts: list[np.ndarray] = []
     y_parts: list[np.ndarray] = []
@@ -427,7 +466,8 @@ def build_bundle(
         scenario_ids=tuple(ids),
         scenario_attacks=tuple(attacks),
         scenario_seeds=tuple(seeds),
-        feature_names=FEATURE_NAMES,
+        feature_names=expected_names,
         window=bundle_window,
         any_oracle_mediated=any_oracle,
+        harq_history=harq_history,
     )

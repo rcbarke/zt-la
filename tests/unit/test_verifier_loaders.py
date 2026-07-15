@@ -266,3 +266,68 @@ def test_torch_dataset_materializes_when_torch_present() -> None:
     assert x0.shape[0] == len(FEATURE_NAMES)
     assert x0.dtype == torch.float32
     assert y0.dtype == torch.float32
+
+
+# ---------------------------------------------------------------------------
+# Sprint R1.4 -- HARQ/BLER history-window threading (item 5b)
+# ---------------------------------------------------------------------------
+
+from verifier.features import (  # noqa: E402  (sprint-scoped import block)
+    HARQ_HISTORY_WINDOWS,
+    feature_names_for,
+)
+
+
+def _history_samples(history: int, *, n: int = 20) -> list[Any]:
+    return [
+        load_sample_from_vignette(
+            _preview_record(attacked=bool(k % 2), n=n, seed=k),
+            scenario_id=f"hist_s{k}",
+            attack="over_report" if k % 2 else "null",
+            is_attacked=k % 2,
+            attack_label_id=k % 2,
+            harq_history=history,
+        )
+        for k in range(4)
+    ]
+
+
+@pytest.mark.parametrize("history", HARQ_HISTORY_WINDOWS)
+def test_bundle_carries_history_contract(history: int) -> None:
+    """Threading gate: loaders build and stack the variant contract."""
+    samples = _history_samples(history)
+    b = build_bundle(samples, harq_history=history)
+    expected = feature_names_for(history)
+    assert b.feature_names == expected
+    assert b.x.shape == (4 * 20, len(expected))
+    assert b.harq_history == history
+    prov = b.provenance()
+    json.dumps(prov, sort_keys=True)
+    assert prov["harq_history"] == history
+    assert prov["n_features"] == len(expected)
+
+
+def test_bundle_contract_mismatch_fails_loud() -> None:
+    """A frozen-set bundle rejects history samples, and vice versa."""
+    frozen = _mixed_samples(n_null=1, n_att=1, n=10)
+    history = _history_samples(10, n=10)
+    with pytest.raises(LoaderError, match="harq_history"):
+        build_bundle(history)  # default expects the frozen contract
+    with pytest.raises(LoaderError, match="harq_history"):
+        build_bundle(frozen, harq_history=10)
+    with pytest.raises(LoaderError, match="harq_history"):
+        build_bundle([*frozen, *history], harq_history=10)
+
+
+def test_features_for_columns_threads_history() -> None:
+    cols = load_columns_from_vignette(_preview_record(attacked=False, n=15, seed=2))
+    fv = features_for_columns(cols, harq_history=5, is_attacked=0, attack_label_id=0)
+    assert fv.harq_history == 5
+    assert fv.names == feature_names_for(5)
+
+
+def test_default_bundle_provenance_history_none() -> None:
+    b = build_bundle(_mixed_samples(n_null=1, n_att=1, n=10))
+    assert b.harq_history is None
+    assert b.provenance()["harq_history"] is None
+    assert b.feature_names == FEATURE_NAMES

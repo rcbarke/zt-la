@@ -75,13 +75,29 @@ class TrainConfigError(ValueError):
 
 @dataclass(frozen=True)
 class ModelConfig:
-    """MoE architecture knobs (maps 1:1 to :class:`verifier.models.VerifierConfig`)."""
+    """MoE architecture knobs (maps 1:1 to :class:`verifier.models.VerifierConfig`).
+
+    ``harq_history`` is the Sprint R1.4 item-5b flag: ``None`` (default)
+    trains the frozen v1 17-feature detector; 5/10/20 trains the sibling
+    whose HARQ/BLER expert consumes the explicit causal history vector.
+    The driver must build the feature bundles with the same setting.
+    """
 
     expert_hidden: int = 16
     gate_hidden: int = 16
     activation: str = "relu"
     dropout: float = 0.0
     seed: int | None = 0
+    harq_history: int | None = None
+
+    def __post_init__(self) -> None:
+        from verifier.features import HARQ_HISTORY_WINDOWS
+
+        if self.harq_history is not None and self.harq_history not in HARQ_HISTORY_WINDOWS:
+            raise TrainConfigError(
+                f"model.harq_history must be null or one of {list(HARQ_HISTORY_WINDOWS)!r}, "
+                f"got {self.harq_history!r}"
+            )
 
     def to_verifier_config(self) -> VerifierConfig:
         return VerifierConfig(
@@ -90,6 +106,7 @@ class ModelConfig:
             activation=self.activation,
             dropout=self.dropout,
             seed=self.seed,
+            harq_history=self.harq_history,
         )
 
 
@@ -600,6 +617,12 @@ def train_verifier(
     torch.manual_seed(tcfg.seed)
 
     model = _build_verifier(cfg).to(device)
+    if int(train_bundle.x.shape[1]) != int(model.n_features):
+        raise TrainConfigError(
+            f"train bundle width {int(train_bundle.x.shape[1])} != model n_features "
+            f"{int(model.n_features)} (model.harq_history={cfg.model.harq_history!r}); "
+            "build the bundles with the same harq_history setting as the model config"
+        )
     stream_mask = model.stream_mask_for(ablation, device=device)
     oracle_mediated = bool(model.oracle_mediated(stream_mask))
 
@@ -861,6 +884,7 @@ def _build_provenance(
                 "activation": cfg.model.activation,
                 "dropout": cfg.model.dropout,
                 "seed": cfg.model.seed,
+                "harq_history": cfg.model.harq_history,
             },
             "train": {
                 "epochs": cfg.train.epochs,

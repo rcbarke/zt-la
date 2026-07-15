@@ -1,0 +1,23 @@
+# =============================================================================
+# Revision Sprint R1.4 -- item-5b sibling cell: full fusion + 20-slot
+# HARQ/BLER history window
+# =============================================================================
+# SIBLING detection run for Sprint R3.3: identical to full_fusion.yaml
+# except model.harq_history=20, which replaces the three scalar causal
+# summaries in the HarqBlerExpert (acknack_surprise_causal_mean,
+# rolling_bler_mismatch, rue_waste_growth) with the explicit causal
+# last-20-slot history vector over (observed_nack, bler_predicted,
+# rue_waste_causal). Same shallow MLP expert; no RNN.
+#
+# The distinct `name:` keeps checkpoints ({name}__{ablation}__seed{n}.pt)
+# from clobbering the frozen full_fusion detector this sibling is compared
+# against. Run as a SEPARATE 03_train_verifier invocation (the driver
+# builds one shared bundle per invocation and refuses mixed contracts).
+# =============================================================================
+extends: _base.yaml
+
+name: full_fusion_harq_hist20
+ablation: full_fusion
+
+model:
+  harq_history: 20

@@ -377,3 +377,210 @@ def test_determinism_same_input_same_matrix() -> None:
     fv2 = build_verifier_features(rec)
     np.testing.assert_array_equal(fv1.matrix, fv2.matrix)
     np.testing.assert_array_equal(fv1.labels, fv2.labels)
+
+
+# ---------------------------------------------------------------------------
+# Sprint R1.4 -- HARQ/BLER history-window ablation flag (item 5b)
+# ---------------------------------------------------------------------------
+
+from verifier.features import (  # noqa: E402  (sprint-scoped import block)
+    HARQ_HISTORY_REPLACED_FEATURES,
+    HARQ_HISTORY_SERIES,
+    HARQ_HISTORY_WINDOWS,
+    feature_names_for,
+    feature_streams_for,
+    harq_history_feature_names,
+)
+
+
+def test_harq_history_flag_off_is_frozen_set() -> None:
+    """Spec-named R1.4 gate: flag off is provably the frozen v1 set.
+
+    Three layers of identity: (i) the contract helpers return the frozen
+    module constants THEMSELVES (object identity, not copies), (ii) a
+    default build and an explicit ``harq_history=None`` build both emit
+    the frozen names/streams, and (iii) their matrices are byte-identical
+    (same dtype, same bytes), so the R0.4 frozen-surface invariant holds
+    through the new code path.
+    """
+    assert feature_names_for(None) is FEATURE_NAMES
+    assert feature_streams_for(None) is FEATURE_STREAMS
+
+    rec = _honest_record(40, seed=3, include_rue=True)
+    fv_default = build_verifier_features(rec)
+    fv_none = build_verifier_features(rec, harq_history=None)
+    assert fv_default.names == FEATURE_NAMES
+    assert fv_none.names == FEATURE_NAMES
+    assert fv_default.streams == FEATURE_STREAMS
+    assert fv_default.harq_history is None
+    assert fv_default.matrix.dtype == fv_none.matrix.dtype
+    assert fv_default.matrix.tobytes() == fv_none.matrix.tobytes()
+    # The replaced summaries are all still present when the flag is off.
+    for name in HARQ_HISTORY_REPLACED_FEATURES:
+        assert name in fv_default.names
+
+
+@pytest.mark.parametrize("history", HARQ_HISTORY_WINDOWS)
+def test_harq_history_vector_shape(history: int) -> None:
+    """Spec-named R1.4 gate: the x-slot history vector has the right width.
+
+    The variant replaces 3 scalar summaries with ``3 * x`` history
+    features (three series, lags ``0 .. x-1`` each), so the matrix is
+    ``(N, 14 + 3x)`` and the ``harq_bler`` stream is ``2 + 3x`` wide.
+    """
+    n = 35
+    rec = _honest_record(n, seed=5, include_rue=True)
+    fv = build_verifier_features(rec, harq_history=history)
+    expected_width = (len(FEATURE_NAMES) - 3) + 3 * history
+    assert fv.matrix.shape == (n, expected_width)
+    assert fv.names == feature_names_for(history)
+    assert fv.harq_history == history
+    assert len(fv.streams["harq_bler"]) == 2 + 3 * history
+    assert fv.stream_matrix("harq_bler").shape == (n, 2 + 3 * history)
+    # History names are present, series-major, lag-minor.
+    hist_names = harq_history_feature_names(history)
+    assert len(hist_names) == 3 * history
+    assert fv.names[-len(hist_names) :] == hist_names
+    # The three replaced summaries are gone; retained features remain.
+    for name in HARQ_HISTORY_REPLACED_FEATURES:
+        assert name not in fv.names
+    assert "acknack_surprise" in fv.names
+    assert "rue_waste_causal" in fv.names
+
+
+def test_harq_history_invalid_length_raises() -> None:
+    rec = _honest_record(10, include_rue=True)
+    for bad in (0, 1, 7, -5, 21):
+        with pytest.raises(FeatureExtractionError, match="harq_history"):
+            build_verifier_features(rec, harq_history=bad)
+    with pytest.raises(FeatureExtractionError, match="harq_history"):
+        feature_names_for(3)
+    with pytest.raises(FeatureExtractionError, match="harq_history"):
+        feature_streams_for(3)
+
+
+def test_harq_history_streams_partition_is_exact() -> None:
+    """The variant streams stay disjoint and cover the variant names."""
+    for history in HARQ_HISTORY_WINDOWS:
+        names = feature_names_for(history)
+        streams = feature_streams_for(history)
+        assert tuple(streams.keys()) == tuple(FEATURE_STREAMS.keys())
+        covered = [f for fs in streams.values() for f in fs]
+        assert sorted(covered) == sorted(names)
+        assert len(covered) == len(set(covered))
+        # Only the harq_bler stream differs from the frozen partition.
+        for stream, members in streams.items():
+            if stream != "harq_bler":
+                assert members == FEATURE_STREAMS[stream]
+
+
+def test_harq_history_lag_semantics_are_causal() -> None:
+    """History lag k at slot t equals the series at slot t - k (0-padded).
+
+    Uses ``bler_predicted`` because the record carries it verbatim, so
+    the expected lags are directly checkable against the input column.
+    """
+    n = 30
+    history = 5
+    rec = _honest_record(n, seed=9, include_rue=True)
+    bler = np.linspace(0.02, 0.30, n)
+    rec["bler_predicted"] = bler.astype(np.float64)
+    # All-ACK HARQ keeps observed_nack = 0 exactly (no MISSING backfill).
+    fv = build_verifier_features(rec, harq_history=history)
+    for k in range(history):
+        col = fv.column(f"harq_hist_bler_predicted_lag{k:02d}")
+        expected = np.zeros(n, dtype=np.float64)
+        expected[k:] = bler[: n - k]
+        np.testing.assert_array_equal(col, expected)
+        nack_col = fv.column(f"harq_hist_observed_nack_lag{k:02d}")
+        np.testing.assert_array_equal(nack_col, np.zeros(n))
+
+
+def test_harq_history_prefix_invariance() -> None:
+    """No future leakage: a prefix record reproduces the prefix rows."""
+    n, cut, history = 40, 22, 10
+    rec_full = _honest_record(n, seed=13, include_rue=True)
+    rec_prefix = {k: (v[:cut] if isinstance(v, np.ndarray) else v) for k, v in rec_full.items()}
+    fv_full = build_verifier_features(rec_full, harq_history=history)
+    fv_prefix = build_verifier_features(rec_prefix, harq_history=history)
+    np.testing.assert_array_equal(fv_full.matrix[:cut], fv_prefix.matrix)
+
+
+def test_harq_history_rue_series_degrades_without_columns() -> None:
+    """Preview records (no RUE columns) zero the waste history and flag it."""
+    history = 5
+    rec = _preview_record(25)
+    fv = build_verifier_features(rec, harq_history=history)
+    assert "rue_waste_causal" in fv.degraded_features
+    for k in range(history):
+        name = f"harq_hist_rue_waste_lag{k:02d}"
+        assert name in fv.degraded_features
+        np.testing.assert_array_equal(fv.column(name), np.zeros(25))
+    # The frozen-set degrade name rue_waste_growth does not exist here.
+    assert "rue_waste_growth" not in fv.degraded_features
+    assert np.isfinite(fv.matrix).all()
+
+
+def test_harq_history_provenance_records_flag() -> None:
+    import json
+
+    rec = _honest_record(15, include_rue=True)
+    fv = build_verifier_features(rec, harq_history=10)
+    prov = fv.provenance()
+    json.dumps(prov, sort_keys=True)
+    assert prov["harq_history"] == 10
+    assert prov["n_features"] == len(feature_names_for(10))
+    fv_off = build_verifier_features(rec)
+    assert fv_off.provenance()["harq_history"] is None
+
+
+def test_harq_history_supersets_replaced_summaries() -> None:
+    """For x == window, the replaced summaries are recoverable from the
+    history block on slots ``t >= x - 1`` (information monotonicity).
+    """
+    n, window, history = 40, 10, 10
+    rec = _honest_record(n, seed=17, include_rue=True)
+    # Mix ACK/NACK so the surprise series is non-trivial.
+    harq = np.ones(n, dtype=np.int64)
+    harq[::3] = 0  # NACK code path exercised via link_adaptation constants
+    from link_adaptation import NACK
+
+    harq[::3] = NACK
+    rec["harq_feedback"] = harq
+    fv_off = build_verifier_features(rec, window=window)
+    fv_on = build_verifier_features(rec, window=window, harq_history=history)
+
+    obs = np.column_stack(
+        [fv_on.column(f"harq_hist_observed_nack_lag{k:02d}") for k in range(history)]
+    )
+    pred = np.column_stack(
+        [fv_on.column(f"harq_hist_bler_predicted_lag{k:02d}") for k in range(history)]
+    )
+    # rolling_bler_mismatch = trailing_mean(observed) - trailing_mean(pred).
+    recovered = (obs - pred).mean(axis=1)
+    np.testing.assert_allclose(
+        recovered[history - 1 :],
+        fv_off.column("rolling_bler_mismatch")[history - 1 :],
+        atol=1e-12,
+    )
+    # acknack_surprise_causal_mean = trailing_mean(|observed - pred|).
+    recovered_abs = np.abs(obs - pred).mean(axis=1)
+    np.testing.assert_allclose(
+        recovered_abs[history - 1 :],
+        fv_off.column("acknack_surprise_causal_mean")[history - 1 :],
+        atol=1e-12,
+    )
+    # rue_waste_growth = lag0 - lag1 of the waste series.
+    recovered_growth = fv_on.column("harq_hist_rue_waste_lag00") - fv_on.column(
+        "harq_hist_rue_waste_lag01"
+    )
+    np.testing.assert_allclose(
+        recovered_growth[1:], fv_off.column("rue_waste_growth")[1:], atol=1e-12
+    )
+
+
+def test_harq_history_series_registry_matches_names() -> None:
+    assert HARQ_HISTORY_SERIES == ("observed_nack", "bler_predicted", "rue_waste")
+    names = harq_history_feature_names(5)
+    for series in HARQ_HISTORY_SERIES:
+        assert sum(1 for n_ in names if f"harq_hist_{series}_lag" in n_) == 5

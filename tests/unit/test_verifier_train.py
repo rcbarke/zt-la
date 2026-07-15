@@ -28,7 +28,10 @@ from typing import Any
 
 import numpy as np
 import pytest
-from dataset.wheatley_csi.loaders import build_bundle, load_sample_from_vignette
+from dataset.wheatley_csi.loaders import (
+    build_bundle,
+    load_sample_from_vignette,
+)
 
 from verifier.train import (
     TrainConfigError,
@@ -38,6 +41,9 @@ from verifier.train import (
     train_verifier,
 )
 
+# verifier.train imports verifier.models (torch-backed) at module load, so
+# the skip guard must run BEFORE that import or a torch-free host errors at
+# collection instead of skipping cleanly.
 pytest.importorskip("torch")
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -256,3 +262,96 @@ def test_train_verifier_oracle_flag_per_ablation(name: str, oracle: bool) -> Non
     b = _bundle()
     res = train_verifier(_fast_cfg(name), train_bundle=b, val_bundle=b, save=False)
     assert res.oracle_mediated is oracle
+
+
+# ---------------------------------------------------------------------------
+# Sprint R1.4 -- HARQ/BLER history-window sibling trains (item 5b)
+# ---------------------------------------------------------------------------
+
+from verifier.features import HARQ_HISTORY_WINDOWS, feature_names_for  # noqa: E402
+
+
+def _history_bundle(history: int, *, n_null: int = 4, n_att: int = 4, n: int = 40):
+    """Synthetic bias-separable bundle built under the history contract."""
+    null_samples = [
+        load_sample_from_vignette(
+            {"verifier_features": _preview_block(attacked=False, n=n, seed=k)},
+            scenario_id=f"null_s{k}",
+            attack="null",
+            is_attacked=0,
+            attack_label_id=0,
+            harq_history=history,
+        )
+        for k in range(n_null)
+    ]
+    att_samples = [
+        load_sample_from_vignette(
+            {"verifier_features": _preview_block(attacked=True, n=n, seed=100 + k)},
+            scenario_id=f"over_s{k}",
+            attack="over_report",
+            is_attacked=1,
+            attack_label_id=1,
+            harq_history=history,
+        )
+        for k in range(n_att)
+    ]
+    return build_bundle([*null_samples, *att_samples], harq_history=history)
+
+
+def _fast_history_cfg(history: int):
+    """Load the shipped R1.4 sibling config, shrunk to a fast smoke run."""
+    from dataclasses import replace
+
+    cfg = load_experiment_config(_CONFIG_DIR / f"full_fusion_harq_hist{history}.yaml")
+    fast_train = replace(cfg.train, epochs=12, batch_size=64, early_stopping_patience=None)
+    raw = dict(cfg.raw)
+    raw["train"] = {**raw.get("train", {}), "epochs": 12, "batch_size": 64}
+    return replace(cfg, train=fast_train, raw=raw)
+
+
+@pytest.mark.parametrize("history", HARQ_HISTORY_WINDOWS)
+def test_history_sibling_config_loads(history: int) -> None:
+    cfg = load_experiment_config(_CONFIG_DIR / f"full_fusion_harq_hist{history}.yaml")
+    assert cfg.model.harq_history == history
+    assert cfg.resolved_ablation() == "full_fusion"
+    assert cfg.name == f"full_fusion_harq_hist{history}"
+    # The frozen full_fusion config still resolves with the default contract.
+    frozen = load_experiment_config(_CONFIG_DIR / "full_fusion.yaml")
+    assert frozen.model.harq_history is None
+
+
+def test_model_config_rejects_bad_history() -> None:
+    from verifier.train import ModelConfig
+
+    with pytest.raises(TrainConfigError, match="harq_history"):
+        ModelConfig(harq_history=7)
+
+
+def test_history_sibling_detector_trains() -> None:
+    """R1.4 acceptance: the sibling detector trains end-to-end.
+
+    Same trainer, same Lagrangian-free BCE objective, same ablation
+    machinery -- only the HarqBlerExpert input widens. The bias-separable
+    synthetic task must be learnable through the variant contract.
+    """
+    history = 10
+    b = _history_bundle(history)
+    assert b.x.shape[1] == len(feature_names_for(history))
+    cfg = _fast_history_cfg(history)
+    res = train_verifier(cfg, train_bundle=b, val_bundle=b, save=False)
+    assert res.oracle_mediated is True  # full fusion keeps the oracle streams
+    # Same clear-signal bar as the frozen full_fusion smoke test: the
+    # bias-separable task must be learnable through the variant contract.
+    assert res.best_metric > 0.8
+    prov = res.provenance
+    assert prov["config"]["model"]["harq_history"] == history
+    json.dumps(prov, sort_keys=True)
+
+
+def test_history_contract_mismatch_fails_loud_in_trainer() -> None:
+    """Frozen bundle + sibling model config is a config error, not a
+    mid-training shape crash."""
+    b = _bundle()  # frozen v1 contract
+    cfg = _fast_history_cfg(5)
+    with pytest.raises(TrainConfigError, match="harq_history"):
+        train_verifier(cfg, train_bundle=b, val_bundle=b, save=False)

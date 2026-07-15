@@ -105,7 +105,9 @@ def test_gate_weights_sum_to_one_full_fusion() -> None:
 
 def test_forward_rejects_wrong_width() -> None:
     model = ZTCSIVerifier.default()
-    with pytest.raises(ValueError, match="FEATURE_NAMES order"):
+    # R1.4 re-worded the width error to name the config-resolved feature
+    # contract (harq_history-aware) instead of the frozen FEATURE_NAMES.
+    with pytest.raises(ValueError, match="feature-contract order"):
         model(torch.zeros((4, N_FEATURES + 1)))
 
 
@@ -220,3 +222,80 @@ def test_forward_is_deterministic_in_eval() -> None:
     model = ZTCSIVerifier(VerifierConfig(seed=11)).eval()
     x = _random_batch(8, seed=12)
     torch.testing.assert_close(model(x).trust, model(x).trust)
+
+
+# ---------------------------------------------------------------------------
+# Sprint R1.4 -- HARQ/BLER history-window sibling detector (item 5b)
+# ---------------------------------------------------------------------------
+
+from verifier.features import (  # noqa: E402  (sprint-scoped import block)
+    HARQ_HISTORY_WINDOWS,
+    feature_names_for,
+    feature_streams_for,
+)
+
+
+def test_default_config_is_frozen_v1_contract() -> None:
+    """harq_history=None constructs the pre-R1.4 architecture bit-for-bit:
+    same n_features, same expert dims, same state-dict keys and shapes.
+    """
+    model = ZTCSIVerifier(VerifierConfig(seed=0))
+    assert model.config.harq_history is None
+    assert model.n_features == N_FEATURES
+    assert model.feature_names == FEATURE_NAMES
+    dims = VerifierConfig().expert_dims()
+    assert dims["harq_bler"] == len(FEATURE_STREAMS["harq_bler"])
+    sd = model.state_dict()
+    assert sd["experts.harq_bler.net.0.weight"].shape == (16, 5)
+    assert sd["gate.net.0.weight"].shape == (16, N_FEATURES)
+
+
+@pytest.mark.parametrize("history", HARQ_HISTORY_WINDOWS)
+def test_history_sibling_widths(history: int) -> None:
+    cfg = VerifierConfig(seed=0, harq_history=history)
+    names = feature_names_for(history)
+    streams = feature_streams_for(history)
+    model = ZTCSIVerifier(cfg)
+    assert model.n_features == len(names) == (N_FEATURES - 3) + 3 * history
+    assert cfg.expert_dims()["harq_bler"] == 2 + 3 * history
+    sd = model.state_dict()
+    assert sd["experts.harq_bler.net.0.weight"].shape == (16, 2 + 3 * history)
+    assert sd["gate.net.0.weight"].shape == (16, len(names))
+    # Non-HARQ experts keep their frozen widths.
+    for stream in STREAM_ORDER:
+        if stream != "harq_bler":
+            assert cfg.expert_dims()[stream] == len(streams[stream])
+            assert cfg.expert_dims()[stream] == len(FEATURE_STREAMS[stream])
+
+
+def test_history_sibling_forward_and_masking() -> None:
+    history = 10
+    cfg = VerifierConfig(seed=1, harq_history=history)
+    model = ZTCSIVerifier(cfg)
+    model.eval()
+    rng = np.random.default_rng(0)
+    x = torch.as_tensor(rng.standard_normal((6, model.n_features)), dtype=torch.float32)
+    out = model(x)
+    assert isinstance(out, VerifierOutput)
+    assert out.trust.shape == (6,)
+    assert torch.all((out.trust >= 0.0) & (out.trust <= 1.0))
+    # harq_only ablation still resolves through the same masks.
+    mask = model.stream_mask_for("harq_only")
+    out_h = model(x, stream_mask=mask)
+    assert out_h.trust.shape == (6,)
+    # Frozen-width input fails loud against the sibling.
+    bad = torch.zeros((2, N_FEATURES), dtype=torch.float32)
+    with pytest.raises(ValueError, match="feature-contract"):
+        model(bad)
+
+
+def test_history_config_rejects_bad_length() -> None:
+    with pytest.raises(ValueError, match="harq_history"):
+        VerifierConfig(harq_history=7)
+
+
+def test_history_sibling_stays_small_for_odu_latency() -> None:
+    # RQ5 guard: even the widest sibling (x=20 -> 74 features) stays a
+    # shallow MLP ensemble, well under the O-DU latency budget class.
+    model = ZTCSIVerifier(VerifierConfig(harq_history=20))
+    assert model.num_parameters() < 5000

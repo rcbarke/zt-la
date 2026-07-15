@@ -67,6 +67,29 @@ displaced-surface truth. When the ``harq_tampered`` column is absent
 alone and ``labels_harq_tampered`` is recorded in
 :attr:`FeatureVector.degraded_features`.
 
+HARQ/BLER history-window ablation (Revision Sprint R1.4, item 5b)
+-----------------------------------------------------------------
+``build_verifier_features(..., harq_history=x)`` with ``x in
+HARQ_HISTORY_WINDOWS`` (5, 10, 20) is the opt-in SALAD-style
+sliding-window ablation: it REPLACES the three scalar causal summaries
+consumed by the HARQ/BLER expert (``acknack_surprise_causal_mean``,
+``rolling_bler_mismatch``, ``rue_waste_growth``) with an explicit
+last-``x``-slot history vector over the raw per-slot series those
+summaries were computed from (``observed_nack``, ``bler_predicted``,
+``rue_waste_causal``), fed into the same shallow MLP expert. The
+history is causal: lag ``k`` at slot ``t`` is the series value at slot
+``t - k``, zero-padded for ``t - k < 0``. For ``x >= window`` the
+history strictly supersets the summarized evidence on slots
+``t >= x - 1`` (the trailing means and the waste first-difference are
+piecewise-linear in the lags), so the R3.3 null-or-win comparison is
+information-monotone by construction. No RNN is introduced here.
+
+The flag is DEFAULT OFF, and the frozen v1 module-level contract
+(:data:`FEATURE_NAMES`, :data:`FEATURE_STREAMS`,
+:data:`ORACLE_MEDIATED_STREAMS`) is never mutated: the variant contract
+is produced by :func:`feature_names_for` / :func:`feature_streams_for`
+so the R0.4 verifier-surface-frozen gate keeps holding byte-exactly.
+
 Purity
 ------
 Reuses :mod:`metrics.rue` (Eqs. 5-7) for the RUE-waste feature rather
@@ -91,11 +114,17 @@ __all__ = [
     "DEFAULT_WINDOW",
     "FEATURE_NAMES",
     "FEATURE_STREAMS",
+    "HARQ_HISTORY_REPLACED_FEATURES",
+    "HARQ_HISTORY_SERIES",
+    "HARQ_HISTORY_WINDOWS",
     "ORACLE_MEDIATED_STREAMS",
     "RUE_FEATURE_NAMES",
     "FeatureExtractionError",
     "FeatureVector",
     "build_verifier_features",
+    "feature_names_for",
+    "feature_streams_for",
+    "harq_history_feature_names",
 ]
 
 
@@ -188,6 +217,96 @@ ORACLE_MEDIATED_STREAMS: tuple[str, ...] = ("channel_ref", "four_stage_spatial")
 RUE_FEATURE_NAMES: tuple[str, ...] = ("rue_waste_causal", "rue_waste_growth")
 
 
+#: Allowed HARQ/BLER history-window lengths for the Sprint R1.4 item-5b
+#: ablation. The R3.3 sibling detection runs sweep exactly this set.
+HARQ_HISTORY_WINDOWS: tuple[int, ...] = (5, 10, 20)
+
+
+#: The three scalar causal summaries the history vector REPLACES when
+#: ``harq_history`` is enabled. All three live in the ``harq_bler``
+#: stream; no other stream is touched by the ablation.
+HARQ_HISTORY_REPLACED_FEATURES: tuple[str, ...] = (
+    "acknack_surprise_causal_mean",
+    "rolling_bler_mismatch",
+    "rue_waste_growth",
+)
+
+
+#: Raw per-slot series the history vector exposes, in feature order.
+#: ``observed_nack`` and ``bler_predicted`` are the two inputs of the
+#: ACK/NACK-surprise and rolling-BLER-mismatch summaries (the SALAD-style
+#: sliding HARQ/BLER window); ``rue_waste`` is the trailing-window
+#: RUE-waste series whose first difference was ``rue_waste_growth``.
+HARQ_HISTORY_SERIES: tuple[str, ...] = ("observed_nack", "bler_predicted", "rue_waste")
+
+
+def _validate_harq_history(harq_history: int | None) -> None:
+    """Fail loud on a history length outside :data:`HARQ_HISTORY_WINDOWS`."""
+    if harq_history is not None and harq_history not in HARQ_HISTORY_WINDOWS:
+        raise FeatureExtractionError(
+            f"harq_history must be None or one of {HARQ_HISTORY_WINDOWS!r}, got {harq_history!r}"
+        )
+
+
+def harq_history_feature_names(harq_history: int) -> tuple[str, ...]:
+    """Ordered history-feature names for one history length.
+
+    Series-major, lag-minor: for each series in
+    :data:`HARQ_HISTORY_SERIES`, lags ``0 .. harq_history - 1`` (lag
+    ``k`` at slot ``t`` reads slot ``t - k``; ``t - k < 0`` is
+    zero-padded). Two-digit lag suffix keeps the names sortable up to
+    the maximum allowed window of 20.
+    """
+    if harq_history not in HARQ_HISTORY_WINDOWS:
+        raise FeatureExtractionError(
+            f"harq_history must be one of {HARQ_HISTORY_WINDOWS!r}, got {harq_history!r}"
+        )
+    return tuple(
+        f"harq_hist_{series}_lag{k:02d}"
+        for series in HARQ_HISTORY_SERIES
+        for k in range(harq_history)
+    )
+
+
+def feature_names_for(harq_history: int | None = None) -> tuple[str, ...]:
+    """Ordered feature names for a given ``harq_history`` setting.
+
+    ``None`` returns the frozen v1 :data:`FEATURE_NAMES` object itself
+    (identity, so the R0.4 frozen-surface invariant is trivially
+    preserved). An allowed history length returns the variant contract:
+    the fourteen retained v1 features in their frozen relative order,
+    followed by the appended history block.
+    """
+    _validate_harq_history(harq_history)
+    if harq_history is None:
+        return FEATURE_NAMES
+    retained = tuple(n for n in FEATURE_NAMES if n not in HARQ_HISTORY_REPLACED_FEATURES)
+    return retained + harq_history_feature_names(harq_history)
+
+
+def feature_streams_for(harq_history: int | None = None) -> dict[str, tuple[str, ...]]:
+    """Feature -> evidence-stream partition for a ``harq_history`` setting.
+
+    ``None`` returns the frozen v1 :data:`FEATURE_STREAMS` object itself.
+    An allowed history length returns a variant partition in which only
+    the ``harq_bler`` stream changes: the two retained per-slot features
+    (``acknack_surprise``, ``rue_waste_causal``) followed by the history
+    block. The five stream keys, their order, and the other four streams
+    are identical to v1, so :data:`verifier.ablations.STREAM_ORDER` and
+    the ablation masks apply unchanged.
+    """
+    _validate_harq_history(harq_history)
+    if harq_history is None:
+        return FEATURE_STREAMS
+    variant = dict(FEATURE_STREAMS)
+    variant["harq_bler"] = (
+        "acknack_surprise",
+        "rue_waste_causal",
+        *harq_history_feature_names(harq_history),
+    )
+    return variant
+
+
 #: Columns needed for the always-on (non-RUE) features. Missing any of
 #: these raises :class:`FeatureExtractionError`.
 _REQUIRED_COLUMNS: tuple[str, ...] = (
@@ -261,6 +380,10 @@ class FeatureVector:
         Causal window (slots) used for the rolling features.
     n_slots
         Number of slots (matrix rows).
+    harq_history
+        Sprint R1.4 item-5b flag: ``None`` for the frozen v1 feature
+        set; an entry of :data:`HARQ_HISTORY_WINDOWS` when the
+        HARQ/BLER history-window variant produced this vector.
     """
 
     names: tuple[str, ...]
@@ -272,6 +395,7 @@ class FeatureVector:
     degraded_features: tuple[str, ...]
     window: int
     n_slots: int
+    harq_history: int | None = None
 
     def feature_index(self, name: str) -> int:
         """Return the matrix column index of feature ``name``."""
@@ -319,6 +443,7 @@ class FeatureVector:
             "oracle_mediated_streams": list(self.oracle_mediated_streams),
             "degraded_features": list(self.degraded_features),
             "window": int(self.window),
+            "harq_history": None if self.harq_history is None else int(self.harq_history),
             "n_slots": int(self.n_slots),
             "n_features": len(self.names),
         }
@@ -377,6 +502,23 @@ def _causal_window_net(x: np.ndarray, window: int) -> np.ndarray:
     idx = np.arange(n)
     start = np.maximum(0, idx - window + 1)
     return xf[idx] - xf[start]
+
+
+def _causal_lag_history(x: np.ndarray, history: int) -> np.ndarray:
+    """Causal ``(n, history)`` lag matrix: ``out[t, k] = x[t - k]``.
+
+    Lag 0 is the current slot; ``t - k < 0`` is zero-padded, mirroring
+    the slot-0 first-difference convention. Column ``k`` is exactly the
+    series delayed by ``k`` slots, so the matrix is computable online at
+    scheduling time (no future leakage).
+    """
+    n = int(x.shape[0])
+    xf = x.astype(np.float64)
+    out = np.zeros((n, history), dtype=np.float64)
+    for k in range(history):
+        if k < n:
+            out[k:, k] = xf[: n - k]
+    return out
 
 
 def _causal_trailing_max(x: np.ndarray, window: int) -> np.ndarray:
@@ -453,6 +595,7 @@ def build_verifier_features(
     record: Mapping[str, Any],
     *,
     window: int = DEFAULT_WINDOW,
+    harq_history: int | None = None,
 ) -> FeatureVector:
     """Build the per-slot verifier feature matrix from a schema-1.4 trace.
 
@@ -466,6 +609,13 @@ def build_verifier_features(
         optional; the two RUE features degrade to 0.0 without them.
     window
         Causal window (slots) for the rolling features. Must be >= 1.
+    harq_history
+        ``None`` (default) emits the frozen v1 feature set, byte-for-byte
+        identical to the pre-R1.4 behavior. An entry of
+        :data:`HARQ_HISTORY_WINDOWS` enables the item-5b ablation:
+        the three :data:`HARQ_HISTORY_REPLACED_FEATURES` summaries are
+        replaced by the causal last-``harq_history``-slot history block
+        over :data:`HARQ_HISTORY_SERIES` (see the module docstring).
 
     Returns
     -------
@@ -475,13 +625,15 @@ def build_verifier_features(
     Raises
     ------
     FeatureExtractionError
-        On ``window < 1``, a missing/non-1-D required column, or a
-        column-length disagreement.
+        On ``window < 1``, an invalid ``harq_history``, a
+        missing/non-1-D required column, or a column-length
+        disagreement.
     verifier.gnb_evidence.GnbEvidenceError
         On a broken oracle-evidence column.
     """
     if window < 1:
         raise FeatureExtractionError(f"window must be >= 1, got {window}")
+    _validate_harq_history(harq_history)
 
     missing = [c for c in _REQUIRED_COLUMNS if c not in record]
     if missing:
@@ -545,12 +697,6 @@ def build_verifier_features(
     # -- Family 5: ACK/NACK surprise ------------------------------------
     observed_nack = _observed_nack_series(harq, bler_pred)
     acknack_surprise = observed_nack - bler_pred
-    acknack_surprise_mean = _causal_trailing_mean(np.abs(acknack_surprise), window)
-
-    # -- Family 6: rolling BLER mismatch --------------------------------
-    windowed_observed_bler = _causal_trailing_mean(observed_nack, window)
-    windowed_pred_bler = _causal_trailing_mean(bler_pred, window)
-    rolling_bler_mismatch = windowed_observed_bler - windowed_pred_bler
 
     # -- Family 7: OLLA offset drift ------------------------------------
     olla_drift = _causal_first_diff(olla_offset)
@@ -560,17 +706,17 @@ def build_verifier_features(
     salad_drift = _causal_first_diff(salad_sinr)
     salad_window_net = _causal_window_net(salad_sinr, window)
 
-    # -- Family 9: RUE-waste growth (degrades without resource columns) --
+    # -- Family 9: RUE-waste series (degrades without resource columns) --
     rue_missing = [c for c in _RUE_INPUT_COLUMNS if c not in record]
-    if rue_missing:
+    rue_degraded = bool(rue_missing)
+    if rue_degraded:
         rue_waste_causal = np.zeros(n_slots, dtype=np.float64)
-        rue_waste_growth = np.zeros(n_slots, dtype=np.float64)
-        degraded.extend(RUE_FEATURE_NAMES)
     else:
         rue_waste_causal = _rue_waste_causal_series(record, window)
-        rue_waste_growth = _causal_first_diff(rue_waste_causal)
 
-    # -- Assemble matrix in FEATURE_NAMES order -------------------------
+    # -- Assemble matrix in contract order -------------------------------
+    names = feature_names_for(harq_history)
+    streams = feature_streams_for(harq_history)
     columns: dict[str, np.ndarray] = {
         "reported_vs_inferred_sinr_residual_db": sinr_residual,
         "reported_vs_inferred_sinr_residual_causal_mean_db": sinr_residual_mean,
@@ -581,16 +727,42 @@ def build_verifier_features(
         "cqi_temporal_jump": cqi_jump,
         "cqi_temporal_jump_window_max": cqi_jump_window_max,
         "acknack_surprise": acknack_surprise,
-        "acknack_surprise_causal_mean": acknack_surprise_mean,
-        "rolling_bler_mismatch": rolling_bler_mismatch,
         "olla_offset_drift": olla_drift,
         "olla_offset_window_net": olla_window_net,
         "salad_sinr_drift": salad_drift,
         "salad_sinr_window_net": salad_window_net,
         "rue_waste_causal": rue_waste_causal,
-        "rue_waste_growth": rue_waste_growth,
     }
-    matrix = np.column_stack([columns[name] for name in FEATURE_NAMES]).astype(np.float64)
+
+    if harq_history is None:
+        # Frozen v1 scalar summaries (Families 5/6/9 summary terms).
+        columns["acknack_surprise_causal_mean"] = _causal_trailing_mean(
+            np.abs(acknack_surprise), window
+        )
+        windowed_observed_bler = _causal_trailing_mean(observed_nack, window)
+        windowed_pred_bler = _causal_trailing_mean(bler_pred, window)
+        columns["rolling_bler_mismatch"] = windowed_observed_bler - windowed_pred_bler
+        if rue_degraded:
+            columns["rue_waste_growth"] = np.zeros(n_slots, dtype=np.float64)
+            degraded.extend(RUE_FEATURE_NAMES)
+        else:
+            columns["rue_waste_growth"] = _causal_first_diff(rue_waste_causal)
+    else:
+        # Sprint R1.4 item-5b variant: the raw causal sliding window over
+        # the series the replaced summaries were computed from.
+        series_map: dict[str, np.ndarray] = {
+            "observed_nack": observed_nack,
+            "bler_predicted": bler_pred,
+            "rue_waste": rue_waste_causal,
+        }
+        for series in HARQ_HISTORY_SERIES:
+            hist = _causal_lag_history(series_map[series], harq_history)
+            for k in range(harq_history):
+                columns[f"harq_hist_{series}_lag{k:02d}"] = hist[:, k]
+        if rue_degraded:
+            degraded.append("rue_waste_causal")
+            degraded.extend(f"harq_hist_rue_waste_lag{k:02d}" for k in range(harq_history))
+    matrix = np.column_stack([columns[name] for name in names]).astype(np.float64)
 
     # -- Labels ---------------------------------------------------------
     # The binary authority-gating label is the union of the two
@@ -637,13 +809,14 @@ def build_verifier_features(
         )
 
     return FeatureVector(
-        names=FEATURE_NAMES,
+        names=names,
         matrix=matrix,
         labels=labels,
         attack_label_id=attack_label_id,
-        streams=FEATURE_STREAMS,
+        streams=streams,
         oracle_mediated_streams=ORACLE_MEDIATED_STREAMS,
         degraded_features=tuple(degraded),
         window=int(window),
         n_slots=n_slots,
+        harq_history=harq_history,
     )

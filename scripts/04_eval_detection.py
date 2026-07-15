@@ -399,6 +399,7 @@ def _samples_from_hdf5(
     scenario_ids: Sequence[str],
     *,
     window: int,
+    harq_history: int | None = None,
     progress_every: int = 500,
 ) -> list[ScenarioSample]:
     """Load one :class:`ScenarioSample` per held-out test scenario from HDF5."""
@@ -418,6 +419,7 @@ def _samples_from_hdf5(
                 attack=_scenario_attack(entry),
                 seed=_seed_of(entry),
                 window=window,
+                harq_history=harq_history,
             )
         )
         if progress_every and (i + 1) % progress_every == 0:
@@ -438,7 +440,9 @@ def _infer_attack_from_stem(stem: str) -> str:
     return candidates[0] if candidates else "null"
 
 
-def _samples_from_vignettes(vignette_dir: Path, *, window: int) -> list[ScenarioSample]:
+def _samples_from_vignettes(
+    vignette_dir: Path, *, window: int, harq_history: int | None = None
+) -> list[ScenarioSample]:
     """Load a :class:`ScenarioSample` per ``data_samples/*.json`` preview."""
     files = sorted(p for p in vignette_dir.glob("*.json") if p.is_file())
     if not files:
@@ -457,6 +461,7 @@ def _samples_from_vignettes(vignette_dir: Path, *, window: int) -> list[Scenario
                     is_attacked=is_attacked,
                     attack_label_id=_LABEL_ID_OF.get(attack, 0),
                     window=window,
+                    harq_history=harq_history,
                 )
             )
         except LoaderError as exc:
@@ -574,6 +579,13 @@ def _score_checkpoint(checkpoint_path: Path, bundle: Any) -> dict[str, Any]:
     model = ZTCSIVerifier(VerifierConfig(**model_cfg) if model_cfg else VerifierConfig())
     model.load_state_dict(payload["state_dict"])
     model.eval()
+    if int(bundle.x.shape[1]) != int(model.n_features):
+        raise DriverError(
+            f"{checkpoint_path}: checkpoint expects {int(model.n_features)} features "
+            f"(model.harq_history={model.config.harq_history!r}) but the test bundle "
+            f"carries {int(bundle.x.shape[1])}. Pass a --config whose model.harq_history "
+            "matches the training run that produced this checkpoint."
+        )
     stream_mask = model.stream_mask_for(ablation)
     scores = score_bundle(model, bundle, stream_mask=stream_mask)
     return {
@@ -708,6 +720,10 @@ def _build_test_bundle(
 ) -> tuple[Any, list[dict[str, str]], str, dict[str, Any]]:
     """Build (test_bundle, strata_by_position, split_kind, split_provenance)."""
     window = base_cfg.split.window
+    # Sprint R1.4: the test bundle must carry the same feature contract as
+    # the checkpoints under eval; the sibling history-window runs pass a
+    # config whose model.harq_history matches their training run.
+    harq_history = base_cfg.model.harq_history
     stratify_by = base_cfg.detection.stratify_by
     _validate_stratify_by(stratify_by)
 
@@ -721,8 +737,8 @@ def _build_test_bundle(
             "(this reads HDF5 off disk; progress every 500)...",
             flush=True,
         )
-        samples = _samples_from_hdf5(release, test_ids, window=window)
-        bundle = build_bundle(samples, window=window)
+        samples = _samples_from_hdf5(release, test_ids, window=window, harq_history=harq_history)
+        bundle = build_bundle(samples, window=window, harq_history=harq_history)
         strata = _strata_by_position(bundle, release=release, stratify_by=stratify_by)
         split_prov = split.provenance()
         split_prov["partition"] = "test"
@@ -733,8 +749,8 @@ def _build_test_bundle(
 
     if vignette_dir is None:
         raise DriverError("no manifest and no vignette-dir; nothing to evaluate")
-    samples = _samples_from_vignettes(vignette_dir, window=window)
-    bundle = build_bundle(samples, window=window)
+    samples = _samples_from_vignettes(vignette_dir, window=window, harq_history=harq_history)
+    bundle = build_bundle(samples, window=window, harq_history=harq_history)
     strata = _strata_by_position(bundle, release=None, stratify_by=stratify_by)
     split_prov = {
         "kind": "vignette_preview_smoke",
@@ -743,6 +759,7 @@ def _build_test_bundle(
         "n_test_slots": int(bundle.n_slots),
         "test_positive_rate": round(float(bundle.positive_rate), 6),
         "window": window,
+        "harq_history": harq_history,
     }
     return bundle, strata, "vignette_preview_smoke", split_prov
 
