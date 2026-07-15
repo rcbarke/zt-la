@@ -1,18 +1,18 @@
 Regime,Channel,Allocator,Attack,Target UE,n_shards,Throughput Jain (mean [CI]),PRB Jain (mean [CI]),Spared Jain (mean [CI])
 lockstep,urban_canyon_multiue,pf,harq_tamper,--,90,"0.9990 [0.9988, 0.9992]","0.9941 [0.9926, 0.9955]",--
-lockstep,urban_canyon_multiue,pf,null,--,15,"0.9992 [0.9988, 0.9996]","0.9953 [0.9923, 0.9981]",--
-lockstep,urban_canyon_multiue,pf,over_report,--,1125,"0.9749 [0.9677, 0.9814]","0.9432 [0.9334, 0.9527]",--
+lockstep,urban_canyon_multiue,pf,null,--,15,"0.9993 [0.9989, 0.9996]","0.9953 [0.9923, 0.9979]",--
+lockstep,urban_canyon_multiue,pf,over_report,--,1125,"0.9749 [0.9678, 0.9814]","0.9432 [0.9334, 0.9527]",--
 lockstep,urban_canyon_multiue,pf,ri_inflate,--,300,"0.8312 [0.8151, 0.8473]","0.5661 [0.5256, 0.6070]",--
 lockstep,urban_canyon_multiue,round_robin,harq_tamper,--,90,"0.9938 [0.9924, 0.9953]","1.0000 [1.0000, 1.0000]",--
 lockstep,urban_canyon_multiue,round_robin,null,--,15,"0.9946 [0.9915, 0.9973]","1.0000 [1.0000, 1.0000]",--
 lockstep,urban_canyon_multiue,round_robin,over_report,--,1125,"0.9586 [0.9512, 0.9652]","1.0000 [1.0000, 1.0000]",--
 lockstep,urban_canyon_multiue,round_robin,ri_inflate,--,300,"0.8474 [0.8334, 0.8616]","1.0000 [1.0000, 1.0000]",--
-selective,urban_canyon_multiue,pf,oscillatory,0,225,"0.9991 [0.9989, 0.9992]",--,"0.9994 [0.9994, 0.9995]"
+selective,urban_canyon_multiue,pf,oscillatory,0,225,"0.9991 [0.9990, 0.9992]",--,"0.9994 [0.9994, 0.9995]"
 selective,urban_canyon_multiue,pf,oscillatory,1,225,"0.9990 [0.9989, 0.9991]",--,"0.9991 [0.9990, 0.9992]"
 selective,urban_canyon_multiue,pf,oscillatory,2,225,"0.9989 [0.9987, 0.9990]",--,"0.9993 [0.9992, 0.9994]"
 selective,urban_canyon_multiue,pf,oscillatory,3,225,"0.9989 [0.9988, 0.9991]",--,"0.9992 [0.9991, 0.9993]"
 selective,urban_canyon_multiue,pf,over_report,0,225,"0.9861 [0.9789, 0.9928]",--,"0.9990 [0.9988, 0.9992]"
-selective,urban_canyon_multiue,pf,over_report,1,225,"0.9819 [0.9724, 0.9904]",--,"0.9962 [0.9937, 0.9982]"
+selective,urban_canyon_multiue,pf,over_report,1,225,"0.9819 [0.9724, 0.9904]",--,"0.9963 [0.9937, 0.9982]"
 selective,urban_canyon_multiue,pf,over_report,2,225,"0.9830 [0.9737, 0.9912]",--,"0.9958 [0.9929, 0.9981]"
 selective,urban_canyon_multiue,pf,over_report,3,225,"0.9858 [0.9780, 0.9927]",--,"0.9973 [0.9954, 0.9988]"
 selective,urban_canyon_multiue,pf,under_report,0,225,"0.9990 [0.9989, 0.9991]",--,"0.9994 [0.9993, 0.9994]"

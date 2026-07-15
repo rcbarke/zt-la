@@ -1,6 +1,6 @@
 # Dataset description (v1 release)
 
-Release fingerprint: short_sha=57942482e4f4, schema=1.4, n_scenarios=28695, frozen_at=2026-05-26T16:25:37Z.
+Release fingerprint: short_sha=cd0bf4a889c0, schema=1.5, n_scenarios=28695, frozen_at=2026-07-15T18:21:19Z.
 
 ## 1. Tier structure
 

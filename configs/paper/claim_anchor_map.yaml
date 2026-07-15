@@ -168,8 +168,8 @@ claims:
     section: "VI.A"
     prose_excerpt: "v1 release scenario count"
     anchor_key_path: "dataset_axis_cardinalities.n_scenarios"
-    expected_band: [3000, 20000]
-    notes: "The paper Sec. VI references v1's scenario count. Band admits both the original 3,381 v1.0 and the post-Sprint-9 ~13,443 v1 archive."
+    expected_band: [25000, 32000]
+    notes: "The paper Sec. VI references v1's scenario count. Re-pinned at Sprint R3.2 (Gate 2): the frozen v1.4 and v1.5 releases both carry 28,695 scenarios, which the paper abstract and Sec. IV cite; the prior [3000, 20000] band predated the final freeze (it admitted the 3,381 v1.0 and ~13,443 iteration-era archives) and was never updated in lockstep. Adjudication: stale anchor, not a data move."
 
   - claim_id: "VI.A.2"
     section: "VI.A"
@@ -243,30 +243,24 @@ claims:
 
   - claim_id: "VI.E.1"
     section: "VI.E"
-    prose_excerpt: "AWGN saturation regime above the over_report cliff"
-    anchor_key_path: "saturation_knee_window_per_channel_olla_over_report.awgn.regime"
-    expected_regime_values:
-      - "absorbing_barrier"
-      - "phase_transition"
-      - "no_knee_detected"
-    notes: "Paper Sec. VI text macro: 'AWGN exhibits an absorbing-barrier saturation regime above 18 dB while TDL-C/D exhibit a phase transition at 15-16 dB'. The regime field is a string; G11 admits string anchors when expected_regime_values is set instead of expected_band."
+    prose_excerpt: "AWGN bias-headroom exhausted; BLER pins by 24 dB"
+    anchor_key_path: "bias_headroom_threshold_per_channel.awgn.strength_value_first_above_threshold"
+    expected_band: [21.0, 27.0]
+    notes: "Re-keyed at Sprint R3.2 (Gate 2). The prior anchor referenced saturation_knee_window_per_channel_olla_over_report, retired at Sprint 6.3: its absorbing_barrier/phase_transition regime split was a v1.1 delta_up 9x-compression artifact (HARNESS_BUGS.md Bug 1), and the discussion.py schema bump (p4s10e.v1) that deleted the block promised a lockstep anchor-map update that never landed. The replacement quantity is the strength at which OLLA's bias-headroom is exhausted (BLER first crosses 0.5); v1.5 reports 24.0 dB on AWGN, matching the paper's '[20, 21] dB knee, pin at BLER 1.0 from 24 dB' claim (Table II row 2)."
 
   - claim_id: "VI.E.2"
     section: "VI.E"
-    prose_excerpt: "AWGN saturation knee lower bound"
-    anchor_key_path: "saturation_knee_window_per_channel_olla_over_report.awgn.lower"
-    expected_band: [0.0, 30.0]
-    notes: "Numerical anchor for the AWGN saturation knee lower edge. v1 reports 18.0 dB."
+    prose_excerpt: "AWGN saturation knee lower edge (last strength below the cliff)"
+    anchor_key_path: "bias_headroom_threshold_per_channel.awgn.strength_value_just_below"
+    expected_band: [18.0, 24.0]
+    notes: "Companion numerical anchor to VI.E.1: the last grid strength at which AWGN BLER remains below the 0.5 headroom threshold. v1.5 reports 21.0 dB, consistent with the paper's [20, 21] dB knee window. Re-keyed at Sprint R3.2 from the retired saturation_knee_window block (see VI.E.1 notes)."
 
   - claim_id: "VI.E.3"
     section: "VI.E"
-    prose_excerpt: "TDL-C phase transition knee"
-    anchor_key_path: "saturation_knee_window_per_channel_olla_over_report.tdl_c.regime"
-    expected_regime_values:
-      - "absorbing_barrier"
-      - "phase_transition"
-      - "no_knee_detected"
-    notes: "Companion to VI.E.1 for the rank-1 stochastic TDL channels."
+    prose_excerpt: "TDL-C crosses the same knee and pins by 24 dB"
+    anchor_key_path: "bias_headroom_threshold_per_channel.tdl_c.strength_value_first_above_threshold"
+    expected_band: [21.0, 27.0]
+    notes: "Companion to VI.E.1 for the rank-1 stochastic TDL channels. v1.5 reports 24.0 dB on TDL-C (dataset gate j reproduces the same cliff strength). Re-keyed at Sprint R3.2 from the retired saturation_knee_window block (see VI.E.1 notes); the regime string taxonomy is not reintroduced."
 
   - claim_id: "VI.F.1"
     section: "VI.F"
@@ -309,10 +303,10 @@ claims:
 
   - claim_id: "VI.H.5"
     section: "VI.H"
-    prose_excerpt: "selective RI inflation contains harm: spared-UE Jain >= 0.96"
-    anchor_key_path: "headline_findings.mimo_ri_inflate_spatial_saturation.per_baseline.olla.rue_good_mean"
-    expected_band: [0.0, 0.05]
-    notes: "Anchored on the MIMO ri_inflate spatial saturation block (same channel that carries the selective Jain rows in Table 2). v1's selective table reports cell-wide Jain 0.78-0.81 and spared-only Jain 0.96-0.98 across the four target UEs on the rank-2 MIMO channel; Fig. 4(d) renders this as per-target-UE paired bars (cell-wide vs spared-only, both allocators) so the containment claim reads off the panel."
+    prose_excerpt: "rank-2 RI inflation converts the majority of scheduled MIMO resources to waste"
+    anchor_key_path: "headline_findings.mimo_ri_inflate_spatial_saturation.waste_share_mean_across_baselines_pct"
+    expected_band: [50.0, 75.0]
+    notes: "Re-keyed at Sprint R3.2 (Gate 2). The prior anchor dereferenced per_baseline.olla.rue_good_mean with band [0.0, 0.05] -- a quantity semantically unrelated to the spared-UE Jain containment claim it was labeled with, pinned against a pre-freeze archive (v1.5 reports rue_good_mean 0.112). This entry now anchors the spatial-saturation property the block actually carries: cross-baseline mean waste share on the rank-2 MIMO ri_inflate cells (v1.5 reports 62.3 pct). The spared-UE Jain >= 0.96 containment claim itself is verified true on v1.5 (jain_fairness_selective spared-only CI lower bounds 0.965-0.998 across all eight allocator x target-UE groups) but is not yet surfaced in discussion_metrics; anchoring it requires a spared_ue_jain_min field in the discussion.py headline_findings emitter (deferred, tracked in the R3.2 sprint log). Fig. 4(d) renders the containment claim as per-target-UE paired bars."
 
   - claim_id: "VI.I.1"
     section: "VI.I"
