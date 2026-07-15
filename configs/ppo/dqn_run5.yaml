@@ -1,0 +1,131 @@
+# =============================================================================
+# Revision Sprint R1.3 -- DQN-ZT-LA Run 5 experiment config (learner ablation)
+# =============================================================================
+# Resolves to `ppo_zt_la.dqn.DQNExperimentConfig` via
+# `ppo_zt_la.dqn.load_dqn_config` (deep-merged `extends:` chain, unknown
+# top-level sections rejected -- the same fail-fast contract as the PPO
+# experiment config). This is DEFENSE_PEER_REVIEW.md item 2: the "why not
+# just DQN" learner ablation. **Only the learner differs from Run 5** --
+# env, reward, and observation are the SAME YAML surfaces the PPO Run-5
+# ladder pins, so any DQN-vs-PPO delta at R3.4 is attributable to the
+# learner, never to the environment, reward shaping, or observation.
+#
+# Shared-surface pins (byte-identical to configs/ppo/ppo_zt_la_run5.yaml):
+#   * ladder rungs reference the SAME env / reward YAMLs as Run 5's
+#     full_ppo_zt_la rung (env_fch.yaml / reward_weights_full.yaml), plus
+#     the include_fch: false sibling (env.yaml) so the learner is runnable
+#     with the f_ch observation both off and on (the R1.3 requirement).
+#   * split: is the verifier-identical blocked K-fold plan (same folds /
+#     seed / block_policy as configs/verifier/_base.yaml and the PPO base).
+#   * train_pool: carries the Run-5 stratified pool construction forward
+#     unchanged (2048 train / 64 eval, (attack x channel) floor-1).
+#   * early_stop: the Run-5 pins, including n_eval_episodes: 64 == the
+#     eval pool size (the Bug-4 contract; the 05b driver fail-fasts on any
+#     mismatch exactly like the PPO driver).
+#
+# DQN-specific knobs live only under dqn: (the learner section) and model:
+# (the Q-network; obs_dim / init_seed are injected by the trainer and
+# rejected here). The discrete action surface is NOT a knob: it is pinned
+# in code to 28 levels -- one per schedulable MCS-LUT row -- over the raw
+# delta_ZT residual box, so the DQN stays LUT-preserving and Zero-Trust
+# authority-bounded (governing constraint 0.1; ppo_zt_la/dqn.py docstring).
+#
+# Checkpoints route to results/checkpoints/dqn_zt_la/<variant>/
+# dqn_run5__<variant>__seed<N>.* so no PPO artifact is ever clobbered.
+#
+# References
+# ----------
+# * DEFENSE_PEER_REVIEW.md Sprint R1.3 (deliverables / acceptance / DoD)
+# * src/ppo_zt_la/dqn.py :: DQNExperimentConfig / load_dqn_config
+# * configs/ppo/ppo_zt_la_run5.yaml (the PPO surface this mirrors)
+# =============================================================================
+
+name: dqn_run5
+
+# -----------------------------------------------------------------------------
+# model -- Q-network (maps to QNetworkConfig; RQ5-small, PPO trunk parity)
+# -----------------------------------------------------------------------------
+# obs_dim and init_seed are INJECTED by the trainer (env width / per-run
+# seed). The 28-way discrete head width is fixed in code (LUT row count).
+model:
+  hidden_dim: 64
+  n_hidden_layers: 2
+  activation: tanh
+
+# -----------------------------------------------------------------------------
+# dqn -- vanilla DQN optimization (maps 1:1 to DQNConfig)
+# -----------------------------------------------------------------------------
+# rollout_slots matches the PPO iteration batch so the Lagrangian dual
+# update sees the same per-iteration constraint-observation batch size.
+# The learner is deliberately canonical (single target net, uniform
+# replay, epsilon-greedy, constant LR): the ablation asks whether a
+# SIMPLER learner suffices, so no double/dueling/prioritized additions.
+dqn:
+  total_iterations: 1500
+  rollout_slots: 4096          # per-iteration transitions (PPO batch parity)
+  buffer_size: 65536           # ~16 iterations of replay; bounds dual staleness
+  batch_size: 256
+  train_steps_per_iteration: 64
+  gamma: 0.99                  # PPO parity
+  lr: 2.5e-4                   # constant (no anneal; vanilla baseline)
+  epsilon_start: 1.0
+  epsilon_final: 0.05          # exploration floor (the K5 entropy analog)
+  epsilon_decay_iterations: 500
+  target_sync_every: 4         # hard sync cadence, in iterations
+  grad_clip_norm: 10.0
+  device: cpu                  # byte-equality gated on the CPU stream
+  log_every: 10
+  metric_precision: 8
+
+# -----------------------------------------------------------------------------
+# early_stop -- Run-5 pins (greedy deterministic eval; feasibility-first)
+# -----------------------------------------------------------------------------
+early_stop:
+  eval_every: 20
+  n_eval_episodes: 64          # == eval pool size (Bug-4 contract, in
+                               # lockstep with train_pool.max_eval_scenarios)
+  min_iterations: 200
+  patience_evals: 25
+  feasibility_tol: 0.01
+
+# -----------------------------------------------------------------------------
+# split -- blocked K-fold, IDENTICAL to the PPO base / verifier plan
+# -----------------------------------------------------------------------------
+split:
+  folds: 5
+  seed: 0
+  block_policy: pair_group
+  window: 10
+  test_fold: 0
+  val_fold: null               # null -> (test_fold + 1) % folds in the driver
+
+# -----------------------------------------------------------------------------
+# train_pool -- Run-5 stratified pool construction, unchanged
+# -----------------------------------------------------------------------------
+train_pool:
+  max_train_scenarios: 2048
+  max_eval_scenarios: 64       # == early_stop.n_eval_episodes (Bug 4)
+  sample_seed: 0
+  stratify_channels: true      # floor 1 scenario per (attack, channel) cell
+
+# -----------------------------------------------------------------------------
+# ladder -- DQN rungs (each a pure env/reward config selection)
+# -----------------------------------------------------------------------------
+# Both rungs pin the SAME reward surface as Run 5's full_ppo_zt_la rung;
+# the only rung-level delta is the observation flag, satisfying the R1.3
+# "runnable with include_fch both false and true" requirement.
+ladder:
+  dqn_zt_la:
+    env_config: env.yaml               # include_fch: false (Run-4 obs surface)
+    reward_config: reward_weights_full.yaml
+    note: >-
+      DQN learner ablation on the Run-4 observation surface: same env,
+      reward, Lagrangian duals, and 46-d observation as full_ppo_zt_la;
+      only the learner differs.
+  dqn_zt_la_fch:
+    env_config: env_fch.yaml           # include_fch: true (+6 f_ch block)
+    reward_config: reward_weights_full.yaml
+    note: >-
+      DQN learner ablation on the Run-5 f_ch-widened observation: the
+      exact env/reward surfaces ppo_zt_la_run5.yaml pins for
+      full_ppo_zt_la (R3.4 prose: "dqn" vs "full_ppo_zt_la_fch").
