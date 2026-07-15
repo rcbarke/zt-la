@@ -681,3 +681,588 @@ urllc_cdf_regimes:
     on any channel outside them and on any flat/frequency_selective
     overlap. Re-pinning this block is a reviewed change, never a silent
     re-pool (DEF-G5 discipline).
+
+# =============================================================================
+# Sprint R2.4 (DEFENSE_PEER_REVIEW.md Part II) -- RL KPI claim anchors
+# (Table IV cells + K4/K8 headline bands)
+# =============================================================================
+# Parallel to the Sprint-8.4 ``defense_claims:`` extension so the frozen G11
+# ``claims:`` machinery is never perturbed. Each claim names the R2.4/R2.3
+# sidecar its ``anchor_key_path`` resolves into via ``artifact:`` -- one of
+# ``table_rl_kpi_metrics.json`` (make_table_rl_kpi), ``urllc_cdf_metrics.json``
+# (make_fig_urllc_cdf), or ``table_training_diagnostics_metrics.json``
+# (make_table_training_diagnostics). Loader + validation:
+# ``attacks.impact.defense_artifacts.load_rl_kpi_claims``; the Gate-5 (R3.5)
+# coverage run walks this list against the live sidecars.
+#
+# Coverage scheme
+# ---------------
+# * TABLE IV CELLS: one claim per (controller x KPI column). The anchor path
+#   ``cells.<controller>.<kpi>`` resolves to the per-stratum block that carries
+#   every rendered Table IV cell for that column ({stratum: {mean, ci_lower,
+#   ci_upper}}); non-empty resolution is the coverage check, so every Table IV
+#   cell is anchored without hand-pinning 6x8x14 scalars. Unbanded by design:
+#   the per-stratum values are pinned AFTER the R3.4 decision gate adjudicates
+#   Run-5 (requirements relax to fit real data, never the reverse).
+# * K4 HEADLINE (BANDED): the Sec. VI-B "recovers goodput above quarantine"
+#   range for the f_ch residual. Bands seeded from the Run-4 committed range
+#   (+0.017..+0.209); PROVISIONAL until the R3.4 Gate-4 re-pin. An emit
+#   outside band forces a prose re-check (DEF-G5 discipline), never a silent
+#   re-pin.
+# * K8 HEADLINE (BANDED): the flat-regime residual deadline-miss rate from the
+#   R2.3 CDF sidecar (acceptance: at/below the tau = 0.1 operating point in
+#   the regime where the scalar/f_ch observation suffices). The frequency-
+#   selective claim is structural (the CDF crossing verdict is adjudicated at
+#   R3.5, not band-checkable as one scalar).
+# * K5/K6: structural anchors into the training-diagnostics sidecar
+#   (characterization KPIs; no pass/fail threshold per Part II).
+# =============================================================================
+
+rl_kpi_claims:
+
+  - claim_id: "VI.T4.nominal_no_defense.k1_sat_j_bler"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV nominal_no_defense: K1 satisfaction rate, J_BLER <= tau (Table IV c1)"
+    anchor_key_path: "cells.nominal_no_defense.k1_sat_j_bler"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.nominal_no_defense.k1_sat_j_p99_urllc"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV nominal_no_defense: K1 satisfaction rate, J_p99_URLLC <= eps_tail (Table IV c2)"
+    anchor_key_path: "cells.nominal_no_defense.k1_sat_j_p99_urllc"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.nominal_no_defense.k1_sat_j_fr"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV nominal_no_defense: K1 satisfaction rate, J_FR <= eps_fr (Table IV c3)"
+    anchor_key_path: "cells.nominal_no_defense.k1_sat_j_fr"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.nominal_no_defense.k1_sat_j_osc"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV nominal_no_defense: K1 satisfaction rate, J_osc <= eps_osc (Table IV c4)"
+    anchor_key_path: "cells.nominal_no_defense.k1_sat_j_osc"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.nominal_no_defense.k2_intervention_rate"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV nominal_no_defense: K2 attacked-leg intervention rate (Table IV c5)"
+    anchor_key_path: "cells.nominal_no_defense.k2_intervention_rate"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.nominal_no_defense.k2_false_reject_rate_honest"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV nominal_no_defense: K2 honest-leg false-reject rate (Table IV c6)"
+    anchor_key_path: "cells.nominal_no_defense.k2_false_reject_rate_honest"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.nominal_no_defense.k3_mcs_variance"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV nominal_no_defense: K3 MCS variance, oscillatory stratum (Table IV c7)"
+    anchor_key_path: "cells.nominal_no_defense.k3_mcs_variance"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.nominal_no_defense.k4_delta_rue_good_above_quarantine"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV nominal_no_defense: K4 goodput recovery above quarantine (Table IV c8)"
+    anchor_key_path: "cells.nominal_no_defense.k4_delta_rue_good_above_quarantine"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.hard_guard.k1_sat_j_bler"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV hard_guard: K1 satisfaction rate, J_BLER <= tau (Table IV c1)"
+    anchor_key_path: "cells.hard_guard.k1_sat_j_bler"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.hard_guard.k1_sat_j_p99_urllc"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV hard_guard: K1 satisfaction rate, J_p99_URLLC <= eps_tail (Table IV c2)"
+    anchor_key_path: "cells.hard_guard.k1_sat_j_p99_urllc"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.hard_guard.k1_sat_j_fr"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV hard_guard: K1 satisfaction rate, J_FR <= eps_fr (Table IV c3)"
+    anchor_key_path: "cells.hard_guard.k1_sat_j_fr"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.hard_guard.k1_sat_j_osc"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV hard_guard: K1 satisfaction rate, J_osc <= eps_osc (Table IV c4)"
+    anchor_key_path: "cells.hard_guard.k1_sat_j_osc"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.hard_guard.k2_intervention_rate"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV hard_guard: K2 attacked-leg intervention rate (Table IV c5)"
+    anchor_key_path: "cells.hard_guard.k2_intervention_rate"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.hard_guard.k2_false_reject_rate_honest"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV hard_guard: K2 honest-leg false-reject rate (Table IV c6)"
+    anchor_key_path: "cells.hard_guard.k2_false_reject_rate_honest"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.hard_guard.k3_mcs_variance"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV hard_guard: K3 MCS variance, oscillatory stratum (Table IV c7)"
+    anchor_key_path: "cells.hard_guard.k3_mcs_variance"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.hard_guard.k4_delta_rue_good_above_quarantine"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV hard_guard: K4 goodput recovery above quarantine (Table IV c8)"
+    anchor_key_path: "cells.hard_guard.k4_delta_rue_good_above_quarantine"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.direct_mcs_rl.k1_sat_j_bler"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV direct_mcs_rl: K1 satisfaction rate, J_BLER <= tau (Table IV c1)"
+    anchor_key_path: "cells.direct_mcs_rl.k1_sat_j_bler"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.direct_mcs_rl.k1_sat_j_p99_urllc"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV direct_mcs_rl: K1 satisfaction rate, J_p99_URLLC <= eps_tail (Table IV c2)"
+    anchor_key_path: "cells.direct_mcs_rl.k1_sat_j_p99_urllc"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.direct_mcs_rl.k1_sat_j_fr"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV direct_mcs_rl: K1 satisfaction rate, J_FR <= eps_fr (Table IV c3)"
+    anchor_key_path: "cells.direct_mcs_rl.k1_sat_j_fr"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.direct_mcs_rl.k1_sat_j_osc"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV direct_mcs_rl: K1 satisfaction rate, J_osc <= eps_osc (Table IV c4)"
+    anchor_key_path: "cells.direct_mcs_rl.k1_sat_j_osc"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.direct_mcs_rl.k2_intervention_rate"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV direct_mcs_rl: K2 attacked-leg intervention rate (Table IV c5)"
+    anchor_key_path: "cells.direct_mcs_rl.k2_intervention_rate"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.direct_mcs_rl.k2_false_reject_rate_honest"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV direct_mcs_rl: K2 honest-leg false-reject rate (Table IV c6)"
+    anchor_key_path: "cells.direct_mcs_rl.k2_false_reject_rate_honest"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.direct_mcs_rl.k3_mcs_variance"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV direct_mcs_rl: K3 MCS variance, oscillatory stratum (Table IV c7)"
+    anchor_key_path: "cells.direct_mcs_rl.k3_mcs_variance"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.direct_mcs_rl.k4_delta_rue_good_above_quarantine"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV direct_mcs_rl: K4 goodput recovery above quarantine (Table IV c8)"
+    anchor_key_path: "cells.direct_mcs_rl.k4_delta_rue_good_above_quarantine"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.dqn.k1_sat_j_bler"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV dqn: K1 satisfaction rate, J_BLER <= tau (Table IV c1)"
+    anchor_key_path: "cells.dqn.k1_sat_j_bler"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.dqn.k1_sat_j_p99_urllc"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV dqn: K1 satisfaction rate, J_p99_URLLC <= eps_tail (Table IV c2)"
+    anchor_key_path: "cells.dqn.k1_sat_j_p99_urllc"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.dqn.k1_sat_j_fr"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV dqn: K1 satisfaction rate, J_FR <= eps_fr (Table IV c3)"
+    anchor_key_path: "cells.dqn.k1_sat_j_fr"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.dqn.k1_sat_j_osc"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV dqn: K1 satisfaction rate, J_osc <= eps_osc (Table IV c4)"
+    anchor_key_path: "cells.dqn.k1_sat_j_osc"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.dqn.k2_intervention_rate"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV dqn: K2 attacked-leg intervention rate (Table IV c5)"
+    anchor_key_path: "cells.dqn.k2_intervention_rate"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.dqn.k2_false_reject_rate_honest"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV dqn: K2 honest-leg false-reject rate (Table IV c6)"
+    anchor_key_path: "cells.dqn.k2_false_reject_rate_honest"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.dqn.k3_mcs_variance"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV dqn: K3 MCS variance, oscillatory stratum (Table IV c7)"
+    anchor_key_path: "cells.dqn.k3_mcs_variance"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.dqn.k4_delta_rue_good_above_quarantine"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV dqn: K4 goodput recovery above quarantine (Table IV c8)"
+    anchor_key_path: "cells.dqn.k4_delta_rue_good_above_quarantine"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.full_ppo_zt_la_9d.k1_sat_j_bler"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV full_ppo_zt_la_9d: K1 satisfaction rate, J_BLER <= tau (Table IV c1)"
+    anchor_key_path: "cells.full_ppo_zt_la_9d.k1_sat_j_bler"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.full_ppo_zt_la_9d.k1_sat_j_p99_urllc"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV full_ppo_zt_la_9d: K1 satisfaction rate, J_p99_URLLC <= eps_tail (Table IV c2)"
+    anchor_key_path: "cells.full_ppo_zt_la_9d.k1_sat_j_p99_urllc"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.full_ppo_zt_la_9d.k1_sat_j_fr"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV full_ppo_zt_la_9d: K1 satisfaction rate, J_FR <= eps_fr (Table IV c3)"
+    anchor_key_path: "cells.full_ppo_zt_la_9d.k1_sat_j_fr"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.full_ppo_zt_la_9d.k1_sat_j_osc"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV full_ppo_zt_la_9d: K1 satisfaction rate, J_osc <= eps_osc (Table IV c4)"
+    anchor_key_path: "cells.full_ppo_zt_la_9d.k1_sat_j_osc"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.full_ppo_zt_la_9d.k2_intervention_rate"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV full_ppo_zt_la_9d: K2 attacked-leg intervention rate (Table IV c5)"
+    anchor_key_path: "cells.full_ppo_zt_la_9d.k2_intervention_rate"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.full_ppo_zt_la_9d.k2_false_reject_rate_honest"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV full_ppo_zt_la_9d: K2 honest-leg false-reject rate (Table IV c6)"
+    anchor_key_path: "cells.full_ppo_zt_la_9d.k2_false_reject_rate_honest"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.full_ppo_zt_la_9d.k3_mcs_variance"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV full_ppo_zt_la_9d: K3 MCS variance, oscillatory stratum (Table IV c7)"
+    anchor_key_path: "cells.full_ppo_zt_la_9d.k3_mcs_variance"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.full_ppo_zt_la_9d.k4_delta_rue_good_above_quarantine"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV full_ppo_zt_la_9d: K4 goodput recovery above quarantine (Table IV c8)"
+    anchor_key_path: "cells.full_ppo_zt_la_9d.k4_delta_rue_good_above_quarantine"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.full_ppo_zt_la_fch.k1_sat_j_bler"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV full_ppo_zt_la_fch: K1 satisfaction rate, J_BLER <= tau (Table IV c1)"
+    anchor_key_path: "cells.full_ppo_zt_la_fch.k1_sat_j_bler"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.full_ppo_zt_la_fch.k1_sat_j_p99_urllc"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV full_ppo_zt_la_fch: K1 satisfaction rate, J_p99_URLLC <= eps_tail (Table IV c2)"
+    anchor_key_path: "cells.full_ppo_zt_la_fch.k1_sat_j_p99_urllc"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.full_ppo_zt_la_fch.k1_sat_j_fr"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV full_ppo_zt_la_fch: K1 satisfaction rate, J_FR <= eps_fr (Table IV c3)"
+    anchor_key_path: "cells.full_ppo_zt_la_fch.k1_sat_j_fr"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.full_ppo_zt_la_fch.k1_sat_j_osc"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV full_ppo_zt_la_fch: K1 satisfaction rate, J_osc <= eps_osc (Table IV c4)"
+    anchor_key_path: "cells.full_ppo_zt_la_fch.k1_sat_j_osc"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.full_ppo_zt_la_fch.k2_intervention_rate"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV full_ppo_zt_la_fch: K2 attacked-leg intervention rate (Table IV c5)"
+    anchor_key_path: "cells.full_ppo_zt_la_fch.k2_intervention_rate"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.full_ppo_zt_la_fch.k2_false_reject_rate_honest"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV full_ppo_zt_la_fch: K2 honest-leg false-reject rate (Table IV c6)"
+    anchor_key_path: "cells.full_ppo_zt_la_fch.k2_false_reject_rate_honest"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.full_ppo_zt_la_fch.k3_mcs_variance"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV full_ppo_zt_la_fch: K3 MCS variance, oscillatory stratum (Table IV c7)"
+    anchor_key_path: "cells.full_ppo_zt_la_fch.k3_mcs_variance"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  - claim_id: "VI.T4.full_ppo_zt_la_fch.k4_delta_rue_good_above_quarantine"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "Table IV full_ppo_zt_la_fch: K4 goodput recovery above quarantine (Table IV c8)"
+    anchor_key_path: "cells.full_ppo_zt_la_fch.k4_delta_rue_good_above_quarantine"
+    notes: >-
+      Per-stratum Table IV cell block for this (controller x KPI column);
+      non-empty resolution covers every rendered cell beneath it. Values
+      pinned at the R3.4 decision gate (Run-5 adjudication).
+
+  # --- K4 headline range (BANDED; Run-4 committed +0.017..+0.209) -----------
+  - claim_id: "VI.K4.headline_min"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "recovers goodput above quarantine, range lower end"
+    anchor_key_path: "headline.k4_delta_rue_good_above_quarantine.min_over_strata"
+    expected_band: [0.0, 0.25]
+    notes: >-
+      PROVISIONAL band seeded from the Run-4 committed range lower end
+      (+0.017) with the Part II flat-strata nonnegativity floor; re-pinned
+      to the adjudicated Run-5 value at the R3.4 decision gate (a silent
+      re-pin is forbidden -- Sprint 8.5 DEF-G5 precedent).
+
+  - claim_id: "VI.K4.headline_max"
+    section: "VI.B"
+    artifact: "table_rl_kpi_metrics.json"
+    prose_excerpt: "recovers goodput above quarantine, range upper end"
+    anchor_key_path: "headline.k4_delta_rue_good_above_quarantine.max_over_strata"
+    expected_band: [0.017, 0.30]
+    notes: >-
+      PROVISIONAL band bracketing the Run-4 committed upper end (+0.209);
+      re-pinned to the adjudicated Run-5 value at the R3.4 decision gate.
+
+  # --- K8 headline (BANDED flat-regime miss rate; crossing is structural) ---
+  - claim_id: "VI.K8.flat_fch_miss_rate"
+    section: "VI.B"
+    artifact: "urllc_cdf_metrics.json"
+    prose_excerpt: "flat-regime f_ch residual URLLC deadline-miss rate"
+    anchor_key_path: "curves_summary.flat.full_ppo_zt_la_fch.miss_rate"
+    expected_band: [0.0, 0.10]
+    notes: >-
+      PROVISIONAL band at the tau = 0.1 operating point: in the flat regime
+      (AWGN + urban-canyon RT) the residual's observation suffices and its
+      slack CDF should dominate quarantine. Re-pinned at R3.5 Gate 5 if the
+      Run-5 emit adjudicates otherwise.
+
+  - claim_id: "VI.K8.freq_sel_fch_summary"
+    section: "VI.B"
+    artifact: "urllc_cdf_metrics.json"
+    prose_excerpt: "frequency-selective-regime f_ch residual CDF summary present"
+    anchor_key_path: "curves_summary.frequency_selective.full_ppo_zt_la_fch"
+    notes: >-
+      Structural anchor: the frequency-selective panel must resolve (the K8
+      crossing verdict -- the visual ladder boundary -- is adjudicated at
+      R3.5, not band-checkable as one scalar). Unbanded by design.
+
+  # --- K5/K6 training-diagnostics anchors (characterization; unbanded) ------
+  - claim_id: "VI.K56.runs_present"
+    section: "VI.B"
+    artifact: "table_training_diagnostics_metrics.json"
+    prose_excerpt: "training-diagnostics table rows (K5 entropy / K6 convergence)"
+    anchor_key_path: "runs"
+    notes: >-
+      Structural anchor: the K5/K6 table must carry at least one validated
+      learner run (PPO f_ch / PPO 9d / direct-MCS RL / DQN). Part II marks
+      K5/K6 as characterization KPIs -- no pass/fail band.
+
+  - claim_id: "VI.K56.n_runs"
+    section: "VI.B"
+    artifact: "table_training_diagnostics_metrics.json"
+    prose_excerpt: "number of learner runs in the training-diagnostics table"
+    anchor_key_path: "n_runs"
+    expected_band: [1, 64]
+    notes: >-
+      Sanity band only (>= 1 run; generous ceiling). The R3.4 dispatch is
+      expected to land PPO fch/9d, direct-MCS RL, and DQN(+/-fch) seeds.

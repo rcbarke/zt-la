@@ -72,10 +72,21 @@ __all__ = [
     "DEFENSE_METRICS_FILENAME",
     "DEFENSE_SCHEMA_VERSION",
     "DEFENSE_SCOPE_NOTE",
+    "DIRECT_MCS_RL_CONTROLLER",
+    "DQN_CONTROLLER",
     "FIG_DEFENSE_FILENAME_STEM",
     "FIG_URLLC_CDF_FILENAME_STEM",
+    "PPO_9D_CONTROLLER",
     "PPO_FCH_CONTROLLER",
+    "RL_ABLATION_CONTROLLERS",
+    "RL_KPI_CLAIM_ARTIFACTS",
+    "RL_KPI_TABLE_COLUMNS",
+    "RL_KPI_TABLE_SCHEMA_VERSION",
     "TABLE_4_FILENAME_STEM",
+    "TABLE_RL_KPI_FILENAME_STEM",
+    "TABLE_RL_KPI_METRICS_FILENAME",
+    "TABLE_TRAINING_DIAG_FILENAME_STEM",
+    "TABLE_TRAINING_DIAG_METRICS_FILENAME",
     "URLLC_CDF_DEFAULT_CONTROLLERS",
     "URLLC_CDF_METRICS_FILENAME",
     "URLLC_REGIME_FLAT",
@@ -84,8 +95,11 @@ __all__ = [
     "URLLC_SURFACE_SCHEMA_VERSION",
     "AlgorithmParams",
     "DefenseArtifactError",
+    "RLKPITableRow",
     "VerifierTableRow",
     "build_defense_metrics",
+    "build_table_rl_kpi_rows",
+    "build_table_training_diag_rows",
     "build_urllc_packet_surface",
     "build_verifier_table_rows",
     "compute_urllc_deadline_slack",
@@ -96,11 +110,18 @@ __all__ = [
     "load_algorithm_params",
     "load_defended_rue_metrics",
     "load_detection_metrics",
+    "load_resilient_la_metrics",
+    "load_rl_kpi_claims",
     "load_timing_metrics",
     "load_urllc_packet_surface",
     "load_urllc_regime_membership",
     "make_fig_defense",
     "make_fig_urllc_cdf",
+    "make_table_rl_kpi",
+    "make_table_training_diagnostics",
+    "pareto_frontier_controllers",
+    "render_table_rl_kpi",
+    "render_table_training_diagnostics",
     "render_verifier_table",
     "select_defense_figure_cells",
     "write_defense_metrics",
@@ -297,6 +318,86 @@ URLLC_SLACK_SEMANTICS_NOTE: str = (
     "requires the Phase 3+ HARQ-aware deadline accounting; met/slack sign "
     "consistency is asserted and fails loud on disagreement."
 )
+
+
+# ---------------------------------------------------------------------------
+# Sprint R2.4 (DEFENSE_PEER_REVIEW.md Part II) -- RL KPI table + Fig-6 contrast
+# ---------------------------------------------------------------------------
+
+#: Part II learner-contrast leg names (beyond the Fig-5 trio). These are the
+#: exact ``--controllers`` leg names the R3.4 re-eval dispatches through
+#: ``scripts/06_eval_resilient_la.py`` / ``scripts/07_eval_rue.py``.
+DIRECT_MCS_RL_CONTROLLER: str = "direct_mcs_rl"
+DQN_CONTROLLER: str = "dqn"
+PPO_9D_CONTROLLER: str = "full_ppo_zt_la_9d"
+
+#: The Part II reported-controller set, fixed once and reused by every KPI
+#: (DEFENSE_PEER_REVIEW.md Part II preamble): nominal (no defense), the
+#: verifier-gated quarantine, the unbounded LOLLA-style continuous residual,
+#: the discrete-MCS DQN (item 2), the Run-4 observation residual (no f_ch),
+#: and the Run-5 f_ch residual. Order is the Table IV / Fig. 6 render order.
+RL_ABLATION_CONTROLLERS: tuple[str, ...] = (
+    NOMINAL_CONTROLLER,
+    HARD_GUARD_CONTROLLER,
+    DIRECT_MCS_RL_CONTROLLER,
+    DQN_CONTROLLER,
+    PPO_9D_CONTROLLER,
+    PPO_FCH_CONTROLLER,
+)
+
+RL_KPI_TABLE_SCHEMA_VERSION: str = "r24.v1"
+TABLE_RL_KPI_FILENAME_STEM: str = "table_rl_kpi"
+TABLE_RL_KPI_METRICS_FILENAME: str = "table_rl_kpi_metrics.json"
+TABLE_TRAINING_DIAG_FILENAME_STEM: str = "table_training_diagnostics"
+TABLE_TRAINING_DIAG_METRICS_FILENAME: str = "table_training_diagnostics_metrics.json"
+
+#: Table IV column registry (Part II c1-c8), in render order. Each entry is
+#: ``(kpi_key, source_metric_name, column_label, oscillatory_only)``:
+#: ``kpi_key`` is the JSON-sidecar / claim-anchor key, ``source_metric_name``
+#: is the bootstrap-block name the Sprint-R2.1 ``06_eval`` cell assembler
+#: emits per controller, and ``oscillatory_only`` scopes K3 to the stratum
+#: where jitter is the story (Part II K3 paper home: "oscillatory stratum
+#: only"). K1 rates are the per-seed means of the R2.1 satisfaction
+#: indicators; K2 is the intervention-economy pair; K4 is the ladder
+#: headline.
+RL_KPI_TABLE_COLUMNS: tuple[tuple[str, str, str, bool], ...] = (
+    ("k1_sat_j_bler", "k1_sat_j_bler", "c1 K1 sat J_BLER", False),
+    ("k1_sat_j_p99_urllc", "k1_sat_j_p99_urllc", "c2 K1 sat J_p99", False),
+    ("k1_sat_j_fr", "k1_sat_j_fr", "c3 K1 sat J_FR", False),
+    ("k1_sat_j_osc", "k1_sat_j_osc", "c4 K1 sat J_osc", False),
+    ("k2_intervention_rate", "k2_intervention_rate", "c5 K2 interv. rate", False),
+    ("k2_false_reject_rate_honest", "k2_false_reject_rate_honest", "c6 K2 honest FR", False),
+    ("k3_mcs_variance", "mcs_variance", "c7 K3 MCS var (osc.)", True),
+    (
+        "k4_delta_rue_good_above_quarantine",
+        "k4_delta_rue_good_above_quarantine",
+        "c8 K4 dRUEgood",
+        False,
+    ),
+)
+
+#: The artifacts the ``rl_kpi_claims:`` block of
+#: ``configs/paper/claim_anchor_map.yaml`` may bind against
+#: (:func:`load_rl_kpi_claims`). Table IV cells + K4 headline bind into the
+#: Table IV sidecar; K8 headline bands bind into the R2.3 CDF sidecar; the
+#: K5/K6 rows bind into the training-diagnostics sidecar.
+RL_KPI_CLAIM_ARTIFACTS: tuple[str, ...] = (
+    TABLE_RL_KPI_METRICS_FILENAME,
+    URLLC_CDF_METRICS_FILENAME,
+    TABLE_TRAINING_DIAG_METRICS_FILENAME,
+)
+
+#: The joint objective of the per-stratum Pareto adjudication (mirrors the
+#: Sprint-8.2 ``meta.objective`` triple): ``(metric, lower_is_better)``.
+_PARETO_OBJECTIVE: tuple[tuple[str, bool], ...] = (
+    ("empirical_bler", True),
+    ("urllc_deadline_miss_p99", True),
+    ("rue_good", False),
+)
+
+#: The K3 stratum scope (Part II: MCS-variance is reported for the family
+#: where jitter is the story).
+_OSCILLATORY_FAMILY: str = "oscillatory"
 
 
 DEFENSE_SCOPE_NOTE: str = (
@@ -557,18 +658,33 @@ def make_fig_defense(
     baseline_controller: str = "olla",
     strength_value: float = 9.0,
     traffic_profile: str | None = None,
+    controllers: Sequence[str] | None = None,
     stem: str = FIG_DEFENSE_FILENAME_STEM,
 ) -> dict[str, Any]:
     """Emit the single Section V defense figure (hybrid ZT-LA ladder).
 
     Layout: 3 metric rows x one column per attack family; channels on
-    the x axis; three bars per channel (nominal / hard_guard /
-    full_ppo_zt_la) with paired-bootstrap CI whiskers. The RUE row
-    stacks the hatched ``rue_waste`` segment on top of the solid
-    ``rue_good`` bar (their sum is the scheduled RUE), and carries the
-    per-stratum ladder-choice star above the non-dominated prevention
-    rung -- the figure IS the hybrid-ladder narrative, one verdict per
-    stratum, never a pooled bar (OFFLINE_DEFENSE.md Sec. 9.4 / Sec. 12).
+    the x axis; one bar group per channel (paired-bootstrap CI
+    whiskers). The RUE row stacks the hatched ``rue_waste`` segment on
+    top of the solid ``rue_good`` bar (their sum is the scheduled RUE),
+    and carries the per-stratum ladder-choice star above the
+    non-dominated prevention rung -- the figure IS the hybrid-ladder
+    narrative, one verdict per stratum, never a pooled bar
+    (OFFLINE_DEFENSE.md Sec. 9.4 / Sec. 12).
+
+    Sprint R2.4 (DEFENSE_PEER_REVIEW.md Part II): ``controllers=``
+    selects the rendered leg set. ``None`` (default) keeps the frozen
+    Sprint-8.4 trio (nominal / hard_guard / full_ppo_zt_la); pass
+    :data:`RL_ABLATION_CONTROLLERS` to render the Part II
+    six-controller learner contrast against an R3.4 surface. A
+    requested leg absent from EVERY selected cell fails loud listing
+    the legs the surface carries. The RUE row additionally carries a
+    Pareto-frontier overlay: an open circle marks every controller that
+    is non-dominated on the joint objective (BLER, p99 URLLC miss,
+    RUEgood) in that stratum (:func:`pareto_frontier_controllers`),
+    computed per stratum and never collapsed. The pinned ladder-choice
+    star (the Sprint-8.2 adjudication) is unchanged; the circle shows
+    the frontier the star was chosen from.
 
     Legibility contract: one figure-level legend, shared per-row y
     limits, y labels on the left column only, channel ticks on every
@@ -585,6 +701,12 @@ def make_fig_defense(
 
     configure_matplotlib_for_reproducibility()
 
+    order = _FIG_CONTROLLER_ORDER if controllers is None else tuple(str(c) for c in controllers)
+    if not order:
+        raise DefenseArtifactError("controllers must be a non-empty sequence.")
+    if len(set(order)) != len(order):
+        raise DefenseArtifactError(f"controllers must be unique; got {order!r}")
+
     payload = load_defended_rue_metrics(Path(defense_source))
     cells = payload.get("cells", {})
     meta = payload.get("meta", {})
@@ -596,12 +718,39 @@ def make_fig_defense(
         strength_value=strength_value,
         traffic_profile=traffic_profile,
     )
+
+    # Sprint R2.4: a requested leg absent from EVERY selected cell is a
+    # surface/controller-set mismatch (e.g. the Part II six-set against a
+    # Run-4-era emit), never a silent zero-height bar group.
+    available: set[str] = set()
+    for cell in selected.values():
+        absolute = cell.get("absolute", {})
+        if isinstance(absolute, Mapping):
+            available.update(str(k) for k in absolute)
+    missing_everywhere = [c for c in order if c not in available]
+    if missing_everywhere:
+        raise DefenseArtifactError(
+            f"controller leg(s) {missing_everywhere!r} absent from every selected "
+            f"cell's 'absolute' block; legs present: {sorted(available)!r}. Pass "
+            "controllers= matching the Sprint-8.2 surface (the Part II "
+            "six-controller set requires the R3.4 six-leg re-eval; a Run-4-era "
+            "surface carries nominal_no_defense / hard_guard / full_ppo_zt_la)."
+        )
+
+    # Sprint R2.4: per-stratum Pareto frontier on the joint objective. The
+    # pinned Sprint-8.2 ladder star is unchanged; the frontier overlay shows
+    # the non-dominated set the star was adjudicated from.
+    pareto_frontier: dict[str, list[str]] = {
+        f"{channel}|{family}": pareto_frontier_controllers(cell, order)
+        for (channel, family), cell in sorted(selected.items())
+    }
+
     families = _ordered(sorted({f for _c, f in selected}), _FAMILY_ORDER)
     channels = _ordered(sorted({c for c, _f in selected}), _CHANNEL_ORDER)
     n_rows = len(_FIG_METRIC_ROWS)
     n_cols = len(families)
 
-    fig = plt.figure(figsize=(max(7.4, 2.9 * n_cols + 1.0), 7.0))
+    fig = plt.figure(figsize=(max(7.4, (2.9 + 0.55 * max(0, len(order) - 3)) * n_cols + 1.0), 7.0))
     gs = fig.add_gridspec(
         n_rows,
         n_cols,
@@ -614,8 +763,9 @@ def make_fig_defense(
     )
 
     x = np.arange(len(channels), dtype=np.float64)
-    bar_w = 0.26
-    offsets = {name: (i - 1) * bar_w for i, name in enumerate(_FIG_CONTROLLER_ORDER)}
+    bar_w = min(0.26, 0.82 / float(len(order)))
+    half_span = 0.5 * float(len(order) - 1)
+    offsets = {name: (i - half_span) * bar_w for i, name in enumerate(order)}
     n_curves = 0
     below_floor: list[str] = []
 
@@ -629,7 +779,7 @@ def make_fig_defense(
     for col, family in enumerate(families):
         for row, (metric, _label, _lower_better) in enumerate(_FIG_METRIC_ROWS):
             ax = axes[row][col]
-            for controller in _FIG_CONTROLLER_ORDER:
+            for controller in order:
                 means: list[float] = []
                 errs_lo: list[float] = []
                 errs_hi: list[float] = []
@@ -660,7 +810,7 @@ def make_fig_defense(
                     errs_hi.append(hi)
                     wastes.append(waste_mean)
                 xs = x + offsets[controller]
-                color = _FIG_CONTROLLER_COLORS[controller]
+                color = _urllc_controller_color(controller)
                 ax.bar(
                     xs,
                     means,
@@ -697,23 +847,48 @@ def make_fig_defense(
                     cell = selected.get((channel, family))
                     if cell is None:
                         continue
+
+                    def _stack_top(ctrl_name: str, *, _cell: Mapping[str, Any] = cell) -> float:
+                        ctrl_abs = _cell.get("absolute", {}).get(ctrl_name, {})
+                        good = ctrl_abs.get("rue_good", {})
+                        waste = ctrl_abs.get("rue_waste", {})
+                        gm = (
+                            float(good.get("mean", float("nan")))
+                            if isinstance(good, Mapping)
+                            else 0.0
+                        )
+                        wm = (
+                            float(waste.get("mean", float("nan")))
+                            if isinstance(waste, Mapping)
+                            else 0.0
+                        )
+                        return (gm if _is_finite(gm) else 0.0) + (wm if _is_finite(wm) else 0.0)
+
+                    # Sprint R2.4: Pareto-frontier overlay -- an open circle
+                    # above every non-dominated controller in this stratum.
+                    for ctrl in pareto_frontier.get(f"{channel}|{family}", []):
+                        if ctrl not in offsets:
+                            continue
+                        ax.plot(
+                            [x[ci] + offsets[ctrl]],
+                            [_stack_top(ctrl)],
+                            marker="o",
+                            markersize=9.5,
+                            markerfacecolor="none",
+                            markeredgecolor="black",
+                            markeredgewidth=0.9,
+                            linestyle="none",
+                            zorder=4,
+                        )
+
+                    # The pinned Sprint-8.2 ladder-choice star (unchanged).
                     verdict = cell.get("ladder_verdict", {})
                     choice = str(verdict.get("ladder_choice", VERDICT_NA))
                     if choice not in offsets:
                         continue
-                    ctrl = cell.get("absolute", {}).get(choice, {})
-                    good = ctrl.get("rue_good", {})
-                    waste = ctrl.get("rue_waste", {})
-                    gm = float(good.get("mean", float("nan"))) if isinstance(good, Mapping) else 0.0
-                    wm = (
-                        float(waste.get("mean", float("nan")))
-                        if isinstance(waste, Mapping)
-                        else 0.0
-                    )
-                    top = (gm if _is_finite(gm) else 0.0) + (wm if _is_finite(wm) else 0.0)
                     ax.plot(
                         [x[ci] + offsets[choice]],
-                        [top],
+                        [_stack_top(choice)],
                         marker="*",
                         markersize=7.5,
                         color="black",
@@ -748,12 +923,12 @@ def make_fig_defense(
 
     handles: list[Any] = [
         Patch(
-            facecolor=_FIG_CONTROLLER_COLORS[c],
+            facecolor=_urllc_controller_color(c),
             edgecolor="black",
             linewidth=0.4,
-            label=_FIG_CONTROLLER_LABELS[c],
+            label=_urllc_controller_label(c),
         )
-        for c in _FIG_CONTROLLER_ORDER
+        for c in order
     ]
     handles.append(
         Patch(
@@ -776,6 +951,19 @@ def make_fig_defense(
             label="ladder choice (per-stratum Pareto)",
         )
     )
+    handles.append(
+        Line2D(
+            [],
+            [],
+            marker="o",
+            markersize=8.5,
+            markerfacecolor="none",
+            markeredgecolor="black",
+            markeredgewidth=0.9,
+            linestyle="none",
+            label="Pareto frontier (non-dominated)",
+        )
+    )
     if _is_finite(tau):
         handles.append(
             Line2D(
@@ -791,7 +979,7 @@ def make_fig_defense(
         handles=handles,
         loc="upper center",
         bbox_to_anchor=(0.5, 0.945),
-        ncol=3,
+        ncol=3 if len(order) <= 3 else 4,
         fontsize=7.8,
         frameon=False,
         handlelength=1.6,
@@ -818,6 +1006,8 @@ def make_fig_defense(
         "n_panels": int(n_rows * n_cols),
         "families": list(families),
         "channels": list(channels),
+        "controllers": list(order),
+        "pareto_frontier": pareto_frontier,
         "below_floor_strata": list(below_floor),
         "oracle_mediated": bool(meta.get("oracle_mediated", False)),
     }
@@ -2060,3 +2250,642 @@ def emit_defense_body_snippets(
         ),
     }
     return paths
+
+
+# ---------------------------------------------------------------------------
+# Sprint R2.4 -- per-stratum Pareto frontier (the Fig. 6 overlay)
+# ---------------------------------------------------------------------------
+
+
+def pareto_frontier_controllers(
+    cell: Mapping[str, Any],
+    controllers: Sequence[str],
+    *,
+    objective: Sequence[tuple[str, bool]] = _PARETO_OBJECTIVE,
+    tol: float = 1e-12,
+) -> list[str]:
+    """Non-dominated controller set for one Sprint-8.2 cell (pure).
+
+    Dominance is evaluated on the joint objective the ladder adjudicates
+    (``objective`` entries are ``(metric, lower_is_better)``; default
+    BLER / p99 URLLC miss / RUEgood) using each controller's ``absolute``
+    mean. Controller A dominates B when A is at-least-as-good on every
+    axis (within ``tol``) and strictly better on at least one. A
+    controller missing any finite objective mean is excluded from the
+    comparison (it can be neither dominated nor dominating -- an absent
+    leg never poisons the frontier). The returned list follows the
+    ``controllers`` order, so the overlay render is deterministic.
+    """
+    absolute = cell.get("absolute", {})
+    if not isinstance(absolute, Mapping):
+        return []
+    vectors: dict[str, list[float]] = {}
+    for ctrl in controllers:
+        block = absolute.get(ctrl)
+        if not isinstance(block, Mapping):
+            continue
+        vals: list[float] = []
+        complete = True
+        for metric, _lower in objective:
+            mb = block.get(metric, {})
+            v = float(mb.get("mean", float("nan"))) if isinstance(mb, Mapping) else float("nan")
+            if not _is_finite(v):
+                complete = False
+                break
+            vals.append(v)
+        if complete:
+            vectors[ctrl] = vals
+
+    def _dominates(a: Sequence[float], b: Sequence[float]) -> bool:
+        strictly_better = False
+        for (metric, lower), va, vb in zip(objective, a, b, strict=True):
+            del metric
+            if lower:
+                if va > vb + tol:
+                    return False
+                strictly_better = strictly_better or va < vb - tol
+            else:
+                if va < vb - tol:
+                    return False
+                strictly_better = strictly_better or va > vb + tol
+        return strictly_better
+
+    frontier: list[str] = []
+    for ctrl in controllers:
+        if ctrl not in vectors:
+            continue
+        dominated = any(
+            other != ctrl and other in vectors and _dominates(vectors[other], vectors[ctrl])
+            for other in controllers
+        )
+        if not dominated:
+            frontier.append(ctrl)
+    return frontier
+
+
+# ---------------------------------------------------------------------------
+# Sprint R2.4 -- Table IV (RL constraint & intervention economy; K1-K4)
+# ---------------------------------------------------------------------------
+
+
+def load_resilient_la_metrics(path: Path) -> dict[str, Any]:
+    """Load the Sprint 8.1 / R2.1 stratified RQ3 surface (LFS-guarded)."""
+    return _load_defense_json(
+        path,
+        required_keys=("cells", "meta"),
+        producer_hint="scripts/06_eval_resilient_la.py (Sprint 8.1 + R2.1 KPI emit)",
+    )
+
+
+@dataclass(frozen=True)
+class RLKPITableRow:
+    """One Table IV row: one controller on one (channel x family) stratum.
+
+    ``values`` maps every :data:`RL_KPI_TABLE_COLUMNS` ``kpi_key`` to a
+    ``(mean, ci_lower, ci_upper)`` triple, or ``None`` where the column
+    is out of scope for the stratum (K3 outside the oscillatory family).
+    """
+
+    controller: str
+    channel: str
+    attack_family: str
+    values: Mapping[str, tuple[float, float, float] | None]
+
+
+def build_table_rl_kpi_rows(
+    payload: Mapping[str, Any],
+    *,
+    controllers: Sequence[str] = RL_ABLATION_CONTROLLERS,
+    baseline_controller: str = "olla",
+    strength_value: float = 9.0,
+    traffic_profile: str | None = None,
+) -> list[RLKPITableRow]:
+    """Assemble Table IV rows from the R2.1 ``resilient_la_metrics.json``.
+
+    Selects exactly one cell per (channel, attack_family) at the
+    canonical operating point (the same filter as the defense figure;
+    benign cells excluded), then emits one row per (stratum x
+    controller) in canonical channel/family order followed by the
+    requested controller order. Fail-loud contract:
+
+    * A requested controller absent from ANY selected cell raises
+      listing the legs the cell carries (Part II acceptance: "all six
+      controllers reported" -- a partial dispatch is a wiring bug, not
+      a renderable table).
+    * A missing KPI bootstrap block raises naming the Sprint-R2.1
+      ``06_eval`` wiring (the emit that must stamp it).
+
+    K3 (``mcs_variance``) is scoped to the oscillatory family (Part II
+    K3 paper home); other strata carry ``None`` and render as ``--``.
+    """
+    order = tuple(str(c) for c in controllers)
+    if not order:
+        raise DefenseArtifactError("controllers must be a non-empty sequence.")
+    if len(set(order)) != len(order):
+        raise DefenseArtifactError(f"controllers must be unique; got {order!r}")
+
+    cells = payload.get("cells", {})
+    selected = select_defense_figure_cells(
+        cells,
+        baseline_controller=baseline_controller,
+        strength_value=strength_value,
+        traffic_profile=traffic_profile,
+    )
+    families = _ordered(sorted({f for _c, f in selected}), _FAMILY_ORDER)
+    channels = _ordered(sorted({c for c, _f in selected}), _CHANNEL_ORDER)
+
+    rows: list[RLKPITableRow] = []
+    for channel in channels:
+        for family in families:
+            cell = selected.get((channel, family))
+            if cell is None:
+                continue
+            ctrl_blocks = cell.get("controllers")
+            if not isinstance(ctrl_blocks, Mapping):
+                raise DefenseArtifactError(
+                    f"cell {channel}|{family} carries no 'controllers' block; not a "
+                    "scripts/06_eval_resilient_la.py surface (the Table IV source "
+                    "is results/rq3/resilient_la_metrics.json, not the rq4 RUE "
+                    "surface)."
+                )
+            missing = [c for c in order if c not in ctrl_blocks]
+            if missing:
+                raise DefenseArtifactError(
+                    f"controller leg(s) {missing!r} absent from cell "
+                    f"{channel}|{family}; legs present: {sorted(ctrl_blocks)!r}. "
+                    "Table IV requires every requested controller on every "
+                    "stratum (Part II: 'all six controllers reported'); re-run "
+                    "the R3.4 six-leg 06_eval dispatch or pass controllers= "
+                    "matching the surface."
+                )
+            for controller in order:
+                block = ctrl_blocks[controller]
+                if not isinstance(block, Mapping):
+                    raise DefenseArtifactError(
+                        f"controller {controller!r} block in cell {channel}|{family} "
+                        "must be a mapping of metric bootstrap blocks."
+                    )
+                values: dict[str, tuple[float, float, float] | None] = {}
+                for kpi_key, metric_name, _label, osc_only in RL_KPI_TABLE_COLUMNS:
+                    if osc_only and family != _OSCILLATORY_FAMILY:
+                        values[kpi_key] = None
+                        continue
+                    mb = block.get(metric_name)
+                    if not isinstance(mb, Mapping):
+                        raise DefenseArtifactError(
+                            f"metric {metric_name!r} (Table IV column {kpi_key!r}) is "
+                            f"missing from controller {controller!r} in cell "
+                            f"{channel}|{family}; the Sprint-R2.1 06_eval cell "
+                            "assembler must stamp it (driver wiring bug, not an "
+                            "inert controller)."
+                        )
+                    values[kpi_key] = (
+                        float(mb.get("mean", float("nan"))),
+                        float(mb.get("ci_lower", float("nan"))),
+                        float(mb.get("ci_upper", float("nan"))),
+                    )
+                rows.append(
+                    RLKPITableRow(
+                        controller=controller,
+                        channel=channel,
+                        attack_family=family,
+                        values=values,
+                    )
+                )
+    return rows
+
+
+def _rl_kpi_header_columns() -> list[tuple[str, str]]:
+    headers: list[tuple[str, str]] = [
+        ("controller", "Controller"),
+        ("channel", "Channel"),
+        ("attack_family", "Attack family"),
+    ]
+    headers.extend((kpi_key, label) for kpi_key, _metric, label, _osc in RL_KPI_TABLE_COLUMNS)
+    return headers
+
+
+def _rl_kpi_value_cell(triple: tuple[float, float, float] | None) -> str:
+    if triple is None:
+        return "--"
+    mean, lo, hi = triple
+    return f"{_fmt(mean)} [{_fmt(lo)}, {_fmt(hi)}]"
+
+
+def render_table_rl_kpi(rows: Sequence[RLKPITableRow]) -> list[list[str]]:
+    """Return the per-row string-cell matrix for Table IV."""
+    rendered: list[list[str]] = []
+    for row in rows:
+        cells = [
+            _urllc_controller_label(row.controller),
+            _channel_label(row.channel),
+            _family_label(row.attack_family),
+        ]
+        cells.extend(
+            _rl_kpi_value_cell(row.values.get(kpi_key))
+            for kpi_key, _metric, _label, _osc in RL_KPI_TABLE_COLUMNS
+        )
+        rendered.append(cells)
+    return rendered
+
+
+_K4_KPI_KEY = "k4_delta_rue_good_above_quarantine"
+
+
+def _k4_headline(rows: Sequence[RLKPITableRow], controller: str) -> dict[str, Any]:
+    """The K4 headline range block (min/max over strata for one controller).
+
+    This is the "recovers goodput above quarantine" range the manuscript
+    Sec. VI-B quotes and the ``rl_kpi_claims:`` K4 bands bind against
+    (Run-4 committed range +0.017..+0.209; re-pinned to the Run-5 value
+    at the R3.4 decision gate -- requirements relax to fit real data).
+    """
+    finite: list[float] = []
+    n_strata = 0
+    for row in rows:
+        if row.controller != controller:
+            continue
+        triple = row.values.get(_K4_KPI_KEY)
+        if triple is None:
+            continue
+        n_strata += 1
+        if _is_finite(triple[0]):
+            finite.append(float(triple[0]))
+    if not finite:
+        raise DefenseArtifactError(
+            f"K4 headline controller {controller!r} carries no finite "
+            f"{_K4_KPI_KEY!r} cell across the selected strata; cannot pin the "
+            "'recovers goodput above quarantine' range (check the R3.4 "
+            "06_eval dispatch included the hard_guard pairing leg)."
+        )
+    return {
+        "controller": controller,
+        "kpi": _K4_KPI_KEY,
+        "min_over_strata": _round(min(finite)),
+        "max_over_strata": _round(max(finite)),
+        "n_strata": int(n_strata),
+        "n_finite": len(finite),
+    }
+
+
+def make_table_rl_kpi(
+    *,
+    resilient_source: Path,
+    output_dir: Path,
+    controllers: Sequence[str] = RL_ABLATION_CONTROLLERS,
+    baseline_controller: str = "olla",
+    strength_value: float = 9.0,
+    traffic_profile: str | None = "urllc_low_rate_udp",
+    headline_controller: str = PPO_FCH_CONTROLLER,
+    stem: str = TABLE_RL_KPI_FILENAME_STEM,
+) -> dict[str, Any]:
+    """Emit Table IV (RL constraint & intervention economy) + its sidecar.
+
+    Emits ``table_rl_kpi.{tex,csv,md}`` (three formats via the shared
+    table writer) plus the byte-stable ``table_rl_kpi_metrics.json``
+    sidecar the ``rl_kpi_claims:`` anchors of
+    ``configs/paper/claim_anchor_map.yaml`` bind against:
+
+    * ``cells.<controller>.<kpi_key>.<channel>|<family>`` -- every Table
+      IV cell as a ``{mean, ci_lower, ci_upper}`` block (the anchor
+      surface; one claim per (controller x KPI column) covers the
+      per-stratum blocks beneath it).
+    * ``headline.k4_delta_rue_good_above_quarantine`` -- the banded K4
+      range for ``headline_controller`` (Sec. VI-B).
+
+    Two runs over identical inputs produce byte-identical artifacts.
+    """
+    from attacks.impact.tables import write_table_three_formats
+
+    order = tuple(str(c) for c in controllers)
+    if headline_controller not in order:
+        raise DefenseArtifactError(
+            f"headline_controller {headline_controller!r} must be one of the "
+            f"requested controllers {order!r} (the K4 range is a cell of the "
+            "same table)."
+        )
+    payload = load_resilient_la_metrics(Path(resilient_source))
+    rows = build_table_rl_kpi_rows(
+        payload,
+        controllers=order,
+        baseline_controller=baseline_controller,
+        strength_value=strength_value,
+        traffic_profile=traffic_profile,
+    )
+
+    output_dir = Path(output_dir).resolve()
+    result = write_table_three_formats(
+        stem=stem,
+        headers=_rl_kpi_header_columns(),
+        rendered_rows=render_table_rl_kpi(rows),
+        output_dir=output_dir,
+        latex_caption=(
+            "RL constraint and intervention economy (Part II KPI contract). "
+            "One row per (controller x channel x attack family) stratum at "
+            f"the canonical operating point ({strength_value:g} dB, host "
+            f"baseline {baseline_controller}); every entry is a paired-"
+            "bootstrap mean [CI] over the cell's shared seeds; no pooled "
+            "number replaces the stratified rows. c1-c4: K1 per-constraint "
+            "satisfaction rates; c5-c6: K2 intervention rate and honest-leg "
+            "false-reject rate; c7: K3 MCS variance (oscillatory stratum "
+            "only); c8: K4 goodput recovery above quarantine."
+        ),
+        latex_label="tab:rl-kpi",
+    )
+
+    strata = sorted({f"{r.channel}|{r.attack_family}" for r in rows})
+    cells_json: dict[str, dict[str, dict[str, dict[str, float]]]] = {}
+    for row in rows:
+        stratum_key = f"{row.channel}|{row.attack_family}"
+        for kpi_key, _metric, _label, _osc in RL_KPI_TABLE_COLUMNS:
+            triple = row.values.get(kpi_key)
+            if triple is None:
+                continue
+            cells_json.setdefault(row.controller, {}).setdefault(kpi_key, {})[stratum_key] = {
+                "mean": _round(triple[0]),
+                "ci_lower": _round(triple[1]),
+                "ci_upper": _round(triple[2]),
+            }
+
+    meta_src = payload.get("meta", {})
+    sidecar: dict[str, Any] = {
+        "schema_version": RL_KPI_TABLE_SCHEMA_VERSION,
+        "sprint": "R2.4",
+        "kpis": [kpi_key for kpi_key, _m, _l, _o in RL_KPI_TABLE_COLUMNS],
+        "controllers": list(order),
+        "strata": strata,
+        "selection": {
+            "baseline_controller": str(baseline_controller),
+            "strength_value": float(strength_value),
+            "traffic_profile": traffic_profile,
+        },
+        "meta": {
+            "source": Path(resilient_source).name,
+            "dataset_short_sha": str(meta_src.get("dataset_short_sha", "")),
+            "oracle_mediated": bool(meta_src.get("oracle_mediated", True)),
+        },
+        "cells": cells_json,
+        "headline": {_K4_KPI_KEY: _k4_headline(rows, headline_controller)},
+    }
+    sidecar_path = _write_json(output_dir / TABLE_RL_KPI_METRICS_FILENAME, sidecar)
+
+    import hashlib
+
+    sha256 = dict(result.sha256)
+    sha256["json"] = hashlib.sha256(sidecar_path.read_bytes()).hexdigest()
+    paths = dict(result.paths)
+    paths["json"] = sidecar_path
+    return {
+        "stem": result.stem,
+        "paths": paths,
+        "sha256": sha256,
+        "n_rows": int(result.n_rows),
+        "controllers": list(order),
+        "strata": strata,
+        "headline": sidecar["headline"],
+        "sidecar_path": sidecar_path,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Sprint R2.4 -- training-diagnostics table (K5/K6)
+# ---------------------------------------------------------------------------
+
+
+def build_table_training_diag_rows(
+    diagnostics_sources: Sequence[Path],
+) -> list[dict[str, Any]]:
+    """Load + validate one ``training_diagnostics.json`` per learner run.
+
+    Every payload is validated against the pinned Sprint-R2.2 schema
+    (:func:`ppo_zt_la.diagnostics.validate_training_diagnostics` -- the
+    cross-learner key-set gate), duplicates on
+    ``(learner, name, variant, seed)`` fail loud, and the rows are
+    returned in a deterministic sort so the table emit is byte-stable
+    regardless of the argument order.
+    """
+    from ppo_zt_la.diagnostics import (
+        TrainingDiagnosticsError,
+        validate_training_diagnostics,
+    )
+
+    sources = [Path(p) for p in diagnostics_sources]
+    if not sources:
+        raise DefenseArtifactError(
+            "at least one training_diagnostics.json path is required (the K5/K6 "
+            "table has no rows without trainer emits)."
+        )
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str, int]] = set()
+    for path in sources:
+        payload = _load_defense_json(
+            path,
+            required_keys=("schema_version", "learner", "name", "seed"),
+            producer_hint=(
+                "scripts/05_train_ppo_zt_la.py / scripts/05b_train_dqn.py "
+                "(Sprint R2.2 training_diagnostics emit)"
+            ),
+        )
+        try:
+            validate_training_diagnostics(payload)
+        except TrainingDiagnosticsError as exc:
+            raise DefenseArtifactError(f"{path}: {exc}") from exc
+        key = (
+            str(payload["learner"]),
+            str(payload["name"]),
+            str(payload["variant"]),
+            int(payload["seed"]),
+        )
+        if key in seen:
+            raise DefenseArtifactError(
+                f"duplicate training-diagnostics run {key!r} (source {path}); each "
+                "(learner, name, variant, seed) may appear once in the K5/K6 table."
+            )
+        seen.add(key)
+        row = dict(payload)
+        row["source"] = Path(path).name
+        rows.append(row)
+    rows.sort(key=lambda r: (str(r["learner"]), str(r["name"]), str(r["variant"]), int(r["seed"])))
+    return rows
+
+
+def _training_diag_header_columns() -> list[tuple[str, str]]:
+    return [
+        ("learner", "Learner"),
+        ("name", "Run"),
+        ("variant", "Variant"),
+        ("seed", "Seed"),
+        ("policy_action_entropy", "K5 entropy (nats)"),
+        ("epsilon_final", "K5 analog eps_final"),
+        ("convergence_iteration", "K6 conv. iter"),
+        ("auc_learning_curve", "K6 AUC (LC)"),
+        ("iterations_run", "Iterations"),
+        ("n_evals", "Evals"),
+    ]
+
+
+def render_table_training_diagnostics(rows: Sequence[Mapping[str, Any]]) -> list[list[str]]:
+    """Return the per-row string-cell matrix for the K5/K6 table."""
+
+    def _opt_float(value: Any) -> str:
+        return "--" if value is None else _fmt(float(value))
+
+    rendered: list[list[str]] = []
+    for row in rows:
+        conv = row["convergence_iteration"]
+        rendered.append(
+            [
+                str(row["learner"]),
+                str(row["name"]),
+                str(row["variant"]),
+                str(int(row["seed"])),
+                _opt_float(row["policy_action_entropy"]),
+                _opt_float(row["epsilon_final"]),
+                "not converged" if conv is None else str(int(conv)),
+                _opt_float(row["auc_learning_curve"]),
+                str(int(row["iterations_run"])),
+                str(int(row["n_evals"])),
+            ]
+        )
+    return rendered
+
+
+def make_table_training_diagnostics(
+    *,
+    diagnostics_sources: Sequence[Path],
+    output_dir: Path,
+    stem: str = TABLE_TRAINING_DIAG_FILENAME_STEM,
+) -> dict[str, Any]:
+    """Emit the K5/K6 training-diagnostics table + its byte-stable sidecar.
+
+    One row per learner run (PPO f_ch / PPO 9d / direct-MCS RL / DQN),
+    columns K5 (Gaussian-policy entropy, or the epsilon-greedy analog)
+    and K6 (convergence iteration + learning-curve AUC) -- the
+    sample-efficiency contrast the manuscript's training-diagnostics
+    table reports. Emits ``table_training_diagnostics.{tex,csv,md}``
+    plus ``table_training_diagnostics_metrics.json`` (the anchor
+    surface). Two runs over identical inputs are byte-identical.
+    """
+    from attacks.impact.tables import write_table_three_formats
+
+    rows = build_table_training_diag_rows(diagnostics_sources)
+    output_dir = Path(output_dir).resolve()
+    result = write_table_three_formats(
+        stem=stem,
+        headers=_training_diag_header_columns(),
+        rendered_rows=render_table_training_diagnostics(rows),
+        output_dir=output_dir,
+        latex_caption=(
+            "Training diagnostics (Part II K5/K6). K5 is the diagonal-"
+            "Gaussian policy differential entropy at the selected checkpoint "
+            "(nats); epsilon-greedy learners report the exploration-schedule "
+            "endpoint as the analog. K6 is the first feasible deterministic-"
+            "eval iteration (convergence) and the iteration-normalized AUC of "
+            "the eval-objective learning curve (stability proxy). "
+            "Characterization KPIs; no pass/fail threshold."
+        ),
+        latex_label="tab:training-diagnostics",
+    )
+
+    sidecar: dict[str, Any] = {
+        "schema_version": RL_KPI_TABLE_SCHEMA_VERSION,
+        "sprint": "R2.4",
+        "kpis": ["K5", "K6"],
+        "n_runs": len(rows),
+        "runs": rows,
+    }
+    sidecar_path = _write_json(output_dir / TABLE_TRAINING_DIAG_METRICS_FILENAME, sidecar)
+
+    import hashlib
+
+    sha256 = dict(result.sha256)
+    sha256["json"] = hashlib.sha256(sidecar_path.read_bytes()).hexdigest()
+    paths = dict(result.paths)
+    paths["json"] = sidecar_path
+    return {
+        "stem": result.stem,
+        "paths": paths,
+        "sha256": sha256,
+        "n_rows": int(result.n_rows),
+        "learners": sorted({str(r["learner"]) for r in rows}),
+        "sidecar_path": sidecar_path,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Sprint R2.4 -- rl_kpi_claims loader (the Table IV / K4 / K8 anchor block)
+# ---------------------------------------------------------------------------
+
+
+def load_rl_kpi_claims(anchor_map_path: Path) -> list[dict[str, Any]]:
+    """Parse + validate the ``rl_kpi_claims:`` list of the claim-anchor map.
+
+    The R2.4 anchor extension mirrors the Sprint-8.4 ``defense_claims:``
+    pattern (a parallel top-level list so the frozen G11 ``claims:``
+    machinery is never perturbed), with one addition: each claim names
+    its ``artifact`` -- the R2.4/R2.3 sidecar its ``anchor_key_path``
+    resolves into (one of :data:`RL_KPI_CLAIM_ARTIFACTS`). The Gate-5
+    (R3.5) coverage run walks this list against the live sidecars;
+    ``expected_band`` entries are the DEF-G5-style banded anchors (K4 /
+    K8 headline ranges), re-pinned to real data at the R3.4 decision
+    gate -- requirements relax to fit data, never the reverse.
+
+    Fail-loud contract: missing/empty block, duplicate ``claim_id``,
+    unknown ``artifact``, missing ``anchor_key_path`` / ``prose_excerpt``,
+    or a malformed ``expected_band`` all raise
+    :class:`DefenseArtifactError`.
+    """
+    import yaml
+
+    path = Path(anchor_map_path)
+    if not path.is_file():
+        raise DefenseArtifactError(f"claim anchor map not found: {path}")
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise DefenseArtifactError(f"{path}: not valid YAML: {exc}") from exc
+    if not isinstance(data, Mapping):
+        raise DefenseArtifactError(f"{path}: top-level must be a mapping.")
+    claims = data.get("rl_kpi_claims")
+    if not isinstance(claims, list) or not claims:
+        raise DefenseArtifactError(
+            f"{path}: missing the Sprint R2.4 ``rl_kpi_claims:`` block; the "
+            "Table IV / K4 / K8 anchors must be pinned in the claim-anchor map."
+        )
+    known_artifacts = set(RL_KPI_CLAIM_ARTIFACTS)
+    seen_ids: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for raw in claims:
+        if not isinstance(raw, Mapping):
+            raise DefenseArtifactError(f"{path}: rl_kpi_claims entries must be mappings.")
+        claim = dict(raw)
+        claim_id = str(claim.get("claim_id", "")).strip()
+        if not claim_id:
+            raise DefenseArtifactError(f"{path}: rl_kpi_claims entry missing claim_id: {claim!r}")
+        if claim_id in seen_ids:
+            raise DefenseArtifactError(f"{path}: duplicate rl_kpi_claims claim_id {claim_id!r}")
+        seen_ids.add(claim_id)
+        artifact = str(claim.get("artifact", "")).strip()
+        if artifact not in known_artifacts:
+            raise DefenseArtifactError(
+                f"{path}: claim {claim_id!r} names unknown artifact {artifact!r}; "
+                f"expected one of {sorted(known_artifacts)!r}."
+            )
+        if not str(claim.get("anchor_key_path", "")).strip():
+            raise DefenseArtifactError(f"{path}: claim {claim_id!r} missing anchor_key_path.")
+        if not str(claim.get("prose_excerpt", "")).strip():
+            raise DefenseArtifactError(f"{path}: claim {claim_id!r} missing prose_excerpt.")
+        band = claim.get("expected_band")
+        if band is not None and (
+            not isinstance(band, Sequence)
+            or isinstance(band, str | bytes)
+            or len(band) != 2
+            or not all(_is_finite(v) for v in band)
+            or float(band[0]) > float(band[1])
+        ):
+            raise DefenseArtifactError(
+                f"{path}: claim {claim_id!r} expected_band must be [lower, upper] "
+                f"with lower <= upper; got {band!r}."
+            )
+        out.append(claim)
+    return out

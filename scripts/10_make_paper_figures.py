@@ -251,6 +251,24 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--defense-controllers",
+        type=str,
+        default="",
+        help=(
+            "Sprint R2.4: comma-separated controller legs for the "
+            "defense figure bar groups. Empty (default) keeps the "
+            "frozen Sprint-8.4 trio (nominal_no_defense, hard_guard, "
+            "full_ppo_zt_la). Pass the Part II six-controller set "
+            "(nominal_no_defense,hard_guard,direct_mcs_rl,dqn,"
+            "full_ppo_zt_la_9d,full_ppo_zt_la_fch) to render the "
+            "learner contrast against an R3.4 six-leg surface; the "
+            "builder fails loudly listing the legs the surface carries "
+            "when a requested leg is absent everywhere. The RUE row "
+            "additionally carries the per-stratum Pareto-frontier "
+            "overlay in every mode."
+        ),
+    )
+    parser.add_argument(
         "--fig-urllc-cdf",
         action="store_true",
         help=(
@@ -393,6 +411,7 @@ def make_fig_defense(
     baseline_controller: str = "olla",
     strength_value: float = 9.0,
     traffic_profile: str | None = None,
+    controllers: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Emit the Sprint 8.4 Section V defense figure into ``output_dir``.
 
@@ -400,7 +419,10 @@ def make_fig_defense(
     (mirrors the make_fig_1..4 shim pattern so a downstream consumer can
     mock at the script boundary). This is the ONE defense figure in the
     Phase-8 float budget; it supersedes the ``make_fig_3b`` /
-    ``make_fig_3c`` stubs, which stay in place as tombstones.
+    ``make_fig_3c`` stubs, which stay in place as tombstones. Sprint
+    R2.4: ``controllers=None`` keeps the frozen trio; a tuple renders
+    that leg set (the Part II six-controller learner contrast), and the
+    RUE row carries the Pareto-frontier overlay in every mode.
     """
     from attacks.impact.defense_artifacts import make_fig_defense as _make_fig_defense
 
@@ -411,6 +433,7 @@ def make_fig_defense(
         baseline_controller=baseline_controller,
         strength_value=strength_value,
         traffic_profile=traffic_profile,
+        controllers=controllers,
     )
 
 
@@ -631,6 +654,13 @@ def main(argv: list[str] | None = None) -> int:
         if fig_defense:
             from attacks.impact.defense_artifacts import DefenseArtifactError
 
+            defense_controllers: tuple[str, ...] | None = None
+            controllers_spec = str(args.defense_controllers).strip()
+            if controllers_spec:
+                defense_controllers = tuple(
+                    tok.strip() for tok in controllers_spec.split(",") if tok.strip()
+                )
+
             try:
                 rd = make_fig_defense(
                     defense_source=defense_source,
@@ -639,6 +669,7 @@ def main(argv: list[str] | None = None) -> int:
                     baseline_controller=str(args.defense_baseline),
                     strength_value=float(args.defense_strength),
                     traffic_profile=args.defense_traffic,
+                    controllers=defense_controllers,
                 )
             except DefenseArtifactError as exc:
                 print(
@@ -654,7 +685,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(
                     f"[10_make_paper_figures] defense figure emitted "
                     f"({rd['n_panels']} panels, {rd['n_curves']} bars; "
-                    f"families={rd['families']}) -> {output_dir}"
+                    f"families={rd['families']}; "
+                    f"controllers={rd['controllers']}) -> {output_dir}"
                 )
                 if rd["below_floor_strata"]:
                     print(

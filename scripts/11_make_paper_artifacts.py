@@ -185,6 +185,100 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "in prose)."
         ),
     )
+    parser.add_argument(
+        "--rl-kpi",
+        action="store_true",
+        help=(
+            "Sprint R2.4 mode: emit ONLY the Part II RL KPI artifacts "
+            "(Table IV RL constraint & intervention economy + its "
+            "claim-anchor sidecar, and -- when --training-diagnostics "
+            "paths are given -- the K5/K6 training-diagnostics table) "
+            "into --rl-output-dir, then exit. OPT-IN, mirroring "
+            "--defense, so the frozen rq1 and Sprint-8.4 pipelines are "
+            "untouched by default."
+        ),
+    )
+    parser.add_argument(
+        "--resilient-la-metrics",
+        type=Path,
+        default=Path("results/rq3/resilient_la_metrics.json"),
+        help=(
+            "Sprint 8.1 + R2.1 stratified RQ3 surface (the Table IV "
+            "source; producer: scripts/06_eval_resilient_la.py)."
+        ),
+    )
+    parser.add_argument(
+        "--training-diagnostics",
+        type=Path,
+        nargs="*",
+        default=[],
+        help=(
+            "One training_diagnostics.json per learner run (Sprint R2.2 "
+            "trainer emits) for the K5/K6 table. Omit to emit Table IV "
+            "only (the diagnostics table needs the R3.4 training runs)."
+        ),
+    )
+    parser.add_argument(
+        "--rl-output-dir",
+        type=Path,
+        default=Path("results/rl_kpi"),
+        help="Destination for the Sprint R2.4 RL KPI artifacts.",
+    )
+    parser.add_argument(
+        "--rl-baseline",
+        type=str,
+        default="olla",
+        help=(
+            "Host baseline_controller stratum for Table IV (default: "
+            "olla, matching the defense figure)."
+        ),
+    )
+    parser.add_argument(
+        "--rl-strength",
+        type=float,
+        default=9.0,
+        help="Canonical operating strength (dB) for Table IV (default: 9.0).",
+    )
+    parser.add_argument(
+        "--rl-traffic",
+        type=str,
+        default="urllc_low_rate_udp",
+        help=(
+            "Traffic-profile stratum for Table IV (default: "
+            "urllc_low_rate_udp; the builder fails loudly listing the "
+            "profiles present on an ambiguous or empty filter)."
+        ),
+    )
+    parser.add_argument(
+        "--rl-controllers",
+        type=str,
+        default=",".join(
+            (
+                "nominal_no_defense",
+                "hard_guard",
+                "direct_mcs_rl",
+                "dqn",
+                "full_ppo_zt_la_9d",
+                "full_ppo_zt_la_fch",
+            )
+        ),
+        help=(
+            "Comma-separated controller legs for Table IV rows. Default "
+            "is the Part II six-controller set; the builder fails "
+            "loudly listing the legs present when a requested leg is "
+            "absent from any selected cell."
+        ),
+    )
+    parser.add_argument(
+        "--rl-headline-controller",
+        type=str,
+        default="full_ppo_zt_la_fch",
+        help=(
+            "Controller whose K4 range is pinned as the Table IV "
+            "sidecar headline (the Sec. VI-B 'recovers goodput above "
+            "quarantine' range; default: the Run-5 f_ch residual)."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -320,6 +414,127 @@ def _run_defense_pipeline(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Sprint R2.4 -- Part II RL KPI pipeline (opt-in; rq1 + Sprint-8.4 untouched)
+# ---------------------------------------------------------------------------
+
+
+def _run_rl_kpi_pipeline(args: argparse.Namespace) -> int:
+    """Emit the Sprint R2.4 RL KPI artifacts and return.
+
+    Table IV (RL constraint & intervention economy: the Part II
+    six-controller x K1-K4 grid at the canonical operating point, three
+    formats + the ``table_rl_kpi_metrics.json`` claim-anchor sidecar)
+    and, when ``--training-diagnostics`` paths are provided, the K5/K6
+    training-diagnostics table + sidecar. All writes are byte-stable;
+    ``--no-emit`` walks/validates the inputs without writing. The
+    ``rl_kpi_claims:`` block of ``configs/paper/claim_anchor_map.yaml``
+    binds against the emitted sidecars (the R3.5 Gate-5 walk).
+    """
+    from attacks.impact.defense_artifacts import (
+        DefenseArtifactError,
+        build_table_rl_kpi_rows,
+        build_table_training_diag_rows,
+        load_resilient_la_metrics,
+        make_table_rl_kpi,
+        make_table_training_diagnostics,
+    )
+
+    rl_output_dir = Path(args.rl_output_dir).resolve()
+    controllers = tuple(tok.strip() for tok in str(args.rl_controllers).split(",") if tok.strip())
+    diag_sources = [Path(p) for p in args.training_diagnostics]
+
+    try:
+        payload = load_resilient_la_metrics(Path(args.resilient_la_metrics).resolve())
+        rows = build_table_rl_kpi_rows(
+            payload,
+            controllers=controllers,
+            baseline_controller=str(args.rl_baseline),
+            strength_value=float(args.rl_strength),
+            traffic_profile=str(args.rl_traffic),
+        )
+        diag_rows = build_table_training_diag_rows(diag_sources) if diag_sources else []
+    except DefenseArtifactError as exc:
+        _LOG.error("RL KPI pipeline failed: %s", exc)
+        return 2
+
+    if args.no_emit:
+        _LOG.info(
+            "--no-emit: RL KPI inputs validated (%d Table IV rows, %d "
+            "training-diagnostics runs); no files written.",
+            len(rows),
+            len(diag_rows),
+        )
+        return 0
+
+    try:
+        table_result = make_table_rl_kpi(
+            resilient_source=Path(args.resilient_la_metrics).resolve(),
+            output_dir=rl_output_dir,
+            controllers=controllers,
+            baseline_controller=str(args.rl_baseline),
+            strength_value=float(args.rl_strength),
+            traffic_profile=str(args.rl_traffic),
+            headline_controller=str(args.rl_headline_controller),
+        )
+        diag_result: dict[str, Any] | None = None
+        if diag_sources:
+            diag_result = make_table_training_diagnostics(
+                diagnostics_sources=diag_sources,
+                output_dir=rl_output_dir,
+            )
+    except DefenseArtifactError as exc:
+        _LOG.error("RL KPI pipeline failed: %s", exc)
+        return 2
+
+    metadata: dict[str, Any] = {
+        "schema_version": "r24.v1",
+        "sprint": "R2.4",
+        "task": "part_ii_rl_kpi_artifacts",
+        "artifacts": {
+            "table_rl_kpi": {fmt: Path(p).name for fmt, p in table_result["paths"].items()},
+        },
+        "sources": {
+            "resilient_la_metrics": Path(args.resilient_la_metrics).name,
+            "training_diagnostics": [Path(p).name for p in diag_sources],
+        },
+        "selection": {
+            "baseline_controller": str(args.rl_baseline),
+            "strength_value": float(args.rl_strength),
+            "traffic_profile": str(args.rl_traffic),
+            "controllers": list(controllers),
+            "headline_controller": str(args.rl_headline_controller),
+        },
+        "headline": table_result["headline"],
+        "notes": [
+            "Sprint R2.4: Table IV (K1-K4) + training-diagnostics (K5/K6) "
+            "per the Part II RL-KPI contract; every cell binds to the "
+            "rl_kpi_claims block of configs/paper/claim_anchor_map.yaml.",
+            "K4/K8 headline bands are PROVISIONAL (seeded from the Run-4 "
+            "committed range) until the R3.4 decision-gate re-pin; "
+            "requirements relax to fit real data, never the reverse.",
+        ],
+    }
+    if diag_result is not None:
+        metadata["artifacts"]["table_training_diagnostics"] = {
+            fmt: Path(p).name for fmt, p in diag_result["paths"].items()
+        }
+    meta_path = rl_output_dir / "rl_kpi_artifacts_metadata.json"
+    meta_path.parent.mkdir(parents=True, exist_ok=True)
+    meta_path.write_text(
+        json.dumps(metadata, sort_keys=True, indent=2, ensure_ascii=True) + "\n",
+        encoding="ascii",
+        newline="\n",
+    )
+    _LOG.info(
+        "RL KPI artifacts emitted -> %s (Table IV rows=%d, diagnostics runs=%d)",
+        rl_output_dir,
+        table_result["n_rows"],
+        len(diag_rows),
+    )
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # Main pipeline
 # ---------------------------------------------------------------------------
 
@@ -330,6 +545,12 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.ERROR if args.quiet else logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
     )
+
+    if args.rl_kpi:
+        # Sprint R2.4 opt-in: the RL KPI emitters run alone so neither the
+        # frozen Phase-4 rq1 pipeline nor the Sprint-8.4 defense mode can
+        # be perturbed by this mode.
+        return _run_rl_kpi_pipeline(args)
 
     if args.defense:
         # Sprint 8.4 opt-in: the defense emitters run alone so the frozen
