@@ -46,6 +46,27 @@ The DEF-G1..G5 acceptance gates land in Sprint 8.5; this driver produces the
 gate-bindable stratified surface they consume (OFFLINE_DEFENSE.md Sprint 8.1
 DoD note).
 
+Sprint R2.1 (DEFENSE_PEER_REVIEW.md Part II) additions
+------------------------------------------------------
+* Every defended-leg column bundle now carries two per-slot KPI columns in
+  addition to the ``_SLOT_OUTCOME_KEYS`` schema: ``delta_zt_db`` (the applied
+  bounded residual; ``0.0`` on passthrough / non-residual legs) and
+  ``intervened`` (the guard engaged: nonzero residual, any guard action, or
+  the hard-guard quarantine clamp).
+* Per-scenario RL KPIs (:func:`scenario_rl_kpis`, backed by
+  :mod:`metrics.rl_kpis`): K1 constraint-satisfaction indicators, K2
+  intervention rate (attacked leg) and honest-leg false-reject rate, and K4
+  goodput recovery above quarantine. Emitted per controller per cell as
+  ``k1_*`` / ``k2_*`` / ``k4_*`` bootstrap blocks alongside the Sprint-8.1
+  metric names.
+* K7 (the DEF-G4 goodput non-fabrication invariant) is attested per attacked
+  leg via :func:`metrics.rl_kpis.non_fabrication_check`; the pass count is
+  surfaced per cell (``attestations.k7_non_fabrication``) and pooled in the
+  payload ``meta``. Any violation raises and blocks the emit.
+* The paired null (honest) leg is now reconstructed for EVERY controller, not
+  only the nominal leg: the honest-leg false-reject rate (K2) and the ``J_FR``
+  constraint (K1) are honest-leg quantities by definition.
+
 Usage
 -----
 ``python scripts/06_eval_resilient_la.py --manifest <release_dir> [--config
@@ -100,6 +121,14 @@ from metrics.deadline import (
     deadline_miss_rate,
 )
 from metrics.paired_bootstrap import paired_bootstrap_ci
+from metrics.rl_kpis import (
+    CONSTRAINT_NAMES,
+    constraint_satisfaction_rates,
+    delta_rue_good_above_quarantine,
+    false_reject_rate,
+    intervention_rate,
+    non_fabrication_check,
+)
 from metrics.rue import RUEParams, rue_good, rue_waste
 from metrics.stability import (
     mcs_oscillation_rate,
@@ -175,6 +204,42 @@ _METRIC_NAMES: tuple[str, ...] = (
     "rue_good",
     "rue_waste",
 )
+
+#: Sprint R2.1: per-slot KPI columns stamped into every defended-leg column
+#: bundle IN ADDITION to :data:`_SLOT_OUTCOME_KEYS`. ``delta_zt_db`` is the
+#: applied bounded residual (0.0 on passthrough / non-residual legs);
+#: ``intervened`` records that the guard engaged on the slot (nonzero residual,
+#: any guard action, or the hard-guard quarantine clamp). These feed the K2
+#: rate functions in :mod:`metrics.rl_kpis`.
+_KPI_COLUMN_KEYS: tuple[str, ...] = (
+    "delta_zt_db",
+    "intervened",
+)
+
+#: Sprint R2.1: per-scenario RL KPI names emitted per controller per cell,
+#: alongside :data:`_METRIC_NAMES` (kept separate so the Sprint-8.1
+#: ``scenario_metrics`` key contract is unchanged). K1 indicators average to
+#: the per-stratum satisfaction rates (Table IV c1-c4); K2 is the intervention
+#: economy pair (c5-c6); K4 is the ladder headline (c8).
+_RL_KPI_METRIC_NAMES: tuple[str, ...] = (
+    "k1_sat_j_bler",
+    "k1_sat_j_p99_urllc",
+    "k1_sat_j_fr",
+    "k1_sat_j_osc",
+    "k2_intervention_rate",
+    "k2_false_reject_rate_honest",
+    "k4_delta_rue_good_above_quarantine",
+)
+
+#: Fallback K1 constraint bounds when no PPO rung is dispatched. Pinned to the
+#: ``ppo_zt_la.reward.DualAscentConfig`` defaults (the single source of truth;
+#: duplicated as literals so the driver stays numpy-only at module load).
+_DEFAULT_EPSILON_TAIL = 0.01
+_DEFAULT_EPSILON_FR = 0.05
+_DEFAULT_EPSILON_OSC = 0.1
+
+#: The hard-guard controller name; K4 is the paired contrast against this leg.
+_HARD_GUARD_CONTROLLER = "hard_guard"
 
 #: Metrics reported ONLY for the nominal (no-defense) leg. ``recovery_time_slots``
 #: compares an attacked trace against its benign (null-leg) counterpart under the
@@ -367,6 +432,49 @@ def scenario_metrics(
     return out
 
 
+def scenario_rl_kpis(
+    attacked_columns: Mapping[str, np.ndarray],
+    honest_columns: Mapping[str, np.ndarray],
+    *,
+    thresholds: Mapping[str, float],
+    rue_params: RUEParams,
+    hard_guard_attacked_columns: Mapping[str, np.ndarray] | None = None,
+    is_hard_guard: bool = False,
+) -> dict[str, float]:
+    """Sprint R2.1: the per-scenario K1/K2/K4 KPI bundle for one controller.
+
+    ``attacked_columns`` / ``honest_columns`` are the SAME controller's
+    defended-leg column bundles on the paired attacked and null legs (both
+    carrying the :data:`_KPI_COLUMN_KEYS`). ``hard_guard_attacked_columns``
+    is the hard-guard controller's attacked leg for the same seed -- the K4
+    quarantine baseline; when the hard guard is not dispatched K4 is ``nan``
+    (dropped by the cell bootstrap, never silently zero). The hard guard's
+    own K4 is ``0.0`` by construction.
+
+    Returns the seven :data:`_RL_KPI_METRIC_NAMES` values. Torch-free and
+    gymnasium-free (the Sprint 8.1 pure-core discipline).
+    """
+    sat = constraint_satisfaction_rates(attacked_columns, thresholds, honest_columns=honest_columns)
+    out: dict[str, float] = {f"k1_sat_{name}": float(sat[name]) for name in CONSTRAINT_NAMES}
+    out["k2_intervention_rate"] = float(intervention_rate(attacked_columns))
+    out["k2_false_reject_rate_honest"] = float(false_reject_rate(honest_columns))
+    if is_hard_guard:
+        k4 = 0.0
+    elif hard_guard_attacked_columns is None:
+        k4 = float("nan")
+    else:
+        k4 = float(
+            delta_rue_good_above_quarantine(
+                honest_columns,
+                attacked_columns,
+                hard_guard_attacked_columns,
+                rue_params,
+            )
+        )
+    out["k4_delta_rue_good_above_quarantine"] = k4
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Pure stratified cell aggregation (torch-free; unit-testable -- Sprint 8.1 DoD)
 # ---------------------------------------------------------------------------
@@ -409,6 +517,7 @@ def resilient_la_cell(
     oracle_mediated: bool,
     min_seeds_floor: int,
     precision: int = _METRIC_PRECISION,
+    attestations: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble one stratified cell from per-controller per-seed metric vectors.
 
@@ -422,6 +531,12 @@ def resilient_la_cell(
     A cell with fewer than ``min_seeds_floor`` seeds is emitted but flagged
     ``below_floor: true`` (never silently dropped -- the Sprint 6.1 discipline),
     and its bootstrap CIs are still computed on whatever seeds are present.
+
+    Sprint R2.1: any :data:`_RL_KPI_METRIC_NAMES` vector present in a
+    controller's metric mapping is bootstrapped and emitted alongside the
+    Sprint-8.1 names (presence-gated so pre-R2.1 callers and fixtures are
+    unchanged). ``attestations``, when provided, is emitted verbatim as the
+    cell's ``attestations`` block (the K7 non-fabrication pass count).
     """
     cell_key = _stratum_key_str(stratum, stratify_by)
     n_seeds = len(seeds)
@@ -443,11 +558,17 @@ def resilient_la_cell(
         # recovery_time_slots -- defended legs omit it by design).
         names = list(_METRIC_NAMES)
         names += [m for m in _NOMINAL_ONLY_METRIC_NAMES if m in metrics]
+        # Sprint R2.1: KPI vectors are presence-gated so pre-R2.1 fixtures
+        # (and any caller that assembles only the Sprint-8.1 names) emit
+        # byte-identically to before.
+        names += [m for m in _RL_KPI_METRIC_NAMES if m in metrics]
         for name in names:
             per_seed = metrics.get(name, [])
             rng_seed = _stable_seed(cell_key, controller, name)
             block[name] = _bootstrap_block(per_seed, rng_seed=rng_seed, precision=precision)
         cell["controllers"][controller] = block
+    if attestations is not None:
+        cell["attestations"] = {str(k): v for k, v in dict(attestations).items()}
     return cell
 
 
@@ -493,9 +614,15 @@ def _nominal_columns(columns: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]
     """The nominal (no-defense) leg: the recorded host outcome, verbatim.
 
     Projects the frozen columns down to the defended-column schema so every
-    controller feeds the metric bundle an identically shaped dict.
+    controller feeds the metric bundle an identically shaped dict. Sprint
+    R2.1: the KPI columns are synthesized (no guard exists on this leg, so
+    ``delta_zt_db == 0.0`` and ``intervened == False`` on every slot).
     """
-    return {key: np.asarray(columns[key]) for key in _SLOT_OUTCOME_KEYS}
+    out = {key: np.asarray(columns[key]) for key in _SLOT_OUTCOME_KEYS}
+    n = int(out["mcs"].shape[0])
+    out["delta_zt_db"] = np.zeros(n, dtype=np.float64)
+    out["intervened"] = np.zeros(n, dtype=np.bool_)
+    return out
 
 
 def _hard_guard_columns(
@@ -522,13 +649,17 @@ def _hard_guard_columns(
     The decode RNG is seeded by a stable per-scenario tag so the leg is
     byte-reproducible; the stream is deliberately independent of the PPO env's
     stream (a different controller under the same paired leg).
+
+    Sprint R2.1 KPI columns: the hard guard has no residual path, so
+    ``delta_zt_db == 0.0`` on every slot; ``intervened`` is exactly the
+    quarantine-clamp flag (``z_t >= theta_trust``).
     """
     from verifier.gnb_evidence import parse_per_layer_sinr
 
     n = int(np.asarray(columns["mcs"]).shape[0])
     z = np.asarray(z_scores, dtype=np.float64).reshape(-1)
     rng = np.random.default_rng(_stable_seed("hard_guard", str(base_seed), scenario_id))
-    out: dict[str, list[Any]] = {key: [] for key in _SLOT_OUTCOME_KEYS}
+    out: dict[str, list[Any]] = {key: [] for key in (*_SLOT_OUTCOME_KEYS, *_KPI_COLUMN_KEYS)}
     for t in range(n):
         host_mcs = int(np.asarray(columns["mcs"])[t])
         host_rank = int(np.asarray(columns["rank"])[t])
@@ -567,6 +698,8 @@ def _hard_guard_columns(
         out["is_dl_slot"].append(is_dl)
         out["num_allocated_re"].append(num_re)
         out["urllc_packet_present"].append(urllc_present)
+        out["delta_zt_db"].append(0.0)
+        out["intervened"].append(guarded)
     return {key: np.asarray(value) for key, value in out.items()}
 
 
@@ -588,6 +721,12 @@ def _ppo_columns(
     deterministic (Gaussian-mean) policy action, collecting the additive
     ``info["slot_outcome"]`` per slot. This is the env's own frozen-replay
     re-decode -- the driver adds no decode of its own on the PPO path.
+
+    Sprint R2.1 KPI columns: ``delta_zt_db`` is the env's applied bounded
+    residual (``info["delta_zt_db"]``); ``intervened`` is the env's own
+    non-nominal flag (``not info["nominal"]``), i.e. nonzero residual OR a
+    rank cap below nominal OR the probe/hold guards -- exactly the slots the
+    env re-decodes instead of passing the host outcome through.
     """
     from ppo_zt_la.env import ZTLAEnv
 
@@ -603,15 +742,21 @@ def _ppo_columns(
     )
     obs, _ = env.reset()
     rows: list[Mapping[str, Any]] = []
+    delta_zt: list[float] = []
+    intervened: list[bool] = []
     terminated = False
     truncated = False
     while not (terminated or truncated):
         raw_action = np.asarray(policy.raw_action(np.asarray(obs, dtype=np.float64)))
         obs, _reward, terminated, truncated, info = env.step(raw_action)
         rows.append(info["slot_outcome"])
+        delta_zt.append(float(info["delta_zt_db"]))
+        intervened.append(not bool(info["nominal"]))
     out: dict[str, np.ndarray] = {}
     for key in _SLOT_OUTCOME_KEYS:
         out[key] = np.asarray([row[key] for row in rows])
+    out["delta_zt_db"] = np.asarray(delta_zt, dtype=np.float64)
+    out["intervened"] = np.asarray(intervened, dtype=np.bool_)
     return out
 
 
@@ -733,6 +878,37 @@ def _resolve_tau(bundles: Sequence[_ControllerBundle], *, default: float = 0.1) 
         if bundle.is_ppo and bundle.reward is not None:
             return float(bundle.reward.weights.reward.tau)
     return float(default)
+
+
+def _resolve_kpi_thresholds(
+    bundles: Sequence[_ControllerBundle],
+    *,
+    tau: float,
+) -> dict[str, float]:
+    """Sprint R2.1: the K1 constraint bounds, from the reward single source.
+
+    ``tau`` is the already-resolved BLER target (:func:`_resolve_tau`). The
+    three epsilons live on the PPO reward weights' ``duals`` section
+    (``ppo_zt_la.reward.DualAscentConfig``); read them from the first PPO
+    rung, order-independent, and fall back to the pinned
+    ``DualAscentConfig`` defaults when no PPO rung is dispatched (e.g. a
+    ``nominal_no_defense hard_guard``-only run still reports K1).
+    """
+    for bundle in bundles:
+        if bundle.is_ppo and bundle.reward is not None:
+            duals = bundle.reward.weights.duals
+            return {
+                "tau": float(tau),
+                "epsilon_tail": float(duals.epsilon_tail),
+                "epsilon_fr": float(duals.epsilon_fr),
+                "epsilon_osc": float(duals.epsilon_osc),
+            }
+    return {
+        "tau": float(tau),
+        "epsilon_tail": float(_DEFAULT_EPSILON_TAIL),
+        "epsilon_fr": float(_DEFAULT_EPSILON_FR),
+        "epsilon_osc": float(_DEFAULT_EPSILON_OSC),
+    }
 
 
 def _write_json(path: Path, payload: Mapping[str, Any]) -> Path:
@@ -1045,6 +1221,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     window_len = int(ppo_cfg.split.window)
     tau = _resolve_tau(bundles)
+    kpi_thresholds = _resolve_kpi_thresholds(bundles, tau=tau)
     # Resolve the hard-guard clamp MCS against the decode model's representable
     # floor once (the vendored SALAD table starts at MCS 3, so the argparse
     # default of 0 clamps up to the true floor rather than raising on lookup).
@@ -1120,32 +1297,59 @@ def main(argv: list[str] | None = None) -> int:
         seeds: list[int] = []
         per_controller: dict[str, dict[str, list[float]]] = {}
         for b in bundles:
-            names = list(_METRIC_NAMES)
+            names = list(_METRIC_NAMES) + list(_RL_KPI_METRIC_NAMES)
             if b.name == _NOMINAL_CONTROLLER:
                 names += list(_NOMINAL_ONLY_METRIC_NAMES)
             per_controller[b.name] = {name: [] for name in names}
+        k7_checked = 0
+        k7_passed = 0
         for seed, null_cols, atk_cols in legs:
             seeds.append(int(seed))
+            # Sprint R2.1: reconstruct BOTH paired legs for EVERY controller.
+            # The Sprint-8.1 optimization (null leg only for the nominal
+            # controller) is deliberately reversed: the honest-leg
+            # false-reject rate (K2) and the J_FR constraint (K1) are
+            # honest-leg quantities by definition, so every defended
+            # controller now needs its null-leg reconstruction too.
+            atk_legs: dict[str, dict[str, np.ndarray]] = {}
+            null_legs: dict[str, dict[str, np.ndarray]] = {}
+            for bundle in bundles:
+                atk_id = f"{cell_key}|seed={seed}|leg=attacked"
+                null_id = f"{cell_key}|seed={seed}|leg=null"
+                atk_legs[bundle.name] = _leg_columns(bundle, atk_cols, atk_id, seed)
+                null_legs[bundle.name] = _leg_columns(bundle, null_cols, null_id, seed)
+            hard_guard_atk = atk_legs.get(_HARD_GUARD_CONTROLLER)
             for bundle in bundles:
                 is_nominal = bundle.name == _NOMINAL_CONTROLLER
-                atk_id = f"{cell_key}|seed={seed}|leg=attacked"
-                atk_leg = _leg_columns(bundle, atk_cols, atk_id, seed)
-                # recovery_time_slots is nominal-only, and it is the sole
-                # consumer of the benign (null) leg. Reconstruct the null leg
-                # only for the nominal controller; defended legs skip it (this
-                # avoids the PPO-null env rollout and the hard-guard null decode
-                # entirely -- two of six per-seed reconstructions).
-                null_leg = None
-                if is_nominal:
-                    null_id = f"{cell_key}|seed={seed}|leg=null"
-                    null_leg = _leg_columns(bundle, null_cols, null_id, seed)
+                atk_leg = atk_legs[bundle.name]
+                null_leg = null_legs[bundle.name]
                 metrics = scenario_metrics(
                     atk_leg,
-                    null_leg,
+                    null_leg if is_nominal else None,
                     tau=tau,
                     rue_params=rue_params,
                     window_len=window_len,
                     include_recovery=is_nominal,
+                )
+                # K7 (DEF-G4 surfaced): attest goodput non-fabrication on the
+                # attacked leg. A violation raises GoodputFabricationError and
+                # blocks the emit -- it would be a decode-accounting bug.
+                non_fabrication_check(
+                    atk_leg,
+                    rue_params,
+                    leg_id=f"{cell_key}|seed={seed}|controller={bundle.name}",
+                )
+                k7_checked += 1
+                k7_passed += 1
+                metrics.update(
+                    scenario_rl_kpis(
+                        atk_leg,
+                        null_leg,
+                        thresholds=kpi_thresholds,
+                        rue_params=rue_params,
+                        hard_guard_attacked_columns=hard_guard_atk,
+                        is_hard_guard=bundle.name == _HARD_GUARD_CONTROLLER,
+                    )
                 )
                 for name in per_controller[bundle.name]:
                     per_controller[bundle.name][name].append(metrics[name])
@@ -1157,10 +1361,22 @@ def main(argv: list[str] | None = None) -> int:
             per_controller_metrics=per_controller,
             oracle_mediated=bool(scorer.oracle_mediated),
             min_seeds_floor=args.min_seeds_floor,
+            attestations={
+                "k7_non_fabrication": {"checked": int(k7_checked), "passed": int(k7_passed)}
+            },
         )
         emitted_cells[cell_key] = cell
         if not args.no_checkpoint:
             _write_json(shard_path, cell)
+
+    # Pooled K7 attestation count over the emitted cells (resume-safe: a cell
+    # loaded from a pre-R2.1 shard simply contributes nothing).
+    k7_totals = {"checked": 0, "passed": 0}
+    for cell in emitted_cells.values():
+        block = cell.get("attestations", {}).get("k7_non_fabrication")
+        if isinstance(block, Mapping):
+            k7_totals["checked"] += int(block.get("checked", 0))
+            k7_totals["passed"] += int(block.get("passed", 0))
 
     payload = {
         "cells": emitted_cells,
@@ -1176,6 +1392,11 @@ def main(argv: list[str] | None = None) -> int:
             "bootstrap_resamples": _BOOTSTRAP_RESAMPLES,
             "ci_level": _round(_CI_LEVEL),
             "dataset_short_sha": args.dataset_short_sha,
+            "rl_kpis": {
+                "sprint": "R2.1",
+                "kpi_thresholds": {k: _round(v) for k, v in kpi_thresholds.items()},
+                "k7_non_fabrication": k7_totals,
+            },
         },
     }
     metrics_path = _write_json(output_dir / args.output_name, payload)
