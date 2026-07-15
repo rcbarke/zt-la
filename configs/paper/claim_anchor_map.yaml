@@ -632,3 +632,52 @@ defense_claims:
       oracle_mediated: true, giving the Foresight/ACAR online run a
       concrete diff target when real cuSense DMRS evidence replaces the
       oracle (OFFLINE_DEFENSE.md Sec. 0.2 / RQ2-G4 / DEF-G1).
+
+# =============================================================================
+# Sprint R2.3 (DEFENSE_PEER_REVIEW.md Part II, K8) -- URLLC deadline-slack CDF
+# regime-membership set
+# =============================================================================
+# The K8 condensing figure (``make_fig_urllc_cdf``) pools per-packet
+# deadline slack WITHIN each observability regime and never across the
+# whole channel grid -- one CDF over all channels would erase the hybrid-
+# ladder boundary the figure exists to show. Membership is pinned HERE,
+# not hardcoded in the builder: ``attacks.impact.defense_artifacts.
+# load_urllc_regime_membership`` reads this block, refuses any surface
+# channel absent from both lists, and refuses overlap, so a re-emit that
+# silently re-pools fails loud (K8 acceptance; Gate 5).
+#
+# Membership rationale
+# --------------------
+# * ``flat`` = AWGN plus the urban-canyon RT family. The RT 1.92 MHz
+#   urban-canyon grid has a maximum fade depth of ~1.2 dB (Sprint R0.2
+#   finding), structurally below the 10 dB deep-fade threshold, so the
+#   RT channels sit in the flat regime where the scalar-SINR residual's
+#   observation suffices (the Phase-8 ladder finding). ``cdl_a_rt`` is
+#   the registered-but-unswept RT sibling (schema CHANNEL_REGISTRY slot
+#   4); pinned flat by the same RT fade-depth finding so a future sweep
+#   cannot pool it silently. ``urban_canyon`` is the legacy display
+#   alias carried by pre-multi-UE strata.
+# * ``frequency_selective`` = the TR 38.901 statistical fading channels
+#   (TDL-C, TDL-D, CDL-A) where the Run-4 residual over-scheduled into
+#   deep fades and the ladder defers to the verifier-gated hard guard.
+# =============================================================================
+
+urllc_cdf_regimes:
+  schema_version: "r23.v1"
+  flat:
+    - awgn
+    - urban_canyon
+    - urban_canyon_multiue
+    - urban_canyon_multiue_mimo
+    - cdl_a_rt
+  frequency_selective:
+    - tdl_c
+    - tdl_d
+    - cdl_a
+  notes: >-
+    Pinned regime membership for the K8 URLLC deadline-slack CDF
+    (Sprint R2.3). The two panels of fig_urllc_deadline_slack_cdf pool
+    per-packet slack strictly within these sets; the builder fails loud
+    on any channel outside them and on any flat/frequency_selective
+    overlap. Re-pinning this block is a reviewed change, never a silent
+    re-pool (DEF-G5 discipline).

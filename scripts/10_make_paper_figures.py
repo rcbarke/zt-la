@@ -45,6 +45,15 @@ table + one algorithm) and supersedes the 3b/3c stubs; the default
 (no-flag) invocation of this script is byte-identical to the frozen
 Phase-4 pipeline.
 
+Sprint R2.3 (DEFENSE_PEER_REVIEW.md Part II, K8) adds the OPT-IN
+``--fig-urllc-cdf`` path (:func:`make_fig_urllc_cdf`, mirroring the
+``--fig-defense`` shim): the URLLC deadline-slack CDF split by
+observability regime, built from the per-packet
+``urllc_packet_surface.json`` (producer: ``06_eval_resilient_la.py``)
+with the regime-membership set pinned in
+``configs/paper/claim_anchor_map.yaml`` (``urllc_cdf_regimes:``). Like
+``--fig-defense``, the default invocation is untouched.
+
 Provenance
 ----------
 A non-crypto ``fig_metadata.json`` is emitted next to the figures
@@ -241,6 +250,49 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "present when the filter matches nothing or more than one."
         ),
     )
+    parser.add_argument(
+        "--fig-urllc-cdf",
+        action="store_true",
+        help=(
+            "Emit the Sprint R2.3 K8 URLLC deadline-slack CDF (two "
+            "panels: flat vs frequency-selective regime) from the "
+            "per-packet urllc_packet_surface.json. OPT-IN, mirroring "
+            "--fig-defense, so the frozen pipelines are untouched by "
+            "default. Combine with --skip-fig-1..4 for a CDF-only emit."
+        ),
+    )
+    parser.add_argument(
+        "--urllc-source",
+        type=Path,
+        default=None,
+        help=(
+            "Per-packet URLLC surface for --fig-urllc-cdf (producer: "
+            "scripts/06_eval_resilient_la.py). Defaults to "
+            "<repo>/results/rq3/urllc_packet_surface.json."
+        ),
+    )
+    parser.add_argument(
+        "--urllc-anchor-map",
+        type=Path,
+        default=None,
+        help=(
+            "Claim-anchor map carrying the pinned urllc_cdf_regimes "
+            "block (K8 regime membership). Defaults to "
+            "<repo>/configs/paper/claim_anchor_map.yaml."
+        ),
+    )
+    parser.add_argument(
+        "--urllc-controllers",
+        type=str,
+        default="nominal_no_defense,hard_guard,full_ppo_zt_la_fch",
+        help=(
+            "Comma-separated controller legs for the K8 curves. Default "
+            "is the Part II set (nominal, hard guard, Run-5 f_ch "
+            "residual); pass full_ppo_zt_la to render a Run-4-era "
+            "surface. The builder fails loudly listing the controllers "
+            "present when a requested leg is absent."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -362,6 +414,34 @@ def make_fig_defense(
     )
 
 
+def make_fig_urllc_cdf(
+    *,
+    urllc_source: Path,
+    output_dir: Path,
+    anchor_map: Path,
+    formats: tuple[str, ...] = _DEFAULT_FORMATS,
+    controllers: tuple[str, ...] = ("nominal_no_defense", "hard_guard", "full_ppo_zt_la_fch"),
+) -> dict[str, Any]:
+    """Emit the Sprint R2.3 K8 URLLC deadline-slack CDF into ``output_dir``.
+
+    Thin shim over
+    :func:`attacks.impact.defense_artifacts.make_fig_urllc_cdf` (mirrors
+    the ``make_fig_defense`` shim so a downstream consumer can mock at
+    the script boundary). Two panels, one per observability regime; the
+    regime-membership set is read from the pinned ``urllc_cdf_regimes:``
+    block of the claim-anchor map and pooling outside it fails loud.
+    """
+    from attacks.impact.defense_artifacts import make_fig_urllc_cdf as _make_fig_urllc_cdf
+
+    return _make_fig_urllc_cdf(
+        urllc_source=urllc_source,
+        output_dir=output_dir,
+        anchor_map=anchor_map,
+        formats=formats,
+        controllers=controllers,
+    )
+
+
 def make_fig_3b(*, input_dir: Path, output_dir: Path, **kwargs: Any) -> dict[str, Any]:
     """Stub for Fig. 3(b) (superseded by :func:`make_fig_defense`)."""
     raise NotImplementedError("superseded by make_fig_defense (Sprint 8.4)")
@@ -429,6 +509,20 @@ def main(argv: list[str] | None = None) -> int:
         if args.defense_source is not None
         else _REPO_ROOT / "results" / "rq4" / "defended_rue_metrics.json"
     ).resolve()
+    fig_urllc_cdf = bool(args.fig_urllc_cdf)
+    urllc_source = (
+        args.urllc_source
+        if args.urllc_source is not None
+        else _REPO_ROOT / "results" / "rq3" / "urllc_packet_surface.json"
+    ).resolve()
+    urllc_anchor_map = (
+        args.urllc_anchor_map
+        if args.urllc_anchor_map is not None
+        else _REPO_ROOT / "configs" / "paper" / "claim_anchor_map.yaml"
+    ).resolve()
+    urllc_controllers = tuple(
+        tok.strip() for tok in str(args.urllc_controllers).split(",") if tok.strip()
+    )
 
     any_rq1_fig = not (skip_fig_1 and skip_fig_2 and skip_fig_3 and skip_fig_4)
     if any_rq1_fig and not input_dir.is_dir():
@@ -568,12 +662,43 @@ def main(argv: list[str] | None = None) -> int:
                         f"(flagged, never dropped): {rd['below_floor_strata']}"
                     )
 
+        if fig_urllc_cdf:
+            from attacks.impact.defense_artifacts import DefenseArtifactError
+
+            try:
+                ru = make_fig_urllc_cdf(
+                    urllc_source=urllc_source,
+                    output_dir=output_dir,
+                    anchor_map=urllc_anchor_map,
+                    formats=formats,
+                    controllers=urllc_controllers,
+                )
+            except DefenseArtifactError as exc:
+                print(
+                    f"[10_make_paper_figures] URLLC CDF figure failed: {exc}",
+                    file=sys.stderr,
+                )
+                return 2
+            figures_record["fig_urllc_cdf"] = {
+                fmt: {"filename": ru["paths"][fmt].name} for fmt in ru["paths"]
+            }
+            n_curves_total += int(ru["n_curves"])
+            if not args.quiet:
+                print(
+                    f"[10_make_paper_figures] URLLC deadline-slack CDF emitted "
+                    f"({ru['n_panels']} panels, {ru['n_curves']} curves; "
+                    f"regimes={ru['regimes']}) -> {output_dir}"
+                )
+
         # Emit a non-crypto provenance manifest next to the figures.
         from attacks.impact.figures import emit_fig_metadata
 
         sources = _build_sources_record(input_dir=input_dir)
         if fig_defense:
             sources["defended_rue_metrics"] = {"filename": defense_source.name}
+        if fig_urllc_cdf:
+            sources["urllc_packet_surface"] = {"filename": urllc_source.name}
+            sources["urllc_anchor_map"] = {"filename": urllc_anchor_map.name}
         notes: list[str] = []
         if skip_fig_1:
             notes.append("Fig 1 skipped via --skip-fig-1")
@@ -590,6 +715,13 @@ def main(argv: list[str] | None = None) -> int:
                 "Sprint 8.4: fig_defense (hybrid ZT-LA ladder) emitted from "
                 "defended_rue_metrics.json; supersedes the 3b/3c stubs. "
                 "Verifier evidence oracle-mediated on the v1 release."
+            )
+        if fig_urllc_cdf:
+            notes.append(
+                "Sprint R2.3: fig_urllc_cdf (K8 URLLC deadline-slack CDF) "
+                "emitted from urllc_packet_surface.json; per-packet slack "
+                "pooled strictly within the regime-membership set pinned in "
+                "claim_anchor_map.yaml (urllc_cdf_regimes)."
             )
         notes.append(
             "Sprint 11: SHA-256 crypto stamping removed from results/ "

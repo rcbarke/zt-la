@@ -73,23 +73,38 @@ __all__ = [
     "DEFENSE_SCHEMA_VERSION",
     "DEFENSE_SCOPE_NOTE",
     "FIG_DEFENSE_FILENAME_STEM",
+    "FIG_URLLC_CDF_FILENAME_STEM",
+    "PPO_FCH_CONTROLLER",
     "TABLE_4_FILENAME_STEM",
+    "URLLC_CDF_DEFAULT_CONTROLLERS",
+    "URLLC_CDF_METRICS_FILENAME",
+    "URLLC_REGIME_FLAT",
+    "URLLC_REGIME_FREQ_SEL",
+    "URLLC_SURFACE_FILENAME",
+    "URLLC_SURFACE_SCHEMA_VERSION",
     "AlgorithmParams",
     "DefenseArtifactError",
     "VerifierTableRow",
     "build_defense_metrics",
+    "build_urllc_packet_surface",
     "build_verifier_table_rows",
+    "compute_urllc_deadline_slack",
     "emit_defense_body_snippets",
     "emit_ppo_zt_la_algorithm",
     "emit_verifier_table",
+    "empirical_cdf",
     "load_algorithm_params",
     "load_defended_rue_metrics",
     "load_detection_metrics",
     "load_timing_metrics",
+    "load_urllc_packet_surface",
+    "load_urllc_regime_membership",
     "make_fig_defense",
+    "make_fig_urllc_cdf",
     "render_verifier_table",
     "select_defense_figure_cells",
     "write_defense_metrics",
+    "write_urllc_packet_surface",
 ]
 
 
@@ -211,6 +226,78 @@ _ABLATION_LABELS: dict[str, str] = {
     "olla_salad_state_only": "Controller-state",
     "full_fusion": "Full fusion (MoE)",
 }
+
+# ---------------------------------------------------------------------------
+# Sprint R2.3 (DEFENSE_PEER_REVIEW.md Part II, K8) -- URLLC deadline-slack CDF
+# ---------------------------------------------------------------------------
+
+FIG_URLLC_CDF_FILENAME_STEM: str = "fig_urllc_deadline_slack_cdf"
+URLLC_CDF_METRICS_FILENAME: str = "urllc_cdf_metrics.json"
+URLLC_SURFACE_FILENAME: str = "urllc_packet_surface.json"
+URLLC_SURFACE_SCHEMA_VERSION: str = "r23.v1"
+
+#: Observability-regime keys. The regime MEMBERSHIP (which channels are
+#: flat vs frequency-selective) is deliberately NOT hardcoded here: it is
+#: pinned in ``configs/paper/claim_anchor_map.yaml`` under
+#: ``urllc_cdf_regimes:`` and read back by
+#: :func:`load_urllc_regime_membership`, so a re-emit that silently
+#: re-pools across the ladder boundary fails loud (K8 acceptance).
+URLLC_REGIME_FLAT: str = "flat"
+URLLC_REGIME_FREQ_SEL: str = "frequency_selective"
+_URLLC_REGIME_ORDER: tuple[str, str] = (URLLC_REGIME_FLAT, URLLC_REGIME_FREQ_SEL)
+_URLLC_REGIME_LABELS: dict[str, str] = {
+    URLLC_REGIME_FLAT: "Flat-fading regime",
+    URLLC_REGIME_FREQ_SEL: "Frequency-selective regime",
+}
+
+#: Part II fixes the reported controller set once; K8's three curves are
+#: {nominal, hard_guard, full_ppo_zt_la_fch}. ``full_ppo_zt_la_fch`` is
+#: the Run-5 (f_ch) leg name; pass ``controllers=`` explicitly to render
+#: a Run-4-era surface (``full_ppo_zt_la``).
+PPO_FCH_CONTROLLER: str = "full_ppo_zt_la_fch"
+URLLC_CDF_DEFAULT_CONTROLLERS: tuple[str, ...] = (
+    NOMINAL_CONTROLLER,
+    HARD_GUARD_CONTROLLER,
+    PPO_FCH_CONTROLLER,
+)
+
+#: K8 curve palette / styles. Extends the Fig-5 palette with the Part II
+#: learner names so R2.4's six-controller contrast reuses the same map.
+_URLLC_CONTROLLER_COLORS: dict[str, str] = {
+    **_FIG_CONTROLLER_COLORS,
+    "full_ppo_zt_la_fch": "#d62728",
+    "full_ppo_zt_la_9d": "#9467bd",
+    "direct_mcs_rl": "#ff7f0e",
+    "dqn": "#2ca02c",
+}
+_URLLC_CONTROLLER_LABELS: dict[str, str] = {
+    **_FIG_CONTROLLER_LABELS,
+    "full_ppo_zt_la_fch": "PPO-ZT-LA (f_ch residual)",
+    "full_ppo_zt_la_9d": "PPO-ZT-LA (9d, no f_ch)",
+    "direct_mcs_rl": "direct-MCS RL (LOLLA-style)",
+    "dqn": "DQN (discrete MCS)",
+}
+_URLLC_CONTROLLER_LINESTYLES: dict[str, str] = {
+    NOMINAL_CONTROLLER: ":",
+    HARD_GUARD_CONTROLLER: "--",
+}
+_URLLC_FALLBACK_COLOR: str = "#8c564b"
+
+URLLC_SLACK_SEMANTICS_NOTE: str = (
+    "Per-packet signed deadline slack in slots. A URLLC packet arriving at "
+    "slot t with a deadline window of W slots has deadline slot t+W-1; its "
+    "delivery slot is the first slot t' >= t on the SAME leg with decoded[t'] "
+    "== True (the earliest re-delivery opportunity the trace supports), and "
+    "slack = (t+W-1) - t'. Under the frozen v1 single-attempt outcome model "
+    "(metrics.deadline), W = 1 and urllc_deadline_met[t] == decoded[t], so met "
+    "packets have slack 0 and missed packets have slack <= -1 (minus the "
+    "number of slots past the deadline before the payload could first be "
+    "delivered). A miss with no later decode in-trace is CENSORED: its slack "
+    "is the trace-end bound (t+W-1) - n_slots and is flagged. Positive slack "
+    "requires the Phase 3+ HARQ-aware deadline accounting; met/slack sign "
+    "consistency is asserted and fails loud on disagreement."
+)
+
 
 DEFENSE_SCOPE_NOTE: str = (
     "Offline, frozen-release replay of Wheatley-CSI v1; verifier evidence is "
@@ -733,6 +820,511 @@ def make_fig_defense(
         "channels": list(channels),
         "below_floor_strata": list(below_floor),
         "oracle_mediated": bool(meta.get("oracle_mediated", False)),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Sprint R2.3 -- K8: URLLC deadline-slack CDF (the condensing figure)
+# ---------------------------------------------------------------------------
+
+
+def compute_urllc_deadline_slack(
+    columns: Mapping[str, Any],
+    *,
+    deadline_window_slots: int = 1,
+) -> dict[str, Any]:
+    """Per-packet signed deadline slack from one defended-leg column bundle.
+
+    Consumes the per-slot ``urllc_packet_present`` / ``urllc_deadline_met``
+    columns (:mod:`metrics.deadline` semantics) plus ``decoded``. See
+    :data:`URLLC_SLACK_SEMANTICS_NOTE` for the slack model; the recorded
+    ``urllc_deadline_met`` flag remains the source of truth for met/missed,
+    and the sign of the computed slack is asserted against it (fail loud --
+    a disagreement means the delivery proxy and the recorded outcome use
+    different accounting, e.g. ``deadline_window_slots > 1`` against the v1
+    single-attempt release).
+
+    Returns a dict with ``slack_slots`` (int, packet order), ``censored``
+    (bool, per packet), ``packet_slots`` (int slot index per packet), the
+    ``n_packets`` / ``n_met`` / ``n_missed`` / ``n_censored`` counts, and
+    the ``deadline_window_slots`` echo.
+    """
+    import numpy as np
+
+    window = int(deadline_window_slots)
+    if window < 1:
+        raise DefenseArtifactError(f"deadline_window_slots must be >= 1, got {window}")
+    try:
+        present = np.asarray(columns["urllc_packet_present"], dtype=np.bool_)
+        met = np.asarray(columns["urllc_deadline_met"], dtype=np.bool_)
+        decoded = np.asarray(columns["decoded"], dtype=np.bool_)
+    except KeyError as exc:
+        raise DefenseArtifactError(
+            f"column bundle is missing {exc} (needs urllc_packet_present, "
+            "urllc_deadline_met, decoded)."
+        ) from exc
+    if present.ndim != 1 or met.shape != present.shape or decoded.shape != present.shape:
+        raise DefenseArtifactError(
+            "urllc_packet_present / urllc_deadline_met / decoded must be 1-D "
+            f"and same-length; got {present.shape}, {met.shape}, {decoded.shape}."
+        )
+    n = int(present.shape[0])
+
+    # next_decode[t] = first slot t' >= t with decoded[t']; n == not-in-trace.
+    next_decode = np.full(n + 1, n, dtype=np.int64)
+    for t in range(n - 1, -1, -1):
+        next_decode[t] = t if decoded[t] else next_decode[t + 1]
+
+    slack_slots: list[int] = []
+    censored_flags: list[bool] = []
+    packet_slots: list[int] = []
+    n_met = 0
+    n_missed = 0
+    n_censored = 0
+    for t in np.flatnonzero(present):
+        t = int(t)
+        deadline_slot = t + window - 1
+        t_d = int(next_decode[t])
+        is_censored = t_d >= n
+        slack = deadline_slot - (n if is_censored else t_d)
+        is_met = bool(met[t])
+        if is_met and (slack < 0 or is_censored):
+            raise DefenseArtifactError(
+                f"slot {t}: urllc_deadline_met is True but the computed slack "
+                f"is {slack} (censored={is_censored}); the recorded outcome and "
+                "the delivery proxy disagree (decode-accounting bug)."
+            )
+        if not is_met and slack >= 0:
+            raise DefenseArtifactError(
+                f"slot {t}: urllc_deadline_met is False but the computed slack "
+                f"is {slack} >= 0. The v1 release uses single-attempt deadline "
+                "accounting (metrics.deadline); deadline_window_slots must be 1 "
+                "until HARQ-aware met accounting lands."
+            )
+        n_met += int(is_met)
+        n_missed += int(not is_met)
+        n_censored += int(is_censored)
+        slack_slots.append(int(slack))
+        censored_flags.append(bool(is_censored))
+        packet_slots.append(t)
+
+    return {
+        "slack_slots": slack_slots,
+        "censored": censored_flags,
+        "packet_slots": packet_slots,
+        "n_packets": len(slack_slots),
+        "n_met": int(n_met),
+        "n_missed": int(n_missed),
+        "n_censored": int(n_censored),
+        "deadline_window_slots": window,
+    }
+
+
+def build_urllc_packet_surface(
+    legs: Mapping[str, Mapping[str, Sequence[Mapping[str, Any]]]],
+    *,
+    deadline_window_slots: int = 1,
+    meta: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Assemble the per-packet URLLC surface :func:`make_fig_urllc_cdf` reads.
+
+    ``legs[channel][controller]`` is a sequence of defended-leg column
+    bundles (one per attacked scenario leg, ascending seed order for
+    determinism); the per-packet slack values are pooled across the
+    sequence IN ORDER. The producer is ``scripts/06_eval_resilient_la.py``
+    (the only stage that holds the reconstructed defended-leg columns);
+    this builder is pure so it unit-tests on synthetic bundles.
+    """
+    packets: dict[str, Any] = {}
+    for channel in sorted(legs):
+        per_controller: dict[str, Any] = {}
+        for controller in sorted(legs[channel]):
+            slack_all: list[int] = []
+            n_met = 0
+            n_missed = 0
+            n_censored = 0
+            for bundle in legs[channel][controller]:
+                block = compute_urllc_deadline_slack(
+                    bundle, deadline_window_slots=deadline_window_slots
+                )
+                slack_all.extend(block["slack_slots"])
+                n_met += block["n_met"]
+                n_missed += block["n_missed"]
+                n_censored += block["n_censored"]
+            per_controller[controller] = {
+                "slack_slots": slack_all,
+                "n_packets": len(slack_all),
+                "n_met": int(n_met),
+                "n_missed": int(n_missed),
+                "n_censored": int(n_censored),
+            }
+        packets[channel] = per_controller
+
+    surface_meta: dict[str, Any] = {
+        "task": "urllc_packet_surface",
+        "sprint": "R2.3",
+        "kpi": "K8",
+        "schema_version": URLLC_SURFACE_SCHEMA_VERSION,
+        "deadline_window_slots": int(deadline_window_slots),
+        "slack_semantics": URLLC_SLACK_SEMANTICS_NOTE,
+    }
+    if meta is not None:
+        surface_meta.update({str(k): v for k, v in dict(meta).items()})
+    return {"meta": surface_meta, "packets": packets}
+
+
+def write_urllc_packet_surface(
+    surface: Mapping[str, Any],
+    *,
+    output_dir: Path,
+    filename: str = URLLC_SURFACE_FILENAME,
+) -> Path:
+    """Byte-stable write of the per-packet URLLC surface."""
+    return _write_json(Path(output_dir) / filename, surface)
+
+
+def load_urllc_packet_surface(path: Path) -> dict[str, Any]:
+    """Load the R2.3 per-packet URLLC surface (LFS-pointer guarded)."""
+    return _load_defense_json(
+        path,
+        required_keys=("meta", "packets"),
+        producer_hint="scripts/06_eval_resilient_la.py (R2.3 urllc_packet_surface emit)",
+    )
+
+
+def load_urllc_regime_membership(anchor_map_path: Path) -> dict[str, list[str]]:
+    """Read the pinned K8 regime-membership set from the claim-anchor map.
+
+    The set (flat vs frequency-selective channels) lives under the
+    ``urllc_cdf_regimes:`` block of ``configs/paper/claim_anchor_map.yaml``
+    so the pooling boundary is a versioned, reviewable artifact -- a
+    re-emit that silently re-pools fails loud here, never averages.
+    """
+    import yaml
+
+    path = Path(anchor_map_path)
+    if not path.is_file():
+        raise DefenseArtifactError(f"claim anchor map not found: {path}")
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise DefenseArtifactError(f"{path}: not valid YAML: {exc}") from exc
+    if not isinstance(data, Mapping):
+        raise DefenseArtifactError(f"{path}: top-level must be a mapping.")
+    block = data.get("urllc_cdf_regimes")
+    if not isinstance(block, Mapping):
+        raise DefenseArtifactError(
+            f"{path}: missing the Sprint R2.3 ``urllc_cdf_regimes:`` block; the "
+            "K8 regime-membership set must be pinned in the claim-anchor map."
+        )
+    regimes: dict[str, list[str]] = {}
+    for regime in _URLLC_REGIME_ORDER:
+        channels = block.get(regime)
+        if (
+            not isinstance(channels, list)
+            or not channels
+            or not all(isinstance(c, str) and c for c in channels)
+        ):
+            raise DefenseArtifactError(
+                f"{path}: urllc_cdf_regimes.{regime} must be a non-empty list "
+                "of channel-name strings."
+            )
+        regimes[regime] = [str(c) for c in channels]
+    overlap = sorted(set(regimes[URLLC_REGIME_FLAT]) & set(regimes[URLLC_REGIME_FREQ_SEL]))
+    if overlap:
+        raise DefenseArtifactError(
+            f"{path}: urllc_cdf_regimes flat / frequency_selective overlap on "
+            f"{overlap!r}; regime membership must partition the channel set."
+        )
+    return regimes
+
+
+def empirical_cdf(values: Sequence[float]) -> tuple[list[float], list[float]]:
+    """Empirical CDF support points ``(xs, ys)`` from raw per-packet values.
+
+    ``xs`` is the sorted unique support; ``ys[i]`` is the fraction of
+    values ``<= xs[i]``. ``ys`` is monotone nondecreasing and ends at
+    exactly ``1.0`` for any non-empty input; empty input yields
+    ``([], [])`` (the caller annotates an empty panel, never fabricates).
+    """
+    vals = sorted(float(v) for v in values)
+    n = len(vals)
+    if n == 0:
+        return [], []
+    xs: list[float] = []
+    ys: list[float] = []
+    for i, v in enumerate(vals):
+        if i + 1 < n and vals[i + 1] == v:
+            continue
+        xs.append(v)
+        ys.append((i + 1) / n)
+    ys[-1] = 1.0
+    return xs, ys
+
+
+def _urllc_controller_color(controller: str) -> str:
+    return _URLLC_CONTROLLER_COLORS.get(controller, _URLLC_FALLBACK_COLOR)
+
+
+def _urllc_controller_label(controller: str) -> str:
+    return _URLLC_CONTROLLER_LABELS.get(controller, controller.replace("_", " "))
+
+
+def _urllc_pool_regime(
+    packets: Mapping[str, Any],
+    *,
+    regime_channels: Sequence[str],
+    controllers: Sequence[str],
+) -> tuple[list[str], dict[str, dict[str, Any]]]:
+    """Pool per-packet slack WITHIN one regime, per controller.
+
+    Returns ``(channels_present, pooled)`` where ``pooled[controller]``
+    carries the concatenated ``slack_slots`` plus the summed counts.
+    Missing controllers on a present channel fail loud listing what the
+    surface carries (a producer drift, never a silent skip).
+    """
+    channels_present = [c for c in sorted(packets) if c in set(regime_channels)]
+    pooled: dict[str, dict[str, Any]] = {
+        ctrl: {"slack_slots": [], "n_packets": 0, "n_met": 0, "n_missed": 0, "n_censored": 0}
+        for ctrl in controllers
+    }
+    for channel in channels_present:
+        per_controller = packets[channel]
+        if not isinstance(per_controller, Mapping):
+            raise DefenseArtifactError(f"packets[{channel!r}] must be a mapping.")
+        for ctrl in controllers:
+            block = per_controller.get(ctrl)
+            if not isinstance(block, Mapping):
+                raise DefenseArtifactError(
+                    f"controller {ctrl!r} absent from the URLLC surface for "
+                    f"channel {channel!r}; present: {sorted(per_controller)!r}. "
+                    "Pass controllers= matching the surface (e.g. "
+                    "full_ppo_zt_la for a Run-4-era emit)."
+                )
+            slack = block.get("slack_slots")
+            if not isinstance(slack, Sequence) or isinstance(slack, str | bytes):
+                raise DefenseArtifactError(
+                    f"packets[{channel!r}][{ctrl!r}].slack_slots must be a list."
+                )
+            agg = pooled[ctrl]
+            agg["slack_slots"].extend(int(v) for v in slack)
+            agg["n_packets"] += int(block.get("n_packets", len(slack)))
+            agg["n_met"] += int(block.get("n_met", 0))
+            agg["n_missed"] += int(block.get("n_missed", 0))
+            agg["n_censored"] += int(block.get("n_censored", 0))
+    return channels_present, pooled
+
+
+def _urllc_curve_summary(pooled: Mapping[str, Any]) -> dict[str, Any]:
+    slack = [int(v) for v in pooled["slack_slots"]]
+    n = len(slack)
+    if n:
+        ordered = sorted(slack)
+        mid = n // 2
+        p50 = float(ordered[mid]) if n % 2 else 0.5 * (ordered[mid - 1] + ordered[mid])
+        slack_min = float(ordered[0])
+        slack_max = float(ordered[-1])
+        mean = sum(ordered) / n
+    else:
+        p50 = float("nan")
+        slack_min = float("nan")
+        slack_max = float("nan")
+        mean = float("nan")
+    miss_rate = (int(pooled["n_missed"]) / n) if n else float("nan")
+    return {
+        "n_packets": int(pooled["n_packets"]),
+        "n_met": int(pooled["n_met"]),
+        "n_missed": int(pooled["n_missed"]),
+        "n_censored": int(pooled["n_censored"]),
+        "miss_rate": _round(miss_rate),
+        "slack_min_slots": _round(slack_min),
+        "slack_p50_slots": _round(p50),
+        "slack_max_slots": _round(slack_max),
+        "slack_mean_slots": _round(mean),
+    }
+
+
+def make_fig_urllc_cdf(
+    *,
+    urllc_source: Path,
+    output_dir: Path,
+    anchor_map: Path,
+    formats: tuple[str, ...] = ("svg", "pdf", "png"),
+    controllers: Sequence[str] = URLLC_CDF_DEFAULT_CONTROLLERS,
+    stem: str = FIG_URLLC_CDF_FILENAME_STEM,
+) -> dict[str, Any]:
+    """Emit the K8 URLLC deadline-slack CDF (two panels, regime-split).
+
+    Sibling to :func:`make_fig_defense`. Left panel pools per-packet
+    slack WITHIN the flat-fading regime, right panel WITHIN the
+    frequency-selective regime -- never one CDF across the whole grid
+    (that would erase the ladder boundary). The regime-membership set is
+    read from the pinned ``urllc_cdf_regimes:`` block of the claim-anchor
+    map; any surface channel absent from both regimes is a hard error, so
+    a silent re-pool is impossible. The CDFs are built from the raw
+    per-packet slack values (never from cell means -- a CDF over 5
+    seed-means is a staircase, not a CDF).
+
+    Emits the figure plus a byte-stable ``urllc_cdf_metrics.json``
+    sidecar (the K8 anchor surface R2.4 binds bands against).
+    """
+    import matplotlib.pyplot as plt
+
+    from attacks.impact.figures import (
+        configure_matplotlib_for_reproducibility,
+        save_figure_canonically,
+        sha256_of_file,
+    )
+
+    configure_matplotlib_for_reproducibility()
+
+    controllers = tuple(str(c) for c in controllers)
+    if not controllers:
+        raise DefenseArtifactError("controllers must be a non-empty sequence.")
+    payload = load_urllc_packet_surface(Path(urllc_source))
+    meta = payload.get("meta", {})
+    packets = payload.get("packets", {})
+    if not isinstance(packets, Mapping) or not packets:
+        raise DefenseArtifactError(
+            f"{urllc_source}: 'packets' block is empty; nothing to plot. Run "
+            "the 06_eval per-packet URLLC emit first."
+        )
+    regimes = load_urllc_regime_membership(Path(anchor_map))
+    known = set(regimes[URLLC_REGIME_FLAT]) | set(regimes[URLLC_REGIME_FREQ_SEL])
+    unpooled = sorted(c for c in packets if c not in known)
+    if unpooled:
+        raise DefenseArtifactError(
+            f"channels {unpooled!r} are present in the URLLC surface but in "
+            "neither pinned regime (urllc_cdf_regimes in "
+            f"{Path(anchor_map).name}); refusing to pool them silently. Pin "
+            "each channel's regime membership first."
+        )
+
+    fig, axes = plt.subplots(
+        1,
+        2,
+        figsize=(8.6, 3.6),
+        sharey=True,
+        gridspec_kw={"wspace": 0.10, "left": 0.085, "right": 0.985, "top": 0.80, "bottom": 0.16},
+    )
+
+    n_curves = 0
+    curves: dict[str, dict[str, dict[str, list[float]]]] = {}
+    summary: dict[str, dict[str, Any]] = {}
+    regime_channels_present: dict[str, list[str]] = {}
+    for col, regime in enumerate(_URLLC_REGIME_ORDER):
+        ax = axes[col]
+        channels_present, pooled = _urllc_pool_regime(
+            packets, regime_channels=regimes[regime], controllers=controllers
+        )
+        regime_channels_present[regime] = channels_present
+        curves[regime] = {}
+        summary[regime] = {}
+        any_curve = False
+        for ctrl in controllers:
+            xs, ys = empirical_cdf(pooled[ctrl]["slack_slots"])
+            curves[regime][ctrl] = {"x": xs, "y": ys}
+            summary[regime][ctrl] = _urllc_curve_summary(pooled[ctrl])
+            if not xs:
+                continue
+            # Anchor the step at (x_min - 1, 0) so every CDF rises from 0.
+            ax.step(
+                [xs[0] - 1.0, *xs],
+                [0.0, *ys],
+                where="post",
+                color=_urllc_controller_color(ctrl),
+                linestyle=_URLLC_CONTROLLER_LINESTYLES.get(ctrl, "-"),
+                linewidth=1.6,
+                zorder=3,
+            )
+            n_curves += 1
+            any_curve = True
+        ax.axvline(0.0, color="#444444", linestyle="--", linewidth=0.8, zorder=1)
+        ax.set_ylim(0.0, 1.02)
+        ax.grid(alpha=0.3, linewidth=0.5, zorder=0)
+        ax.tick_params(labelsize=7.5)
+        member_tag = ", ".join(_channel_label(c) for c in regimes[regime])
+        ax.set_title(f"{_URLLC_REGIME_LABELS[regime]}\n({member_tag})", fontsize=8.5)
+        ax.set_xlabel("URLLC deadline slack (slots; < 0 = missed)", fontsize=8.0)
+        if col == 0:
+            ax.set_ylabel("fraction of packets with slack <= x", fontsize=8.0)
+        if not any_curve:
+            ax.text(
+                0.5,
+                0.5,
+                "no URLLC packets in this regime",
+                transform=ax.transAxes,
+                ha="center",
+                va="center",
+                fontsize=8.0,
+                color="#666666",
+            )
+    if n_curves == 0:
+        plt.close(fig)
+        raise DefenseArtifactError(
+            "no controller in either regime carries URLLC packets; refusing to "
+            "emit an empty K8 figure."
+        )
+
+    from matplotlib.lines import Line2D
+
+    handles = [
+        Line2D(
+            [],
+            [],
+            color=_urllc_controller_color(c),
+            linestyle=_URLLC_CONTROLLER_LINESTYLES.get(c, "-"),
+            linewidth=1.6,
+            label=_urllc_controller_label(c),
+        )
+        for c in controllers
+    ]
+    handles.append(
+        Line2D([], [], color="#444444", linestyle="--", linewidth=0.9, label="deadline (slack 0)")
+    )
+    fig.legend(
+        handles=handles,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0.995),
+        ncol=min(4, len(handles)),
+        fontsize=7.6,
+        frameon=False,
+        handlelength=1.8,
+        columnspacing=1.2,
+    )
+
+    output_dir = Path(output_dir).resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    paths = save_figure_canonically(fig, output_dir / stem, formats=formats)
+    plt.close(fig)
+    sha = {fmt: sha256_of_file(p) for fmt, p in paths.items()}
+
+    sidecar = {
+        "schema_version": URLLC_SURFACE_SCHEMA_VERSION,
+        "sprint": "R2.3",
+        "kpi": "K8",
+        "source": Path(urllc_source).name,
+        "anchor_map": Path(anchor_map).name,
+        "dataset_short_sha": str(meta.get("dataset_short_sha", "")),
+        "deadline_window_slots": int(meta.get("deadline_window_slots", 1)),
+        "controllers": list(controllers),
+        "regime_membership_pinned": {r: list(regimes[r]) for r in _URLLC_REGIME_ORDER},
+        "regime_channels_present": regime_channels_present,
+        "curves_summary": summary,
+    }
+    sidecar_path = _write_json(output_dir / URLLC_CDF_METRICS_FILENAME, sidecar)
+
+    return {
+        "paths": paths,
+        "sha256": sha,
+        "sidecar_path": sidecar_path,
+        "n_curves": int(n_curves),
+        "n_panels": len(_URLLC_REGIME_ORDER),
+        "regimes": regime_channels_present,
+        "regime_membership_pinned": {r: list(regimes[r]) for r in _URLLC_REGIME_ORDER},
+        "controllers": list(controllers),
+        "curves": curves,
+        "summary": summary,
     }
 
 
