@@ -62,10 +62,13 @@ Every run writes a byte-stable ``<stem>.training_diagnostics.json``
 carrying ``convergence_iteration`` (first feasible eval), the normalized
 ``auc_learning_curve`` over the deterministic-eval objective, and the
 ``epsilon_final`` exploration endpoint (the DQN analog of the PPO policy
-entropy). The pure computations live in
-:func:`convergence_iteration_from_eval_history` /
-:func:`auc_learning_curve_from_eval_history` so Sprint R2.2 can lift them
-into ``ppo_zt_la.diagnostics`` and wire the PPO trainer to the same schema.
+entropy). As of Sprint R2.2 the pure computations and the payload schema
+are owned by :mod:`ppo_zt_la.diagnostics` (one implementation, one key
+set, both learners); :func:`convergence_iteration_from_eval_history` and
+:func:`auc_learning_curve_from_eval_history` remain re-exported here as
+delegating wrappers for backward compatibility, with the AUC wrapper
+translating :class:`~ppo_zt_la.diagnostics.TrainingDiagnosticsError`
+into :class:`DQNTrainError` (the R1.3-pinned exception surface).
 
 Determinism
 -----------
@@ -98,7 +101,6 @@ References
 from __future__ import annotations
 
 import hashlib
-import itertools
 import json
 import math
 from dataclasses import asdict, dataclass, field
@@ -111,6 +113,17 @@ import yaml
 from torch import nn
 
 from ppo_zt_la.actor_critic import RunningObsNormalizer
+from ppo_zt_la.diagnostics import (
+    TrainingDiagnosticsError,
+    build_training_diagnostics,
+    write_training_diagnostics,
+)
+from ppo_zt_la.diagnostics import (
+    auc_learning_curve_from_eval_history as _shared_auc_learning_curve,
+)
+from ppo_zt_la.diagnostics import (
+    convergence_iteration_from_eval_history as _shared_convergence_iteration,
+)
 from ppo_zt_la.train import EarlyStopConfig, PPOSplitConfig, TrainPoolConfig
 from ppo_zt_la.train import constraint_observation_from_infos as _constraint_obs_from_infos
 
@@ -744,50 +757,39 @@ def load_dqn_config(path: Path | str) -> DQNExperimentConfig:
 
 
 # ---------------------------------------------------------------------------
-# Training diagnostics (K5/K6 analogs; pure, R2.2-liftable)
+# Training diagnostics (K5/K6 analogs; canonical math lives in
+# ppo_zt_la.diagnostics since Sprint R2.2 -- these are compatibility
+# wrappers preserving the R1.3 public names and exception surface)
 # ---------------------------------------------------------------------------
 
 
 def convergence_iteration_from_eval_history(
     eval_history: list[dict[str, Any]],
 ) -> int | None:
-    """First deterministic-eval iteration at which the run was feasible.
+    """First feasible deterministic-eval iteration (K6).
 
-    ``None`` when no eval point satisfied the feasibility tolerance --
-    the K6 "never converged" signal, serialized as JSON ``null``.
+    Delegates to
+    :func:`ppo_zt_la.diagnostics.convergence_iteration_from_eval_history`
+    (the single R2.2 implementation shared with the PPO trainer).
     """
-    for entry in eval_history:
-        if bool(entry.get("feasible", False)):
-            return int(entry["iteration"])
-    return None
+    return _shared_convergence_iteration(eval_history)
 
 
 def auc_learning_curve_from_eval_history(
     eval_history: list[dict[str, Any]],
 ) -> float | None:
-    """Iteration-normalized trapezoidal AUC of the eval objective.
+    """Iteration-normalized trapezoidal AUC of the eval objective (K6).
 
-    With two or more eval points this is the trapezoid integral of
-    ``objective`` over ``iteration`` divided by the iteration span (a
-    span-invariant mean-objective analog); with exactly one point it is
-    that point's objective; with none it is ``None``. Computed manually
-    (no ``np.trapezoid``) so the value is bit-reproducible across numpy
-    versions.
+    Delegates to
+    :func:`ppo_zt_la.diagnostics.auc_learning_curve_from_eval_history`,
+    translating :class:`TrainingDiagnosticsError` into
+    :class:`DQNTrainError` so the R1.3-pinned exception contract on
+    non-monotone iteration logs is unchanged.
     """
-    points = [(int(e["iteration"]), float(e["objective"])) for e in eval_history]
-    if not points:
-        return None
-    if len(points) == 1:
-        return points[0][1]
-    area = 0.0
-    for (it0, obj0), (it1, obj1) in itertools.pairwise(points):
-        if it1 <= it0:
-            raise DQNTrainError(
-                f"eval_history iterations must be strictly increasing; got {it0} -> {it1}"
-            )
-        area += 0.5 * (obj0 + obj1) * float(it1 - it0)
-    span = float(points[-1][0] - points[0][0])
-    return area / span
+    try:
+        return _shared_auc_learning_curve(eval_history)
+    except TrainingDiagnosticsError as exc:
+        raise DQNTrainError(str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -1040,22 +1042,24 @@ def _build_diagnostics(
     iterations_run: int,
     epsilon_final: float,
 ) -> dict[str, Any]:
-    """The R1.3 ``training_diagnostics.json`` payload (K5/K6 analogs)."""
-    prec = int(cfg.dqn.metric_precision)
-    auc = auc_learning_curve_from_eval_history(eval_history)
-    return {
-        "task": "dqn_zt_la_train",
-        "learner": "dqn",
-        "name": cfg.name,
-        "variant": variant,
-        "seed": int(seed),
-        "convergence_iteration": convergence_iteration_from_eval_history(eval_history),
-        "auc_learning_curve": None if auc is None else _round(auc, prec),
-        "epsilon_final": _round(epsilon_final, prec),
-        "n_evals": len(eval_history),
-        "iterations_run": int(iterations_run),
-        "best": dict(best),
-    }
+    """The ``training_diagnostics.json`` payload (R2.2 shared schema).
+
+    ``epsilon_final`` fills the K5 slot (the DQN analog of the PPO
+    Gaussian entropy); ``policy_action_entropy`` rides as ``None`` so
+    the emitted key set is identical to the PPO trainer's.
+    """
+    return build_training_diagnostics(
+        task="dqn_zt_la_train",
+        learner="dqn",
+        name=cfg.name,
+        variant=variant,
+        seed=int(seed),
+        eval_history=eval_history,
+        best=best,
+        iterations_run=iterations_run,
+        metric_precision=int(cfg.dqn.metric_precision),
+        epsilon_final=float(epsilon_final),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1357,9 +1361,7 @@ def train_dqn_zt_la(
         provenance_path.write_text(
             json.dumps(provenance, sort_keys=True, indent=2) + "\n", encoding="utf-8"
         )
-        diagnostics_path.write_text(
-            json.dumps(diagnostics, sort_keys=True, indent=2) + "\n", encoding="utf-8"
-        )
+        write_training_diagnostics(diagnostics_path, diagnostics)
         saved_checkpoint = checkpoint_path
         saved_provenance = provenance_path
         saved_diagnostics = diagnostics_path

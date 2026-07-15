@@ -5,8 +5,12 @@ Trains the trainable rungs of the Phase-8 baseline ladder
 ``ppo_zt_la.train.train_ppo_zt_la``. The dispatch surface mirrors
 ``scripts/03_train_verifier.py``: ``--manifest <release>``,
 ``--config <yaml>``, ``--variant <name|all>``, ``--seeds <N>``. It writes
-one best checkpoint + byte-stable training-provenance JSON per
-``(variant, seed)`` under ``results/checkpoints/ppo_zt_la/<variant>/``
+one best checkpoint + byte-stable training-provenance JSON + byte-stable
+``<stem>.training_diagnostics.json`` (Sprint R2.2 K5/K6:
+``policy_action_entropy``, ``convergence_iteration``,
+``auc_learning_curve``; the same learner-agnostic schema
+``scripts/05b_train_dqn.py`` emits) per ``(variant, seed)`` under
+``results/checkpoints/ppo_zt_la/<variant>/``
 (plus a periodic ``.last.pt`` resume snapshot) and an
 ``emit_summary.json`` recording the dispatch parameters.
 
@@ -709,6 +713,7 @@ def main(argv: list[str] | None = None) -> int:
                     "status": "ok",
                     "checkpoint": str(result.checkpoint_path),
                     "provenance": str(result.provenance_path),
+                    "training_diagnostics": str(result.diagnostics_path),
                     "best_iteration": result.best_iteration,
                     "best_objective": result.best_objective,
                     "best_feasible": result.best_feasible,

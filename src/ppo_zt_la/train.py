@@ -6,7 +6,13 @@ violations, over the Sprint 7.2 :class:`ppo_zt_la.env.ZTLAEnv` and the
 Sprint 7.3 :class:`ppo_zt_la.actor_critic.ZTActorCritic`. Deterministic,
 seeded, checkpoints to ``results/checkpoints/ppo_zt_la/`` with a
 byte-stable training-provenance JSON (the same contract as
-``verifier.train.train_verifier``).
+``verifier.train.train_verifier``) and, since Sprint R2.2, a byte-stable
+``<stem>.training_diagnostics.json`` carrying the K5/K6 KPIs
+(``policy_action_entropy`` from the clamped ``ln sigma`` head at the
+selected checkpoint; ``convergence_iteration`` / ``auc_learning_curve``
+from the eval history) in the learner-agnostic schema of
+:mod:`ppo_zt_la.diagnostics` -- the identical key set the R1.3 DQN
+trainer emits.
 
 LOLLA-informed mechanics (OFFLINE_DEFENSE.md "LOLLA Analysis", adopted)
 -----------------------------------------------------------------------
@@ -88,6 +94,12 @@ from typing import Any, ClassVar
 
 import numpy as np
 import yaml
+
+from ppo_zt_la.diagnostics import (
+    build_training_diagnostics,
+    policy_action_entropy_from_log_std,
+    write_training_diagnostics,
+)
 
 __all__ = [
     "EarlyStopConfig",
@@ -882,6 +894,7 @@ class PPOTrainResult:
     checkpoint_path: Path | None
     resume_path: Path | None
     provenance_path: Path | None
+    diagnostics_path: Path | None
     best_iteration: int
     best_objective: float
     best_feasible: bool
@@ -889,6 +902,7 @@ class PPOTrainResult:
     iterations_run: int
     oracle_mediated: bool
     provenance: dict[str, Any]
+    diagnostics: dict[str, Any]
 
 
 # ---------------------------------------------------------------------------
@@ -1171,6 +1185,7 @@ def train_ppo_zt_la(
     checkpoint_path = out_dir / f"{stem}.pt"
     resume_path = out_dir / f"{stem}.last.pt"
     provenance_path = out_dir / f"{stem}.provenance.json"
+    diagnostics_path = out_dir / f"{stem}.training_diagnostics.json"
 
     history: list[dict[str, Any]] = []
     eval_history: list[dict[str, Any]] = []
@@ -1443,9 +1458,34 @@ def train_ppo_zt_la(
         device=str(device),
     )
 
+    # -- K5/K6 training diagnostics (Sprint R2.2) ------------------------------
+    # K5 is the closed-form Gaussian entropy of the *selected checkpoint's*
+    # ln-sigma head, read through the same clamp the policy applies at query
+    # time (best_state was restored above, so this is the deployed policy).
+    with torch.no_grad():
+        clamped_log_std = torch.clamp(
+            model.policy_head.log_std,
+            min=float(model.config.log_std_min),
+            max=float(model.config.log_std_max),
+        )
+    entropy_nats = policy_action_entropy_from_log_std([float(v) for v in clamped_log_std.tolist()])
+    diagnostics = build_training_diagnostics(
+        task="ppo_zt_la_train",
+        learner="ppo",
+        name=cfg.name,
+        variant=variant,
+        seed=int(seed),
+        eval_history=eval_history,
+        best=best_record,
+        iterations_run=iterations_run,
+        metric_precision=prec,
+        policy_action_entropy=entropy_nats,
+    )
+
     saved_checkpoint: Path | None = None
     saved_resume: Path | None = resume_path if (save and resume_path.is_file()) else None
     saved_provenance: Path | None = None
+    saved_diagnostics: Path | None = None
     if save:
         out_dir.mkdir(parents=True, exist_ok=True)
         payload = model.to_checkpoint_payload()
@@ -1455,6 +1495,7 @@ def train_ppo_zt_la(
         provenance_path.write_text(
             json.dumps(provenance, sort_keys=True, indent=2) + "\n", encoding="utf-8"
         )
+        saved_diagnostics = write_training_diagnostics(diagnostics_path, diagnostics)
         saved_checkpoint = checkpoint_path
         saved_provenance = provenance_path
 
@@ -1464,6 +1505,7 @@ def train_ppo_zt_la(
         checkpoint_path=saved_checkpoint,
         resume_path=saved_resume,
         provenance_path=saved_provenance,
+        diagnostics_path=saved_diagnostics,
         best_iteration=int(best_record["iteration"]),
         best_objective=float(best_record["objective"]),
         best_feasible=bool(best_record["feasible"]),
@@ -1471,4 +1513,5 @@ def train_ppo_zt_la(
         iterations_run=int(iterations_run),
         oracle_mediated=bool(env.oracle_mediated),
         provenance=provenance,
+        diagnostics=diagnostics,
     )
