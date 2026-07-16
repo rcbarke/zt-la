@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -613,14 +614,20 @@ def _load_base_config(config_path: Path) -> Any:
 def _resolve_ablation_configs(base_cfg: Any, ablation_arg: str, config_dir: Path) -> list[Any]:
     """Resolve the ablation grid the same way 03_train_verifier does.
 
-    A single ``--ablation`` reuses ``base_cfg`` with the ablation overridden;
-    ``all`` loads each sibling ``configs/verifier/<ablation>.yaml`` so every cell
+    When the requested ablation matches the loaded config's own ablation,
+    the config is used VERBATIM -- preserving its ``name:`` so sibling
+    configs (e.g. full_fusion_harq_hist{5,10,20}) resolve their own
+    checkpoint stems instead of the frozen full_fusion detector's. Only a
+    genuinely different requested ablation rewrites name/ablation. ``all``
+    loads each sibling ``configs/verifier/<ablation>.yaml`` so every cell
     keeps its own (possibly tuned) detection / calibration knobs.
     """
     from verifier.ablations import ABLATION_NAMES
     from verifier.train import load_experiment_config
 
     if ablation_arg != _ABLATION_ALL_TOKEN:
+        if ablation_arg == base_cfg.resolved_ablation():
+            return [base_cfg]
         return [_with_ablation(base_cfg, ablation_arg)]
     configs: list[Any] = []
     for name in ABLATION_NAMES:
@@ -825,6 +832,38 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Number of seeds to evaluate per ablation (seeds 0..N-1).",
     )
     parser.add_argument(
+        "--seed-list",
+        type=str,
+        default=None,
+        help=(
+            "Comma-separated explicit seed indices to evaluate (e.g. '0,3'), "
+            "overriding --seeds. Enables dispatching (ablation, seed) pairs as "
+            "parallel processes that share one --pairs-dir; a final --ablation "
+            "all run then assembles the fragments without recomputing."
+        ),
+    )
+    parser.add_argument(
+        "--pairs-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Directory for per-(ablation, seed) fragment checkpoints (default "
+            "<output>/_pairs/). Each completed pair is written here atomically "
+            "the moment it finishes, so a crash loses at most the in-flight "
+            "pair; reruns resume by loading matching fragments."
+        ),
+    )
+    parser.add_argument(
+        "--no-resume",
+        action="store_true",
+        help=(
+            "Ignore existing pair fragments and recompute every (ablation, "
+            "seed) pair. REQUIRED for the RQ2 byte-equality replay gate: a "
+            "resumed run reuses fragments, so it is not an independent "
+            "recompute and cannot certify determinism."
+        ),
+    )
+    parser.add_argument(
         "--checkpoint-root",
         type=Path,
         default=None,
@@ -887,6 +926,100 @@ def _write_json(path: Path, payload: Mapping[str, Any]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     return path
+
+
+# ---------------------------------------------------------------------------
+# Per-(ablation, seed) fragment checkpointing (crash-resume; Sprint R3.3)
+# ---------------------------------------------------------------------------
+#
+# The stratified bootstrap makes each (ablation, seed) pair hours of CPU work,
+# and detection_metrics.json is only written after the full grid completes, so
+# a crash at pair k previously lost pairs 0..k-1. Each completed pair is now
+# written to <pairs_dir>/pair__<ablation>__<split_kind>__seed<k>.json the
+# moment _evaluate_ablation_seed returns (atomic tmp + os.replace, so a crash
+# mid-write never leaves a truncated fragment). On startup, fragments whose
+# provenance matches (dataset short-SHA, split kind, checkpoint path, frozen
+# theta source) are loaded and their pairs skipped. The assembled
+# detection_metrics.json is byte-identical to a fresh full run because
+# fragments carry the exact per-pair report dicts. Statistics are untouched.
+
+_PAIR_FRAGMENT_SCHEMA = "r3_3.pair_fragment.v1"
+
+
+def _resolve_pairs_dir(pairs_dir: Path | None, output_dir: Path) -> Path:
+    return pairs_dir if pairs_dir is not None else output_dir / "_pairs"
+
+
+def _pair_fragment_path(pairs_dir: Path, ablation: str, split_kind: str, seed: int) -> Path:
+    return pairs_dir / f"pair__{ablation}__{split_kind}__seed{seed}.json"
+
+
+def _write_pair_fragment(
+    pairs_dir: Path,
+    *,
+    ablation: str,
+    split_kind: str,
+    seed: int,
+    dataset_short_sha: str,
+    report: Mapping[str, Any],
+) -> Path:
+    path = _pair_fragment_path(pairs_dir, ablation, split_kind, seed)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema": _PAIR_FRAGMENT_SCHEMA,
+        "ablation": ablation,
+        "split_kind": split_kind,
+        "seed": int(seed),
+        "dataset_short_sha": dataset_short_sha,
+        "report": dict(report),
+    }
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
+def _load_pair_fragment(
+    pairs_dir: Path,
+    *,
+    ablation: str,
+    split_kind: str,
+    seed: int,
+    dataset_short_sha: str,
+    expected_checkpoint: Path,
+) -> dict[str, Any] | None:
+    """Return the fragment's report if present AND provenance-matched, else None.
+
+    A fragment is reused only when its schema tag, dataset short-SHA, and the
+    checkpoint path recorded inside the report all match this dispatch, so a
+    fragment produced against a different release or a retrained detector is
+    never silently merged (fail toward recompute, with a loud stale warning).
+    """
+    path = _pair_fragment_path(pairs_dir, ablation, split_kind, seed)
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"  WARNING: unreadable pair fragment {path} ({exc}); recomputing.", flush=True)
+        return None
+    report = payload.get("report")
+    stale: list[str] = []
+    if payload.get("schema") != _PAIR_FRAGMENT_SCHEMA:
+        stale.append(f"schema={payload.get('schema')!r}")
+    if payload.get("dataset_short_sha") != dataset_short_sha:
+        stale.append(f"dataset_short_sha={payload.get('dataset_short_sha')!r}")
+    if not isinstance(report, dict):
+        stale.append("report_missing")
+    elif report.get("checkpoint") != str(expected_checkpoint):
+        stale.append(f"checkpoint={report.get('checkpoint')!r}")
+    if stale:
+        print(
+            f"  WARNING: stale pair fragment {path.name} ({', '.join(stale)}); recomputing.",
+            flush=True,
+        )
+        return None
+    return report
 
 
 def _dry_run_grid(
@@ -960,9 +1093,26 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    if args.seeds < 1:
-        print(f"error: --seeds must be >= 1, got {args.seeds}", file=sys.stderr)
-        return 2
+    if args.seed_list is not None:
+        try:
+            seed_indices = sorted({int(tok) for tok in args.seed_list.split(",") if tok.strip()})
+        except ValueError:
+            print(
+                f"error: --seed-list must be comma-separated ints, got {args.seed_list!r}",
+                file=sys.stderr,
+            )
+            return 2
+        if not seed_indices or any(s < 0 for s in seed_indices):
+            print(
+                f"error: --seed-list must be non-negative ints, got {args.seed_list!r}",
+                file=sys.stderr,
+            )
+            return 2
+    else:
+        if args.seeds < 1:
+            print(f"error: --seeds must be >= 1, got {args.seeds}", file=sys.stderr)
+            return 2
+        seed_indices = list(range(args.seeds))
 
     t_start = time.perf_counter()
     git_commit = _git_commit_hash()
@@ -1034,25 +1184,52 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
+    pairs_dir = _resolve_pairs_dir(args.pairs_dir, output_dir)
     detection_grid: dict[str, Any] = {}
     n_cells = 0
+    n_resumed = 0
     for cfg in configs:
         ablation = cfg.resolved_ablation()
         detection_grid.setdefault(ablation, {}).setdefault(split_kind, {})
-        for seed in range(args.seeds):
-            print(f"evaluating {ablation} (seed {seed}) at frozen theta...", flush=True)
-            try:
-                report = _evaluate_ablation_seed(
-                    cfg=cfg,
-                    seed=seed,
-                    checkpoint_root=checkpoint_root,
-                    test_bundle=test_bundle,
-                    strata_by_position=strata,
+        for seed in seed_indices:
+            expected_ckpt = _checkpoint_paths(checkpoint_root, cfg.name, ablation, seed)[
+                "checkpoint"
+            ]
+            report: dict[str, Any] | None = None
+            if not args.no_resume:
+                report = _load_pair_fragment(
+                    pairs_dir,
+                    ablation=ablation,
                     split_kind=split_kind,
+                    seed=seed,
+                    dataset_short_sha=args.dataset_short_sha,
+                    expected_checkpoint=expected_ckpt,
                 )
-            except (DriverError, DetectionError) as exc:
-                print(f"error: {ablation} (seed {seed}): {exc}", file=sys.stderr)
-                return 1
+            if report is not None:
+                print(f"resuming {ablation} (seed {seed}) from pair fragment.", flush=True)
+                n_resumed += 1
+            else:
+                print(f"evaluating {ablation} (seed {seed}) at frozen theta...", flush=True)
+                try:
+                    report = _evaluate_ablation_seed(
+                        cfg=cfg,
+                        seed=seed,
+                        checkpoint_root=checkpoint_root,
+                        test_bundle=test_bundle,
+                        strata_by_position=strata,
+                        split_kind=split_kind,
+                    )
+                except (DriverError, DetectionError) as exc:
+                    print(f"error: {ablation} (seed {seed}): {exc}", file=sys.stderr)
+                    return 1
+                _write_pair_fragment(
+                    pairs_dir,
+                    ablation=ablation,
+                    split_kind=split_kind,
+                    seed=seed,
+                    dataset_short_sha=args.dataset_short_sha,
+                    report=report,
+                )
             detection_grid[ablation][split_kind][f"seed_{seed}"] = report
             n_cells += 1
 
@@ -1089,10 +1266,16 @@ def main(argv: list[str] | None = None) -> int:
         n_cells_evaluated=n_cells,
         t_start=t_start,
     )
+    summary["seed_indices"] = list(seed_indices)
+    summary["pairs_dir"] = str(pairs_dir)
+    summary["pairs_resumed"] = int(n_resumed)
+    summary["pairs_computed"] = int(n_cells - n_resumed)
+    summary["resume_enabled"] = not args.no_resume
     _write_json(output_dir / "emit_summary.json", summary)
     print(
         f"evaluated {n_cells} (ablation, seed) cell(s) over {test_bundle.n_scenarios} "
-        f"held-out test scenarios; metrics -> {metrics_path}"
+        f"held-out test scenarios ({n_resumed} resumed from fragments); "
+        f"metrics -> {metrics_path}"
     )
     return 0
 

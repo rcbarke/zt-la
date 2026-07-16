@@ -305,16 +305,23 @@ def _resolve_ablation_configs(
 ) -> list[VerifierExperimentConfig]:
     """Return the list of experiment configs to train.
 
-    ``--ablation <name>`` trains just that cell using ``base_cfg``'s
-    hyperparameters but the named ablation. ``--ablation all`` loads every
-    sibling ``configs/verifier/<ablation>.yaml`` so each cell keeps its own
-    (possibly tuned) config, falling back to the base config's ablation when
-    a sibling file is absent.
+    ``--ablation <name>`` trains just that cell. When the requested ablation
+    matches the loaded config's own ablation, the config is used VERBATIM --
+    preserving its ``name:`` so sibling configs (e.g. the R1.4
+    full_fusion_harq_hist{5,10,20} cells) checkpoint under their own stems
+    instead of clobbering the frozen detector they are compared against.
+    Only a genuinely different requested ablation rewrites name/ablation.
+    ``--ablation all`` loads every sibling ``configs/verifier/<ablation>.yaml``
+    so each cell keeps its own (possibly tuned) config, falling back to the
+    base config's ablation when a sibling file is absent.
     """
     from verifier.ablations import ABLATION_NAMES
 
     if ablation_arg != _ABLATION_ALL_TOKEN:
-        # Single ablation: reuse the loaded config, override the ablation.
+        if ablation_arg == base_cfg.resolved_ablation():
+            # Same ablation as the loaded config: use it verbatim so its
+            # name: (and therefore its checkpoint stem) is honored.
+            return [base_cfg]
         return [_with_ablation(base_cfg, ablation_arg)]
 
     configs: list[VerifierExperimentConfig] = []
