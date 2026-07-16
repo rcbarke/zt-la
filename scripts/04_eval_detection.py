@@ -904,6 +904,35 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "(fast plumbing check)."
         ),
     )
+    parser.add_argument(
+        "--assemble-only",
+        action="store_true",
+        help=(
+            "Assemble the metrics JSON purely from complete pair fragments: "
+            "no HDF5 shard reads, no bundle build, no torch scoring. Every "
+            "(ablation, seed) pair MUST have a provenance-matched fragment in "
+            "--pairs-dir or the run fails loud listing the missing pairs "
+            "(never silently recomputes). The two bundle-derived split fields "
+            "(n_test_slots from the fragments, test_positive_rate from "
+            "--split-prov-from) are cross-checked so the output is "
+            "byte-identical to a full run. Peak memory is a few hundred MB "
+            "of JSON instead of the full test bundle (Sprint R3.3 assembly "
+            "crash-surface reduction)."
+        ),
+    )
+    parser.add_argument(
+        "--split-prov-from",
+        type=Path,
+        default=None,
+        help=(
+            "--assemble-only source for the bundle-derived split field "
+            "test_positive_rate: a previously emitted detection metrics JSON "
+            "whose 'split' block is cross-validated field-by-field against "
+            "the manifest-recomputed provenance before the single "
+            "non-recomputable float is reused. Defaults to the existing "
+            "<output>/<output-name> if present."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -1083,6 +1112,203 @@ def _make_summary(
     }
 
 
+# ---------------------------------------------------------------------------
+# Fragment-only assembly (--assemble-only; Sprint R3.3 crash-surface fix)
+# ---------------------------------------------------------------------------
+#
+# The R3.3 assembly incidents all struck during or after the 5,568-shard HDF5
+# load that the normal path performs even when EVERY pair resumes from a
+# fragment and zero scoring happens. This path removes that load entirely:
+# the split is rebuilt from the manifest alone (ids + provenance, no shard
+# reads), the per-pair reports come verbatim from the fragments, and the two
+# split fields only a built bundle can produce are recovered fail-loud:
+#
+#   * n_test_slots        -- stamped into every fragment report; all reports
+#                            in the grid must agree or assembly aborts.
+#   * test_positive_rate  -- read from --split-prov-from (a previously
+#                            emitted metrics JSON), accepted ONLY after every
+#                            other field of that file's 'split' block matches
+#                            the manifest-recomputed provenance exactly.
+#
+# The emitted payload is byte-identical to a full run over the same
+# fragments (the fragments carry the exact report dicts; sort_keys
+# normalizes ordering), so the RQ2 byte-equality gate is preserved.
+
+
+def _assemble_split_prov_reference(
+    ref_path: Path,
+    *,
+    recomputed: Mapping[str, Any],
+) -> float:
+    """Return ``test_positive_rate`` from ``ref_path`` after cross-validation.
+
+    Every key present in ``recomputed`` must exist in the reference file's
+    ``split`` block with an equal value; any disagreement aborts (a corrupted
+    or wrong-release reference must never contribute even one float).
+    """
+    try:
+        ref = json.loads(ref_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise DriverError(f"--split-prov-from {ref_path}: unreadable ({exc})") from exc
+    split_block = ref.get("split")
+    if not isinstance(split_block, Mapping):
+        raise DriverError(f"--split-prov-from {ref_path}: no 'split' object")
+    mismatches = [
+        f"{key}: reference={split_block.get(key)!r} != recomputed={value!r}"
+        for key, value in recomputed.items()
+        if split_block.get(key) != value
+    ]
+    if mismatches:
+        raise DriverError(
+            f"--split-prov-from {ref_path}: 'split' block disagrees with the "
+            "manifest-recomputed provenance; refusing to reuse it:\n  " + "\n  ".join(mismatches)
+        )
+    rate = split_block.get("test_positive_rate")
+    if not isinstance(rate, float):
+        raise DriverError(
+            f"--split-prov-from {ref_path}: 'split.test_positive_rate' missing "
+            f"or non-float ({rate!r})"
+        )
+    return rate
+
+
+def _assemble_only(
+    *,
+    args: argparse.Namespace,
+    base_cfg: Any,
+    configs: Sequence[Any],
+    release: Any,
+    seed_indices: Sequence[int],
+    git_commit: str,
+    output_dir: Path,
+    checkpoint_root: Path,
+    t_start: float,
+) -> int:
+    """Emit the metrics JSON from complete fragments; never load shards."""
+    if release is None:
+        raise DriverError("--assemble-only requires --manifest (no vignette path)")
+    _validate_stratify_by(base_cfg.detection.stratify_by)
+
+    split = _build_split(release, base_cfg.split)
+    test_ids = _test_ids(split, base_cfg.split)
+    if not test_ids:
+        raise DriverError("split produced an empty held-out test set")
+    split_kind = _split_kind(split)
+    pairs_dir = _resolve_pairs_dir(args.pairs_dir, output_dir)
+
+    detection_grid: dict[str, Any] = {}
+    missing: list[str] = []
+    n_slots_seen: set[int] = set()
+    n_cells = 0
+    for cfg in configs:
+        ablation = cfg.resolved_ablation()
+        detection_grid.setdefault(ablation, {}).setdefault(split_kind, {})
+        for seed in seed_indices:
+            expected_ckpt = _checkpoint_paths(checkpoint_root, cfg.name, ablation, seed)[
+                "checkpoint"
+            ]
+            report = _load_pair_fragment(
+                pairs_dir,
+                ablation=ablation,
+                split_kind=split_kind,
+                seed=seed,
+                dataset_short_sha=args.dataset_short_sha,
+                expected_checkpoint=expected_ckpt,
+            )
+            if report is None:
+                missing.append(_pair_fragment_path(pairs_dir, ablation, split_kind, seed).name)
+                continue
+            if int(report.get("n_test_scenarios", -1)) != len(test_ids):
+                raise DriverError(
+                    f"fragment {ablation} seed{seed}: n_test_scenarios="
+                    f"{report.get('n_test_scenarios')!r} != manifest split "
+                    f"({len(test_ids)}); fragment is from a different split"
+                )
+            n_slots_seen.add(int(report["n_test_slots"]))
+            print(f"assembling {ablation} (seed {seed}) from pair fragment.", flush=True)
+            detection_grid[ablation][split_kind][f"seed_{seed}"] = report
+            n_cells += 1
+
+    if missing:
+        raise DriverError(
+            f"--assemble-only: {len(missing)} pair fragment(s) missing or "
+            "provenance-stale under "
+            f"{pairs_dir} (this mode NEVER recomputes):\n  " + "\n  ".join(sorted(missing))
+        )
+    if len(n_slots_seen) != 1:
+        raise DriverError(
+            f"fragments disagree on n_test_slots ({sorted(n_slots_seen)}); "
+            "mixed-provenance fragments cannot be assembled"
+        )
+
+    split_prov = split.provenance()
+    split_prov["partition"] = "test"
+    split_prov["n_test_scenarios"] = len(test_ids)
+    split_prov["n_test_slots"] = n_slots_seen.pop()
+    ref_path = args.split_prov_from
+    if ref_path is None:
+        candidate = output_dir / args.output_name
+        if candidate.is_file():
+            ref_path = candidate
+    if ref_path is None:
+        raise DriverError(
+            "--assemble-only: no --split-prov-from given and no existing "
+            f"{output_dir / args.output_name} to reuse. Point --split-prov-from "
+            "at any previously emitted detection metrics JSON for this release "
+            "(the 'split' block is cross-validated before its "
+            "test_positive_rate is reused), or run once without "
+            "--assemble-only to build the bundle."
+        )
+    split_prov["test_positive_rate"] = _assemble_split_prov_reference(
+        ref_path, recomputed=split_prov
+    )
+
+    payload = {
+        "phase": 6,
+        "sprint": "6.2",
+        "task": "verifier_detection_eval",
+        "git_commit": git_commit,
+        "dataset_short_sha": args.dataset_short_sha,
+        "data_path": "hdf5",
+        "config": str(Path(args.config).resolve()),
+        "ablation_arg": args.ablation,
+        "seeds": args.seeds,
+        "split": split_prov,
+        "stratify_by": list(base_cfg.detection.stratify_by),
+        "detection_grid": detection_grid,
+    }
+    metrics_path = _write_json(output_dir / args.output_name, payload)
+
+    summary = _make_summary(
+        git_commit=git_commit,
+        dataset_short_sha=args.dataset_short_sha,
+        release=release,
+        config_path=args.config,
+        ablation_arg=args.ablation,
+        seeds=args.seeds,
+        dry_run=False,
+        split_prov=split_prov,
+        stratify_by=base_cfg.detection.stratify_by,
+        metrics_name=args.output_name,
+        n_cells_evaluated=n_cells,
+        t_start=t_start,
+    )
+    summary["seed_indices"] = list(seed_indices)
+    summary["pairs_dir"] = str(pairs_dir)
+    summary["pairs_resumed"] = int(n_cells)
+    summary["pairs_computed"] = 0
+    summary["resume_enabled"] = True
+    summary["assemble_only"] = True
+    summary["split_prov_from"] = str(ref_path)
+    _write_json(output_dir / "emit_summary.json", summary)
+    print(
+        f"assembled {n_cells} (ablation, seed) cell(s) from fragments over "
+        f"{len(test_ids)} held-out test scenarios (0 shard reads); "
+        f"metrics -> {metrics_path}"
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
 
@@ -1132,6 +1358,31 @@ def main(argv: list[str] | None = None) -> int:
     except DriverError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+
+    # --- Fragment-only assembly: no shard reads, no scoring, fail-loud. -------
+    if args.assemble_only:
+        if args.dry_run or args.no_resume or args.vignette_dir is not None:
+            print(
+                "error: --assemble-only is incompatible with --dry-run, "
+                "--no-resume, and --vignette-dir",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            return _assemble_only(
+                args=args,
+                base_cfg=base_cfg,
+                configs=configs,
+                release=release,
+                seed_indices=seed_indices,
+                git_commit=git_commit,
+                output_dir=output_dir,
+                checkpoint_root=checkpoint_root,
+                t_start=t_start,
+            )
+        except (DriverError, SplitError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
 
     # --- Dry run: resolve split + checkpoint paths WITHOUT torch or shards. ----
     if args.dry_run:

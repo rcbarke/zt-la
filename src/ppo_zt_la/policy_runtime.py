@@ -215,6 +215,84 @@ class FrozenPolicy:
         return step.action.detach().cpu().numpy().astype(np.float64).reshape(-1)
 
 
+class FrozenDQNPolicy:
+    """A frozen Sprint-R1.3 DQN best checkpoint behind the :class:`RawPolicy` face.
+
+    Loads the ``05b_train_dqn`` checkpoint payload (``format_version`` +
+    ``learner == 'dqn'`` + ``config`` + ``state_dict`` + ``duals`` +
+    ``provenance``), rebuilds the :class:`ppo_zt_la.dqn.ZTQNetwork`,
+    forces eval mode, and (re-)freezes the shared Welford observation
+    normalizer -- the same train/deploy-parity contract as
+    :class:`FrozenPolicy`. ``raw_action`` maps the greedy (argmax,
+    first-max tie) discrete action through the pinned 28-level
+    discrete->raw table (:func:`ppo_zt_la.dqn.raw_action_for_index`), so
+    the emitted ``(4,)`` raw vector rides the exact same env decode /
+    ``z_t`` authority bounding as every PPO leg (the Sprint R3.4
+    learner-only contrast). Torch and the DQN module are imported lazily
+    here and only here.
+
+    Parameters
+    ----------
+    checkpoint_path
+        Path to a ``<name>__<variant>__seed<k>.pt`` best checkpoint
+        written by ``scripts/05b_train_dqn.py``.
+    """
+
+    def __init__(self, checkpoint_path: Path | str) -> None:
+        import torch
+
+        from ppo_zt_la.dqn import DQNTrainError, ZTQNetwork
+
+        path = Path(checkpoint_path)
+        if not path.is_file():
+            raise PolicyRuntimeError(
+                f"DQN policy checkpoint not found: {path}\n"
+                "  Train it first (scripts/05b_train_dqn.py)."
+            )
+        payload = torch.load(path, map_location="cpu", weights_only=False)
+        if not isinstance(payload, dict) or "state_dict" not in payload:
+            raise PolicyRuntimeError(
+                f"{path}: expected a dict checkpoint payload with a 'state_dict' key "
+                "(05b_train_dqn output)"
+            )
+        try:
+            model = ZTQNetwork.from_checkpoint_payload(payload)
+        except (DQNTrainError, KeyError, TypeError, ValueError) as exc:
+            raise PolicyRuntimeError(f"{path}: malformed DQN checkpoint payload: {exc}") from exc
+        model.eval()
+        model.obs_normalizer.freeze()
+
+        self._model = model
+        self.checkpoint_path: Path = path
+        self.provenance: dict[str, Any] = dict(payload.get("provenance", {}) or {})
+        self.duals: dict[str, Any] = dict(payload.get("duals", {}) or {})
+        self.variant: str = str(self.provenance.get("variant", "unknown"))
+        self.seed: int = int(self.provenance.get("seed", -1))
+        self.oracle_mediated: bool = bool(self.provenance.get("oracle_mediated", True))
+        self.obs_dim: int = int(model.config.obs_dim)
+        self.action_dim: int = _ACTION_DIM
+
+    @property
+    def model(self) -> Any:
+        """The frozen :class:`ppo_zt_la.dqn.ZTQNetwork`."""
+        return self._model
+
+    def raw_action(self, obs: np.ndarray) -> np.ndarray:
+        """Deterministic greedy raw action via the discrete table; float64."""
+        import torch
+
+        from ppo_zt_la.dqn import raw_action_for_index
+
+        x = np.asarray(obs, dtype=np.float32).reshape(-1)
+        if x.shape[0] != self.obs_dim:
+            raise PolicyRuntimeError(
+                f"observation width {x.shape[0]} != checkpoint obs_dim {self.obs_dim}"
+            )
+        with torch.no_grad():
+            index = self._model.greedy_action_index(x)
+        return raw_action_for_index(index)
+
+
 # ---------------------------------------------------------------------------
 # Frozen-columns host (nominal replay leg)
 # ---------------------------------------------------------------------------

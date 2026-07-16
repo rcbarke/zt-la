@@ -11,9 +11,13 @@
 # Usage:
 #   bash scripts/infra/r33_dispatch.sh lanes      # launch all 18 eval lanes
 #   bash scripts/infra/r33_dispatch.sh status     # fragment counts + lane list
-#   bash scripts/infra/r33_dispatch.sh assemble   # after lanes finish: emit
-#                                                 # canonical metrics + surface
-#                                                 # check (runs in this shell)
+#   bash scripts/infra/r33_dispatch.sh assemble   # after ALL 45 fragments
+#                                                 # exist: fragment-only merge
+#                                                 # (--assemble-only; zero HDF5
+#                                                 # reads), byte-equality verify
+#                                                 # pass, surface check, and the
+#                                                 # emit-summary reconstruction
+#                                                 # (runs in this shell)
 #
 # Monitor:  tmux attach -t r33      (Ctrl-b d to detach; Ctrl-b n = next lane)
 #
@@ -126,39 +130,137 @@ do_status() {
 }
 
 do_assemble() {
-    # Runs serially in THIS shell (not tmux); fragments only, seconds each.
+    # Runs serially in THIS shell (not tmux). FRAGMENT-ONLY: with all 45 pair
+    # fragments present, every step uses --assemble-only, which never touches
+    # HDF5, never builds the test bundle, and never loads torch scoring --
+    # each step is a few seconds of pure-JSON merge at a few hundred MB peak
+    # (the R3.3 assembly incidents all struck inside the 5,568-shard load the
+    # old path performed even when zero pairs needed computing).
+    #
     # pipefail: the tee pipelines must propagate python's exit status, or a
     # crashed assembly step reports success (the Sprint R3.3 hist20 incident).
+    #
+    # Every canonical file is then assembled a SECOND time into a sidecar dir
+    # and byte-compared (cmp): --assemble-only is deterministic, so any
+    # difference between the two passes is live corruption, caught before it
+    # reaches the paper.
     set -o pipefail
     cd "${REPO}"
     # shellcheck disable=SC1091
     source "${REPO}/wheatley-csi/bin/activate"
     export PYTHONPATH="${REPO}/src"
 
+    # ---- fragment completeness gate (fail loud; never fall back to the ----
+    # ---- bundle-loading path implicitly) -----------------------------------
+    incomplete=0
     main_frags="$(count_fragments "${REPO}/results/rq2/_pairs")"
     if [ "${main_frags}" -lt 30 ]; then
-        echo "[r33_dispatch] WARNING: main grid has ${main_frags}/30 fragments;"
-        echo "               assembly will recompute the missing pairs inline."
+        echo "[r33_dispatch] ERROR: main grid has ${main_frags}/30 fragments."
+        incomplete=1
     fi
+    for hist in ${HIST_VARIANTS}; do
+        frags="$(count_fragments "${REPO}/results/rq2/_pairs_harq_hist${hist}")"
+        if [ "${frags}" -lt 5 ]; then
+            echo "[r33_dispatch] ERROR: harq_hist${hist} has ${frags}/5 fragments."
+            incomplete=1
+        fi
+    done
+    if [ "${incomplete}" -ne 0 ]; then
+        echo "[r33_dispatch] Assembly requires ALL 45 fragments (finish the eval"
+        echo "               lanes first: bash scripts/infra/r33_dispatch.sh lanes)."
+        exit 1
+    fi
+
+    # ---- split-provenance reference (source of the one bundle-derived ------
+    # ---- float, test_positive_rate; cross-validated field-by-field ---------
+    # ---- against the manifest before reuse) --------------------------------
+    SPLIT_REF=""
+    for cand in \
+        "results/rq2/detection_metrics.json" \
+        "results/rq2/detection_metrics_harq_hist5.json" \
+        "results/rq2/detection_metrics_harq_hist10.json" \
+        "results/rq2/detection_metrics_harq_hist20.json"; do
+        if [ -f "${cand}" ]; then SPLIT_REF="${cand}"; break; fi
+    done
+    if [ -z "${SPLIT_REF}" ]; then
+        echo "[r33_dispatch] ERROR: no previously emitted metrics JSON found to"
+        echo "               source split.test_positive_rate from. Run the main"
+        echo "               grid once WITHOUT --assemble-only to build it:"
+        echo "               python3 scripts/04_eval_detection.py --manifest ${MANIFEST} \\"
+        echo "                 --ablation all --seeds 5 --dataset-short-sha ${SHA}"
+        exit 1
+    fi
+    echo "[r33_dispatch] split-provenance reference: ${SPLIT_REF}"
+
+    VERIFY_DIR="results/rq2/_assemble_verify"
+    mkdir -p "${VERIFY_DIR}" logs
 
     failures=0
 
-    if ! python3 scripts/04_eval_detection.py --manifest "${MANIFEST}" --ablation all --seeds 5 \
-        --dataset-short-sha "${SHA}" 2>&1 | tee logs/r33_assemble_main.log; then
-        echo "[r33_dispatch] ERROR: main-grid assembly FAILED (see logs/r33_assemble_main.log)"
-        failures=$((failures + 1))
-    fi
-
+    # ---- hist siblings first, main grid LAST (so results/rq2/ --------------
+    # ---- emit_summary.json describes the canonical six-ablation grid) ------
     for hist in ${HIST_VARIANTS}; do
         if ! python3 scripts/04_eval_detection.py --manifest "${MANIFEST}" \
             --config "configs/verifier/full_fusion_harq_hist${hist}.yaml" --seeds 5 \
             --pairs-dir "results/rq2/_pairs_harq_hist${hist}" \
             --output-name "detection_metrics_harq_hist${hist}.json" \
-            --dataset-short-sha "${SHA}" 2>&1 | tee "logs/r33_assemble_h${hist}.log"; then
+            --dataset-short-sha "${SHA}" \
+            --assemble-only --split-prov-from "${SPLIT_REF}" \
+            2>&1 | tee "logs/r33_assemble_h${hist}.log"; then
             echo "[r33_dispatch] ERROR: harq_hist${hist} assembly FAILED (see logs/r33_assemble_h${hist}.log)"
             failures=$((failures + 1))
         fi
     done
+
+    if ! python3 scripts/04_eval_detection.py --manifest "${MANIFEST}" --ablation all --seeds 5 \
+        --pairs-dir "results/rq2/_pairs" \
+        --dataset-short-sha "${SHA}" \
+        --assemble-only --split-prov-from "${SPLIT_REF}" \
+        2>&1 | tee logs/r33_assemble_main.log; then
+        echo "[r33_dispatch] ERROR: main-grid assembly FAILED (see logs/r33_assemble_main.log)"
+        failures=$((failures + 1))
+    fi
+
+    if [ "${failures}" -gt 0 ]; then
+        echo "[r33_dispatch] ASSEMBLY FAILED: ${failures} step(s) did not complete."
+        echo "[r33_dispatch] Fragments are intact; rerun this stage after fixing the cause."
+        exit 1
+    fi
+
+    # ---- deterministic second pass + byte-compare (corruption detector) ----
+    echo "[r33_dispatch] byte-equality verify pass (second assembly into ${VERIFY_DIR})..."
+    for hist in ${HIST_VARIANTS}; do
+        if ! python3 scripts/04_eval_detection.py --manifest "${MANIFEST}" \
+            --config "configs/verifier/full_fusion_harq_hist${hist}.yaml" --seeds 5 \
+            --pairs-dir "results/rq2/_pairs_harq_hist${hist}" \
+            --output "${VERIFY_DIR}" \
+            --output-name "detection_metrics_harq_hist${hist}.json" \
+            --dataset-short-sha "${SHA}" \
+            --assemble-only --split-prov-from "${SPLIT_REF}" \
+            > "logs/r33_verify_h${hist}.log" 2>&1; then
+            echo "[r33_dispatch] ERROR: harq_hist${hist} VERIFY pass FAILED (see logs/r33_verify_h${hist}.log)"
+            failures=$((failures + 1))
+        elif ! cmp -s "results/rq2/detection_metrics_harq_hist${hist}.json" \
+                     "${VERIFY_DIR}/detection_metrics_harq_hist${hist}.json"; then
+            echo "[r33_dispatch] ERROR: harq_hist${hist} byte-equality FAILED -- the two"
+            echo "               deterministic passes differ. Do NOT trust this file;"
+            echo "               something corrupted one of the passes."
+            failures=$((failures + 1))
+        fi
+    done
+    if ! python3 scripts/04_eval_detection.py --manifest "${MANIFEST}" --ablation all --seeds 5 \
+        --pairs-dir "results/rq2/_pairs" \
+        --output "${VERIFY_DIR}" \
+        --dataset-short-sha "${SHA}" \
+        --assemble-only --split-prov-from "${SPLIT_REF}" \
+        > logs/r33_verify_main.log 2>&1; then
+        echo "[r33_dispatch] ERROR: main-grid VERIFY pass FAILED (see logs/r33_verify_main.log)"
+        failures=$((failures + 1))
+    elif ! cmp -s "results/rq2/detection_metrics.json" "${VERIFY_DIR}/detection_metrics.json"; then
+        echo "[r33_dispatch] ERROR: main-grid byte-equality FAILED -- the two deterministic"
+        echo "               passes differ. Do NOT trust this file."
+        failures=$((failures + 1))
+    fi
 
     if ! python3 scripts/infra/check_verifier_surface_frozen.py; then
         echo "[r33_dispatch] ERROR: verifier surface-frozen check FAILED"
@@ -170,7 +272,18 @@ do_assemble() {
         echo "[r33_dispatch] Fragments are intact; rerun this stage after fixing the cause."
         exit 1
     fi
-    echo "[r33_dispatch] assembly complete: results/rq2/detection_metrics.json (+3 hist siblings)"
+
+    # ---- R3.3 close-out: reconstruct the verifier training emit summary ----
+    if ! python3 scripts/infra/reconstruct_verifier_emit_summary.py \
+        2>&1 | tee logs/r33_reconstruct_emit_summary.log; then
+        echo "[r33_dispatch] ERROR: emit-summary reconstruction FAILED"
+        echo "               (see logs/r33_reconstruct_emit_summary.log)"
+        exit 1
+    fi
+
+    echo "[r33_dispatch] assembly complete + byte-verified:"
+    echo "               results/rq2/detection_metrics.json (+3 hist siblings)"
+    echo "               results/checkpoints/verifier/emit_summary.json (reconstructed)"
 }
 
 case "${1:-}" in

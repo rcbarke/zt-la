@@ -161,8 +161,37 @@ _KNOWN_CONTROLLERS: tuple[str, ...] = (
     "hard_guard",
     "residual_lut_fixed",
     "full_ppo_zt_la",
+    # Sprint R3.4 Part II prose leg names (DEFENSE_PEER_REVIEW.md Part II
+    # preamble): each resolves through _PART2_LEG_DEFAULTS / --leg-spec to
+    # a (learner, experiment config, ladder rung) triple so one dispatch
+    # carries checkpoints from MULTIPLE experiments (Run-4 + Run-5 + DQN).
+    "direct_mcs_rl",
+    "dqn",
+    "full_ppo_zt_la_9d",
+    "full_ppo_zt_la_fch",
 )
 _PPO_CONTROLLERS: frozenset[str] = frozenset({"residual_lut_fixed", "full_ppo_zt_la"})
+
+#: Sprint R3.4 -- Part II leg aliases: prose leg name -> (learner, experiment
+#: config filename relative to the --config directory, ladder rung). The
+#: defaults pin the Part II preamble reading verbatim:
+#:   * ``direct_mcs_rl``      -- "the LOLLA-style contrast already in the
+#:     repo": Run-4's residual_lut_fixed rung (wide authority, frozen duals).
+#:   * ``dqn``                -- the f_ch DQN rung; dqn_run5.yaml pins this
+#:     pairing explicitly ('R3.4 prose: "dqn" vs "full_ppo_zt_la_fch"').
+#:   * ``full_ppo_zt_la_9d``  -- Run-4's full rung (no f_ch observation).
+#:   * ``full_ppo_zt_la_fch`` -- Run-5's full rung (f_ch observation).
+#: Every resolved triple is stamped into the payload meta
+#: (``meta.rl_kpis.part2_legs``) so Table IV provenance is explicit; re-pin
+#: at dispatch with ``--leg-spec LEG=LEARNER:CONFIG:RUNG`` (adjudication
+#: surface -- record any re-pin in RL_OPTIMIZATION.md).
+_PART2_LEG_DEFAULTS: dict[str, tuple[str, str, str]] = {
+    "direct_mcs_rl": ("ppo", "ppo_zt_la_run4.yaml", "residual_lut_fixed"),
+    "dqn": ("dqn", "dqn_run5.yaml", "dqn_zt_la_fch"),
+    "full_ppo_zt_la_9d": ("ppo", "ppo_zt_la_run4.yaml", "full_ppo_zt_la"),
+    "full_ppo_zt_la_fch": ("ppo", "ppo_zt_la_run5.yaml", "full_ppo_zt_la"),
+}
+_LEG_LEARNERS: frozenset[str] = frozenset({"ppo", "dqn"})
 _DEFAULT_CONTROLLERS: tuple[str, ...] = (
     "nominal_no_defense",
     "hard_guard",
@@ -814,14 +843,159 @@ def _ppo_checkpoint_path(experiment_name: str, variant: str) -> Path:
     )
 
 
+@dataclass(frozen=True)
+class _LegSpec:
+    """One resolved Part-II leg alias: where its policy actually lives."""
+
+    leg: str
+    learner: str  # "ppo" | "dqn"
+    config_path: Path
+    rung: str
+
+    def provenance(self, checkpoint: Path, env_yaml: Path, reward_yaml: Path) -> dict[str, Any]:
+        return {
+            "learner": self.learner,
+            "config": str(self.config_path),
+            "rung": self.rung,
+            "checkpoint": str(checkpoint),
+            "env_config": env_yaml.name,
+            "reward_config": reward_yaml.name,
+        }
+
+
+def _parse_leg_specs(
+    overrides: Sequence[str],
+    *,
+    config_dir: Path,
+) -> dict[str, _LegSpec]:
+    """Merge ``--leg-spec LEG=LEARNER:CONFIG:RUNG`` overrides over the defaults."""
+    specs: dict[str, _LegSpec] = {
+        leg: _LegSpec(leg, learner, (config_dir / cfg).resolve(), rung)
+        for leg, (learner, cfg, rung) in _PART2_LEG_DEFAULTS.items()
+    }
+    for raw in overrides:
+        head, sep, tail = raw.partition("=")
+        parts = tail.split(":")
+        if not sep or len(parts) != 3:
+            raise DriverError(
+                f"--leg-spec {raw!r}: expected LEG=LEARNER:CONFIG:RUNG "
+                "(e.g. dqn=dqn:dqn_run5.yaml:dqn_zt_la)"
+            )
+        leg, (learner, cfg, rung) = head.strip(), [p.strip() for p in parts]
+        if leg not in _PART2_LEG_DEFAULTS:
+            raise DriverError(
+                f"--leg-spec {raw!r}: {leg!r} is not a Part-II alias leg; "
+                f"re-pinnable legs: {sorted(_PART2_LEG_DEFAULTS)!r}"
+            )
+        if learner not in _LEG_LEARNERS:
+            raise DriverError(
+                f"--leg-spec {raw!r}: learner must be one of {sorted(_LEG_LEARNERS)!r}"
+            )
+        if not cfg or not rung:
+            raise DriverError(f"--leg-spec {raw!r}: empty CONFIG or RUNG")
+        cfg_path = Path(cfg)
+        if not cfg_path.is_absolute():
+            cfg_path = (config_dir / cfg_path).resolve()
+        specs[leg] = _LegSpec(leg, learner, cfg_path, rung)
+    return specs
+
+
+def _dqn_checkpoint_path(root: Path, experiment_name: str, variant: str) -> Path:
+    """Frozen DQN best checkpoint; mirrors the 05b naming contract exactly
+    (``src/ppo_zt_la/dqn.py``: ``{cfg.name}__{variant}__seed{seed}`` under
+    ``<root>/<variant>/``)."""
+    return root / variant / f"{experiment_name}__{variant}__seed0.pt"
+
+
+def _resolve_part2_leg(
+    spec: _LegSpec,
+    *,
+    rue_params: RUEParams,
+    dqn_checkpoint_root: Path,
+) -> tuple[_ControllerBundle, dict[str, Any]]:
+    """Resolve one Part-II alias leg to a runnable bundle + provenance dict.
+
+    The leg's env / reward YAMLs come from ITS OWN experiment config's
+    ladder rung (extends-resolved), never from the ``--config`` experiment
+    -- the whole point of the alias table is that one dispatch carries the
+    Run-4, Run-5, and DQN surfaces simultaneously, each under its own
+    pinned env/reward pair.
+    """
+    from ppo_zt_la.env import load_env_config
+    from ppo_zt_la.reward import ZTReward, load_reward_weights
+
+    if not spec.config_path.is_file():
+        raise DriverError(f"leg {spec.leg!r}: experiment config not found: {spec.config_path}")
+    leg_config_dir = spec.config_path.parent
+
+    if spec.learner == "dqn":
+        from ppo_zt_la.dqn import DQNConfigError, load_dqn_config
+        from ppo_zt_la.policy_runtime import FrozenDQNPolicy
+
+        try:
+            leg_cfg = load_dqn_config(spec.config_path)
+        except DQNConfigError as exc:
+            raise DriverError(f"leg {spec.leg!r}: {spec.config_path}: {exc}") from exc
+        rungs = {rung.name: rung for rung in leg_cfg.ladder}
+        rung = rungs.get(spec.rung)
+        if rung is None:
+            raise DriverError(
+                f"leg {spec.leg!r}: rung {spec.rung!r} not in {spec.config_path.name} "
+                f"ladder; registered: {sorted(rungs)!r}"
+            )
+        ckpt = _dqn_checkpoint_path(dqn_checkpoint_root, leg_cfg.name, spec.rung)
+        if not ckpt.is_file():
+            raise DriverError(
+                f"DQN checkpoint not found for leg {spec.leg!r}: {ckpt}\n"
+                "  Train it first (scripts/05b_train_dqn.py)."
+            )
+        env_yaml = leg_config_dir / rung.env_config
+        reward_yaml = leg_config_dir / rung.reward_config
+        policy: Any = FrozenDQNPolicy(ckpt)
+    else:
+        from ppo_zt_la.policy_runtime import FrozenPolicy
+        from ppo_zt_la.train import PPOConfigError, load_ppo_config
+
+        try:
+            leg_cfg = load_ppo_config(spec.config_path)
+        except PPOConfigError as exc:
+            raise DriverError(f"leg {spec.leg!r}: {spec.config_path}: {exc}") from exc
+        rungs = {rung.name: rung for rung in leg_cfg.ladder}
+        rung = rungs.get(spec.rung)
+        if rung is None:
+            raise DriverError(
+                f"leg {spec.leg!r}: rung {spec.rung!r} not in {spec.config_path.name} "
+                f"ladder; registered: {sorted(rungs)!r}"
+            )
+        ckpt = _ppo_checkpoint_path(leg_cfg.name, spec.rung)
+        if not ckpt.is_file():
+            raise DriverError(
+                f"PPO checkpoint not found for leg {spec.leg!r}: {ckpt}\n"
+                "  Train it first (scripts/05_train_ppo_zt_la.py)."
+            )
+        env_yaml = leg_config_dir / ((getattr(rung, "env_config", None)) or "env.yaml")
+        reward_yaml = leg_config_dir / (
+            (getattr(rung, "reward_config", None)) or "reward_weights.yaml"
+        )
+        policy = FrozenPolicy(ckpt)
+
+    env_config = load_env_config(env_yaml)
+    weights = load_reward_weights(reward_yaml)
+    reward = ZTReward(weights, rue_params)
+    bundle = _ControllerBundle(spec.leg, True, policy, env_config, reward, rue_params)
+    return bundle, spec.provenance(ckpt, env_yaml, reward_yaml)
+
+
 def _resolve_controllers(
     controllers: Sequence[str],
     *,
     config_dir: Path,
     ppo_cfg: Any,
     rue_params: RUEParams,
-) -> list[_ControllerBundle]:
-    """Load env/reward config and frozen policy for each requested PPO rung.
+    leg_specs: Mapping[str, _LegSpec] | None = None,
+    dqn_checkpoint_root: Path | None = None,
+) -> tuple[list[_ControllerBundle], dict[str, Any]]:
+    """Load env/reward config and frozen policy for each requested leg.
 
     ``ppo_cfg`` is the validated ``PPOExperimentConfig`` (extends-resolved
     by ``load_ppo_config``), so leaf configs such as
@@ -829,16 +1003,41 @@ def _resolve_controllers(
     reward pins instead of silently falling back to defaults -- the
     ``full_ppo_zt_la`` rung must evaluate under its own bounded-authority
     env and ``reward_weights_full.yaml``, never the base surfaces.
+
+    Sprint R3.4: the Part-II alias legs (``_PART2_LEG_DEFAULTS`` keys)
+    resolve through ``leg_specs`` to their OWN experiment config + rung +
+    checkpoint tree (Run-4 / Run-5 / DQN in one dispatch); everything the
+    resolution decided is returned in the second element for the payload
+    provenance block. Legacy registry names resolve exactly as before.
     """
     from ppo_zt_la.env import load_env_config
     from ppo_zt_la.policy_runtime import FrozenPolicy
     from ppo_zt_la.reward import ZTReward, load_reward_weights
 
+    resolved_specs = (
+        leg_specs if leg_specs is not None else _parse_leg_specs([], config_dir=config_dir)
+    )
+    dqn_root = (
+        dqn_checkpoint_root
+        if dqn_checkpoint_root is not None
+        else _REPO_ROOT / "results" / "checkpoints" / "dqn_zt_la"
+    )
+
     rungs = {rung.name: rung for rung in ppo_cfg.ladder}
     bundles: list[_ControllerBundle] = []
+    part2_provenance: dict[str, Any] = {}
     for name in controllers:
         if name not in _KNOWN_CONTROLLERS:
             raise DriverError(f"unknown controller {name!r}; known: {sorted(_KNOWN_CONTROLLERS)!r}")
+        if name in _PART2_LEG_DEFAULTS:
+            bundle, prov = _resolve_part2_leg(
+                resolved_specs[name],
+                rue_params=rue_params,
+                dqn_checkpoint_root=dqn_root,
+            )
+            bundles.append(bundle)
+            part2_provenance[name] = prov
+            continue
         if name not in _PPO_CONTROLLERS:
             bundles.append(_ControllerBundle(name, False, None, None, None, None))
             continue
@@ -856,7 +1055,7 @@ def _resolve_controllers(
         reward = ZTReward(weights, rue_params)
         policy = FrozenPolicy(ckpt)
         bundles.append(_ControllerBundle(name, True, policy, env_config, reward, rue_params))
-    return bundles
+    return bundles, part2_provenance
 
 
 # ---------------------------------------------------------------------------
@@ -864,7 +1063,12 @@ def _resolve_controllers(
 # ---------------------------------------------------------------------------
 
 
-def _resolve_tau(bundles: Sequence[_ControllerBundle], *, default: float = 0.1) -> float:
+def _resolve_tau(
+    bundles: Sequence[_ControllerBundle],
+    *,
+    default: float = 0.1,
+    preferred: str | None = None,
+) -> float:
     """URLLC BLER target for the deviation / cliff metrics.
 
     ``tau`` lives on the PPO reward weights (a single source of truth). The
@@ -873,7 +1077,17 @@ def _resolve_tau(bundles: Sequence[_ControllerBundle], *, default: float = 0.1) 
     manuscript default when no PPO rung is present. Order-independence matters:
     ``bundles[0]`` is whatever the caller passed first (often
     ``nominal_no_defense``), whose ``reward`` is ``None``.
+
+    Sprint R3.4: with mixed Part-II legs on the table (``direct_mcs_rl``
+    carries the frozen-duals ``reward_weights_fixed`` surface), first-PPO
+    order dependence is no longer safe -- ``preferred`` names the headline
+    leg (default dispatch: ``full_ppo_zt_la_fch``) whose reward is the KPI
+    threshold source when present; absent, behavior is unchanged.
     """
+    if preferred is not None:
+        for bundle in bundles:
+            if bundle.name == preferred and bundle.is_ppo and bundle.reward is not None:
+                return float(bundle.reward.weights.reward.tau)
     for bundle in bundles:
         if bundle.is_ppo and bundle.reward is not None:
             return float(bundle.reward.weights.reward.tau)
@@ -884,6 +1098,7 @@ def _resolve_kpi_thresholds(
     bundles: Sequence[_ControllerBundle],
     *,
     tau: float,
+    preferred: str | None = None,
 ) -> dict[str, float]:
     """Sprint R2.1: the K1 constraint bounds, from the reward single source.
 
@@ -893,16 +1108,29 @@ def _resolve_kpi_thresholds(
     rung, order-independent, and fall back to the pinned
     ``DualAscentConfig`` defaults when no PPO rung is dispatched (e.g. a
     ``nominal_no_defense hard_guard``-only run still reports K1).
+
+    Sprint R3.4: ``preferred`` names the headline leg whose duals section
+    is the K1 bound source when present (see :func:`_resolve_tau`) -- the
+    frozen-duals ``direct_mcs_rl`` leg must never define the table's
+    constraint bounds just because it was listed first.
     """
+
+    def _from(bundle: _ControllerBundle) -> dict[str, float]:
+        duals = bundle.reward.weights.duals
+        return {
+            "tau": float(tau),
+            "epsilon_tail": float(duals.epsilon_tail),
+            "epsilon_fr": float(duals.epsilon_fr),
+            "epsilon_osc": float(duals.epsilon_osc),
+        }
+
+    if preferred is not None:
+        for bundle in bundles:
+            if bundle.name == preferred and bundle.is_ppo and bundle.reward is not None:
+                return _from(bundle)
     for bundle in bundles:
         if bundle.is_ppo and bundle.reward is not None:
-            duals = bundle.reward.weights.duals
-            return {
-                "tau": float(tau),
-                "epsilon_tail": float(duals.epsilon_tail),
-                "epsilon_fr": float(duals.epsilon_fr),
-                "epsilon_osc": float(duals.epsilon_osc),
-            }
+            return _from(bundle)
     return {
         "tau": float(tau),
         "epsilon_tail": float(_DEFAULT_EPSILON_TAIL),
@@ -972,7 +1200,43 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--controllers",
         nargs="+",
         default=list(_DEFAULT_CONTROLLERS),
-        help="Controller legs to evaluate. Defaults to nominal / hard_guard / full_ppo_zt_la.",
+        help=(
+            "Controller legs to evaluate. Defaults to nominal / hard_guard / "
+            "full_ppo_zt_la. Sprint R3.4 Part-II alias legs (direct_mcs_rl, "
+            "dqn, full_ppo_zt_la_9d, full_ppo_zt_la_fch) resolve through "
+            "--leg-spec to their own experiment config + rung + checkpoint "
+            "tree, so one dispatch carries Run-4, Run-5, and DQN policies."
+        ),
+    )
+    parser.add_argument(
+        "--leg-spec",
+        action="append",
+        default=[],
+        metavar="LEG=LEARNER:CONFIG:RUNG",
+        help=(
+            "Re-pin a Part-II alias leg (repeatable), e.g. "
+            "dqn=dqn:dqn_run5.yaml:dqn_zt_la. CONFIG is resolved relative "
+            "to the --config directory unless absolute. Defaults pin the "
+            "DEFENSE_PEER_REVIEW.md Part II preamble reading; every "
+            "resolved triple is stamped into meta.rl_kpis.part2_legs, and "
+            "any re-pin must be recorded in RL_OPTIMIZATION.md."
+        ),
+    )
+    parser.add_argument(
+        "--dqn-checkpoint-root",
+        type=Path,
+        default=_REPO_ROOT / "results" / "checkpoints" / "dqn_zt_la",
+        help="DQN checkpoint root. Defaults to results/checkpoints/dqn_zt_la.",
+    )
+    parser.add_argument(
+        "--kpi-source-controller",
+        type=str,
+        default="full_ppo_zt_la_fch",
+        help=(
+            "Headline leg whose reward surface defines tau and the K1 "
+            "epsilon bounds when present (default full_ppo_zt_la_fch); "
+            "otherwise the first PPO leg on the table, as before."
+        ),
     )
     parser.add_argument(
         "--verifier-root",
@@ -1213,15 +1477,23 @@ def main(argv: list[str] | None = None) -> int:
     scorer = FrozenVerifierScorer(vckpt)
     theta_trust = _load_theta_trust(vcalib)
     decode_model = SigmoidDecodeModel()
-    bundles = _resolve_controllers(
+    bundles, part2_legs = _resolve_controllers(
         args.controllers,
         config_dir=config_dir,
         ppo_cfg=ppo_cfg,
         rue_params=rue_params,
+        leg_specs=_parse_leg_specs(args.leg_spec, config_dir=config_dir),
+        dqn_checkpoint_root=args.dqn_checkpoint_root,
     )
+    if part2_legs:
+        print("Part-II leg resolution (meta.rl_kpis.part2_legs):")
+        for leg, prov in part2_legs.items():
+            print(
+                f"  {leg}: {prov['learner']} | {Path(prov['config']).name}:{prov['rung']} -> {prov['checkpoint']}"
+            )
     window_len = int(ppo_cfg.split.window)
-    tau = _resolve_tau(bundles)
-    kpi_thresholds = _resolve_kpi_thresholds(bundles, tau=tau)
+    tau = _resolve_tau(bundles, preferred=args.kpi_source_controller)
+    kpi_thresholds = _resolve_kpi_thresholds(bundles, tau=tau, preferred=args.kpi_source_controller)
     # Resolve the hard-guard clamp MCS against the decode model's representable
     # floor once (the vendored SALAD table starts at MCS 3, so the argparse
     # default of 0 clamps up to the true floor rather than raising on lookup).
@@ -1395,6 +1667,8 @@ def main(argv: list[str] | None = None) -> int:
             "rl_kpis": {
                 "sprint": "R2.1",
                 "kpi_thresholds": {k: _round(v) for k, v in kpi_thresholds.items()},
+                "kpi_source_controller": args.kpi_source_controller,
+                "part2_legs": part2_legs,
                 "k7_non_fabrication": k7_totals,
             },
         },
