@@ -607,6 +607,50 @@ def test_defense_metrics_recovery_and_ceiling() -> None:
     assert ceil["min"] == pytest.approx(0.05)
 
 
+def test_recovery_resolves_six_leg_surface_without_run4_leg() -> None:
+    """Sprint R3.5 regression: on the R3.4 six-leg surface no cell
+    carries the plain ``full_ppo_zt_la`` leg -- the absolute block has
+    ``full_ppo_zt_la_fch`` / ``full_ppo_zt_la_9d`` and the ladder_choice
+    names the fch leg. The pre-R3.5 extractor hardcoded PPO_CONTROLLER
+    and returned NaN / n_cells=0 against the real 996-cell emit (the
+    V.RQ4 non_finite_value violations in the 2026-07-17 def_gate_report).
+    The fixed extractor must resolve the ladder_choice leg.
+    """
+    key, cell = _rue_cell(
+        channel="awgn",
+        family="cqi_sinr_bias",
+        verdict=da.VERDICT_PPO,
+        choice=da.PPO_FCH_CONTROLLER,
+    )
+    # Rebuild the absolute block as the six-leg surface carries it:
+    # fch + 9d legs present, Run-4 plain leg ABSENT.
+    ppo_abs = cell["absolute"].pop(da.PPO_CONTROLLER)
+    cell["absolute"][da.PPO_FCH_CONTROLLER] = ppo_abs
+    cell["absolute"][da.PPO_9D_CONTROLLER] = _abs_controller(
+        bler=0.04, p99=0.04, good=0.39, waste=0.08
+    )
+    cell["contrasts"][da.PPO_FCH_CONTROLLER] = cell["contrasts"].pop(da.PPO_CONTROLLER)
+    rec = da._ppo_goodput_recovery({key: cell})
+    assert rec["n_cells"] == 1
+    # ladder_choice (fch) leg wins the resolution: 0.40 - 0.25.
+    assert rec["min"] == pytest.approx(0.15)
+    assert rec["max"] == pytest.approx(0.15)
+
+
+def test_recovery_falls_back_to_run4_leg_name() -> None:
+    """Run-4-era surfaces (plain ``full_ppo_zt_la``, ladder_choice may
+    equal that leg) must keep working through the fallback tuple."""
+    key, cell = _rue_cell(
+        channel="awgn",
+        family="cqi_sinr_bias",
+        verdict=da.VERDICT_PPO,
+        choice=da.PPO_CONTROLLER,
+    )
+    rec = da._ppo_goodput_recovery({key: cell})
+    assert rec["n_cells"] == 1
+    assert rec["min"] == pytest.approx(0.15)
+
+
 def test_defense_metrics_notable_signatures_sorted_and_capped() -> None:
     cells: dict[str, dict[str, Any]] = {}
     for i in range(12):

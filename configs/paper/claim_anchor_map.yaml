@@ -458,46 +458,82 @@ defense_claims:
   # --- RQ3 / RQ4: per-cell hybrid-ladder verdicts (PRIMARY surface) -----------
   - claim_id: "V.RQ3.cell_verdict_ppo_dominant"
     section: "V.C"
-    prose_excerpt: "the learned residual is the non-dominated rung in 20 of the 78 stratified cells"
+    prose_excerpt: "a PPO residual rung is the non-dominated rung in 273 of the 996 stratified cells"
     anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_cell.verdict_counts.ppo_dominant"
-    expected_band: [20, 20]
+    expected_band: [273, 273]
+    notes: >-
+      RE-PINNED (Sprint R3.5 Gate 5 adjudication). The Run-4 pin (20 of
+      78) bound the Phase-8 three-leg cube. The R3.4 re-eval widens the
+      surface to 996 cells (six controllers; harq_tamper + spatial
+      families and all strengths x traffic profiles Run 4 never
+      evaluated), so the count moved for scope reasons, not drift: on
+      the matched-78 join the ladder is 22/36/20 vs Run 4's 20/36/22
+      (within two cells; RL_OPTIMIZATION.md Gate-4 record). Given the
+      f_ch null, "PPO rung" means fch/9d interchangeably; prose must
+      not attribute the wins to the f_ch features.
 
   - claim_id: "V.RQ3.cell_verdict_hard_guard_dominant"
     section: "V.C"
-    prose_excerpt: "the verifier-gated hard guard is the non-dominated rung in 36 cells"
+    prose_excerpt: "the verifier-gated hard guard is the non-dominated rung in 383 cells"
     anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_cell.verdict_counts.hard_guard_dominant"
-    expected_band: [36, 36]
+    expected_band: [383, 383]
+    notes: >-
+      RE-PINNED (Sprint R3.5): 36-of-78 -> 383-of-996 under the scope
+      expansion recorded on V.RQ3.cell_verdict_ppo_dominant.
 
   - claim_id: "V.RQ3.cell_verdict_tie"
     section: "V.C"
-    prose_excerpt: "22 cells tie and defer to the quarantine rung"
+    prose_excerpt: "322 cells tie and defer to the quarantine rung"
     anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_cell.verdict_counts.tie"
-    expected_band: [22, 22]
+    expected_band: [322, 322]
+    notes: >-
+      RE-PINNED (Sprint R3.5): 22-of-78 -> 322-of-996 under the scope
+      expansion recorded on V.RQ3.cell_verdict_ppo_dominant.
 
   - claim_id: "V.RQ3.cell_verdict_na"
     section: "V.C"
-    prose_excerpt: "no cell is unresolvable (na = 0)"
+    prose_excerpt: "the 18 na cells are the urban_canyon_multiue_mimo spatial strata, where the MIMO spatial legs are not defined for the single-panel host"
     anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_cell.verdict_counts.na"
-    expected_band: [0, 0]
+    expected_band: [18, 18]
+    notes: >-
+      RE-PINNED (Sprint R3.5): the Run-4 "no cell is unresolvable"
+      sentence is retired. The expanded cube adds the
+      urban_canyon_multiue_mimo spatial_ri / spatial_pmi strata (18
+      cells, 2 strata), which resolve na by construction; Section V.C
+      must state the reason, never hide the count.
 
   - claim_id: "V.RQ3.cell_n_cells"
     section: "V.C"
-    prose_excerpt: "78 stratified (channel x family x baseline x traffic) cells"
+    prose_excerpt: "996 stratified (channel x family x strength x baseline x traffic) cells"
     anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_cell.n_cells"
-    expected_band: [78, 78]
+    expected_band: [996, 996]
+    notes: >-
+      RE-PINNED (Sprint R3.5): the primary surface is the full R3.4
+      six-controller cube. The matched-78 Run-4 comparison lives in the
+      Gate-4 adjudication record (RL_OPTIMIZATION.md), not in this pin.
 
   - claim_id: "V.RQ3.cell_n_def_g2_passthrough"
     section: "V.C"
-    prose_excerpt: "18 cells are DEF-G2 byte-identical passthrough (delta_ZT = 0)"
+    prose_excerpt: "126 cells are DEF-G2 byte-identical passthrough (delta_ZT = 0)"
     anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_cell.n_def_g2_passthrough"
-    expected_band: [18, 18]
+    expected_band: [126, 126]
+    notes: >-
+      RE-PINNED (Sprint R3.5): 18 -> 126 under the cube expansion;
+      passthrough cells are now scattered across strata rather than
+      concentrated (see V.RQ3.strata_n_def_g2_passthrough).
 
   # --- RQ3 / RQ4: channel x family roll-up (mixed is a FINDING) ---------------
   - claim_id: "V.RQ3.strata_ppo_dominant"
     section: "V.C"
-    prose_excerpt: "the residual dominates 2 of 14 attacked channel x family strata (SALAD-hosted / AWGN)"
+    prose_excerpt: "a PPO rung uniformly dominates 1 of 30 attacked channel x family strata (awgn x spatial_pmi)"
     anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_channel_family.ppo_dominant"
-    expected_band: [2, 2]
+    expected_band: [1, 1]
+    notes: >-
+      RE-PINNED (Sprint R3.5): the strata universe widened 14 -> 30
+      (new families + channels), and uniform-dominance strata largely
+      dissolved into mixed (19 of 30) -- the baseline-conditionality
+      finding strengthens; the deployable policy remains the
+      per-(channel x family x host baseline) ladder.
 
   - claim_id: "V.RQ3.strata_hard_guard_dominant"
     section: "V.C"
@@ -513,9 +549,9 @@ defense_claims:
 
   - claim_id: "V.RQ3.strata_mixed"
     section: "V.C"
-    prose_excerpt: "4 baseline-conditional strata: the verdict splits by host baseline (olla tie, salad_cqi guard, salad residual)"
+    prose_excerpt: "19 of 30 strata are baseline-conditional (mixed): the verdict splits within the stratum and is never averaged"
     anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_channel_family.mixed"
-    expected_band: [4, 4]
+    expected_band: [19, 19]
     notes: >-
       RE-PINNED (Sprint 8.5): the pre-emit claim was "no mixed strata".
       The realized emit has 4 mixed strata, and in all 4 the verdict
@@ -529,40 +565,70 @@ defense_claims:
 
   - claim_id: "V.RQ3.strata_n_strata"
     section: "V.C"
-    prose_excerpt: "14 attacked channel x family strata"
+    prose_excerpt: "30 attacked channel x family strata"
     anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_channel_family.n_strata"
-    expected_band: [14, 14]
+    expected_band: [30, 30]
+    notes: >-
+      RE-PINNED (Sprint R3.5): 14 -> 30 under the R3.4 family/channel
+      expansion (harq_tamper, spatial_ri, spatial_pmi; UC-MU MIMO).
 
   - claim_id: "V.RQ3.strata_n_def_g2_passthrough"
     section: "V.C"
-    prose_excerpt: "3 strata are DEF-G2 passthrough across every cell"
+    prose_excerpt: "no stratum is DEF-G2 passthrough across every cell; the 126 passthrough cells scatter across strata"
     anchor_key_path: "headline_defense_findings.hybrid_ladder_verdicts_by_channel_family.n_def_g2_passthrough_strata"
-    expected_band: [3, 3]
+    expected_band: [0, 0]
+    notes: >-
+      RE-PINNED (Sprint R3.5): with strengths x traffic enumerated as
+      cells, every previously-uniform passthrough stratum gained
+      non-passthrough cells; the "3 uniform strata" sentence is retired
+      in favor of the per-cell count (V.RQ3.cell_n_def_g2_passthrough).
 
   # --- RQ4: goodput recovery + hard-guard BLER ceiling ------------------------
   - claim_id: "V.RQ4.ppo_goodput_recovery_min"
     section: "V.C"
-    prose_excerpt: "residual recovers RUEgood above the quarantine ceiling on ppo-dominant cells (lower end)"
+    prose_excerpt: "the goodput margin on ppo-dominant cells is positive on all 273 cells but ranges down to a marginal +0.002"
     anchor_key_path: "headline_defense_findings.ppo_goodput_recovery_over_hard_guard.min"
-    expected_band: [0.01, 0.05]
+    expected_band: [0.001, 0.005]
+    notes: >-
+      RE-PINNED (Sprint R3.5, 2026-07-17 re-emit with the fixed
+      extractor): realized min +0.00202289 over the 273 ppo_dominant
+      cells (was NaN from the Run-4 leg-name hardcode; supersedes the
+      Run-4-era [0.01, 0.05] pin). Strict positivity of the min is the
+      qualitative invariant behind "recovers goodput above the
+      quarantine ceiling" -- min > 0 implies every ppo_dominant cell
+      recovers -- but the lower end is near zero, so Section V.C must
+      state the range honestly (marginal +0.002 to +0.209) rather than
+      implying a uniform margin. A re-emit realizing min <= 0 breaks
+      the sentence, not just the band, and forces re-adjudication to a
+      range statement.
 
   - claim_id: "V.RQ4.ppo_goodput_recovery_max"
     section: "V.C"
     prose_excerpt: "residual recovers RUEgood up to +0.21 over hard_guard (upper end)"
     anchor_key_path: "headline_defense_findings.ppo_goodput_recovery_over_hard_guard.max"
-    expected_band: [0.18, 0.24]
+    expected_band: [0.20, 0.22]
+    notes: >-
+      RE-PINNED (Sprint R3.5, 2026-07-17 re-emit): realized max
+      +0.2086516 -- the Run-4-era "+0.21" prose figure survives the
+      Run-5 surface unchanged (rounds to +0.21). Band tightened from
+      [0.18, 0.24] to [0.20, 0.22] around the realized value per the
+      deterministic-eval precedent; a re-emit outside it forces prose
+      re-adjudication.
 
   - claim_id: "V.RQ4.hard_guard_bler_ceiling"
     section: "V.C"
-    prose_excerpt: "the quarantine rung's worst-cell empirical BLER (cdl_a x oscillatory x salad_cqi)"
+    prose_excerpt: "the quarantine rung's worst-cell empirical BLER is 0.343 on the expanded cube"
     anchor_key_path: "headline_defense_findings.hard_guard_bler_ceiling.max"
-    expected_band: [0.20, 0.30]
+    expected_band: [0.30, 0.35]
     notes: >-
-      RE-PINNED (Sprint 8.5): pins the stated worst-cell 0.256; the prose
-      drops "holds BLER to 0.00-0.11 everywhere" and reports the worst
-      cell honestly (the ladder choice in that cell remains the
-      non-dominated rung). A re-emit outside this band means Section V
-      must be re-adjudicated.
+      RE-PINNED (Sprint R3.5; supersedes the Sprint 8.5 0.256 pin over
+      [0.20, 0.30]). The R3.4 cube adds strata Run 4 never evaluated and
+      the realized worst cell is 0.34285714 (= 12/35). Empirical drift
+      on a widened cube: the band relaxes to the adjudicated claim per
+      the DEF-G5 precedent; identify the worst cell in the Section V.C
+      prose (pull it from defended_rue_metrics.json before the
+      camera-ready) exactly as the 8.5 adjudication named
+      cdl_a x oscillatory x salad_cqi.
 
   # --- RQ2: Zero-Trust CSI Verifier operating point ---------------------------
   - claim_id: "V.RQ2.verifier_far_median"

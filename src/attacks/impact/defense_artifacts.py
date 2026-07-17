@@ -357,6 +357,17 @@ RL_ABLATION_CONTROLLERS: tuple[str, ...] = (
 )
 
 RL_KPI_TABLE_SCHEMA_VERSION: str = "r24.v1"
+
+#: PPO leg-name resolution order for extractors that must work against
+#: both the R3.4 six-leg surface (fch / 9d) and Run-4-era surfaces
+#: (plain full_ppo_zt_la). Sprint R3.5: the goodput-recovery extractor
+#: resolves the defended ppo leg through this tuple after trying the
+#: cell's own ladder_choice.
+_PPO_LEG_NAMES: tuple[str, ...] = (
+    PPO_FCH_CONTROLLER,
+    PPO_9D_CONTROLLER,
+    PPO_CONTROLLER,
+)
 TABLE_RL_KPI_FILENAME_STEM: str = "table_rl_kpi"
 TABLE_RL_KPI_METRICS_FILENAME: str = "table_rl_kpi_metrics.json"
 TABLE_TRAINING_DIAG_FILENAME_STEM: str = "table_training_diagnostics"
@@ -2039,7 +2050,23 @@ def _ppo_goodput_recovery(cells: Mapping[str, Mapping[str, Any]]) -> dict[str, A
         verdict = cell.get("ladder_verdict", {})
         if str(verdict.get("verdict")) != VERDICT_PPO:
             continue
-        ppo = _absolute_mean(cell, PPO_CONTROLLER, "rue_good")
+        # The defended leg in a ppo_dominant cell is its ladder_choice
+        # (OFFLINE_DEFENSE.md Sec. 9.4). Run-4-era surfaces carry the
+        # plain full_ppo_zt_la leg; the R3.4 six-leg surface carries
+        # full_ppo_zt_la_fch / full_ppo_zt_la_9d instead, so the leg is
+        # resolved from the choice first, then across the known ppo leg
+        # names. The pre-R3.5 hardcode on PPO_CONTROLLER returned
+        # NaN / n_cells=0 against the six-leg surface -- exactly the
+        # dead value DEF-G5 inverse coverage exists to catch.
+        choice = str(verdict.get("ladder_choice", ""))
+        candidates: tuple[str, ...] = (
+            (choice, *_PPO_LEG_NAMES) if choice in _PPO_LEG_NAMES else _PPO_LEG_NAMES
+        )
+        ppo = float("nan")
+        for leg in candidates:
+            ppo = _absolute_mean(cell, leg, "rue_good")
+            if _is_finite(ppo):
+                break
         guard = _absolute_mean(cell, HARD_GUARD_CONTROLLER, "rue_good")
         if _is_finite(ppo) and _is_finite(guard):
             deltas.append(ppo - guard)
@@ -2050,9 +2077,11 @@ def _ppo_goodput_recovery(cells: Mapping[str, Mapping[str, Any]]) -> dict[str, A
         "max": _round(max(deltas)),
         "n_cells": len(deltas),
         "note": (
-            "RUEgood(full_ppo_zt_la) - RUEgood(hard_guard) mean, per "
+            "RUEgood(ladder-choice ppo leg) - RUEgood(hard_guard) mean, per "
             "ppo_dominant cell; the 'recovers goodput above the quarantine "
-            "ceiling' range (OFFLINE_DEFENSE.md Sec. 12)."
+            "ceiling' range (OFFLINE_DEFENSE.md Sec. 12). The ppo leg is the "
+            "cell's ladder_choice (full_ppo_zt_la_fch / full_ppo_zt_la_9d on "
+            "the R3.4 six-leg surface; full_ppo_zt_la on Run-4-era surfaces)."
         ),
     }
 

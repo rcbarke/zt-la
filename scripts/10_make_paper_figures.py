@@ -269,6 +269,22 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--fig-fch-delta",
+        action="store_true",
+        help=(
+            "Emit the Sprint R3.5 f_ch attribution figure: per-cell "
+            "paired deltas (full_ppo_zt_la_fch minus full_ppo_zt_la_9d) "
+            "on the three objective axes, sorted per channel with a "
+            "zero line, plus the byte-stable fig_fch_delta_metrics.json "
+            "sidecar the Sec. VI-B prose cites. Reads "
+            "results/rq3/resilient_la_metrics.json (producer: "
+            "scripts/06_eval_resilient_la.py). OPT-IN, mirroring "
+            "--fig-defense, so the frozen pipelines are untouched by "
+            "default. Combine with --skip-fig-1..4 for a delta-only "
+            "emit."
+        ),
+    )
+    parser.add_argument(
         "--fig-urllc-cdf",
         action="store_true",
         help=(
@@ -694,7 +710,7 @@ def main(argv: list[str] | None = None) -> int:
                         f"(flagged, never dropped): {rd['below_floor_strata']}"
                     )
 
-        if bool(getattr(args, "fig_fch_delta", False)):
+        if bool(args.fig_fch_delta):
             from attacks.impact.defense_artifacts import (
                 DefenseArtifactError,
                 make_fig_fch_delta,
