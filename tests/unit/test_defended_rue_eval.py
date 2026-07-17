@@ -454,3 +454,22 @@ def test_stable_seed_namespaced_and_distinct() -> None:
     assert a == b
     assert a != c
     assert 0 <= a < 2**31
+
+
+# ---------------------------------------------------------------------------
+# Sprint R3.4: ladder verdict adjudicates a prose-named ppo leg
+# ---------------------------------------------------------------------------
+
+
+def test_ladder_verdict_prose_ppo_controller() -> None:
+    controllers = {
+        "nominal_no_defense": _controller(bler=0.30, p99=0.20, rue_good=0.20, rue_waste=0.1),
+        "hard_guard": _controller(bler=0.10, p99=0.05, rue_good=0.20, rue_waste=0.1),
+        "full_ppo_zt_la_fch": _controller(bler=0.05, p99=0.02, rue_good=0.30, rue_waste=0.1),
+    }
+    v = _DRIVER.ladder_verdict(controllers, tol=0.0, ppo_controller="full_ppo_zt_la_fch")
+    assert v["verdict"] == "ppo_dominant"
+    assert v["ladder_choice"] == "full_ppo_zt_la_fch"
+    # legacy default cannot find the rung on a prose-named payload
+    legacy = _DRIVER.ladder_verdict(controllers, tol=0.0)
+    assert legacy["verdict"] == "na"

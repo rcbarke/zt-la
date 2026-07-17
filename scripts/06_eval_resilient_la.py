@@ -167,6 +167,7 @@ _KNOWN_CONTROLLERS: tuple[str, ...] = (
     # carries checkpoints from MULTIPLE experiments (Run-4 + Run-5 + DQN).
     "direct_mcs_rl",
     "dqn",
+    "dqn_vanilla",
     "full_ppo_zt_la_9d",
     "full_ppo_zt_la_fch",
 )
@@ -179,6 +180,10 @@ _PPO_CONTROLLERS: frozenset[str] = frozenset({"residual_lut_fixed", "full_ppo_zt
 #:     repo": Run-4's residual_lut_fixed rung (wide authority, frozen duals).
 #:   * ``dqn``                -- the f_ch DQN rung; dqn_run5.yaml pins this
 #:     pairing explicitly ('R3.4 prose: "dqn" vs "full_ppo_zt_la_fch"').
+#:   * ``dqn_vanilla``        -- the no-f_ch DQN rung (appendix contrast:
+#:     quantization-vs-information; NOT a Table IV column -- the artifact
+#:     builder selects its six registered legs, so this leg riding in the
+#:     same payload is additive, never displacing).
 #:   * ``full_ppo_zt_la_9d``  -- Run-4's full rung (no f_ch observation).
 #:   * ``full_ppo_zt_la_fch`` -- Run-5's full rung (f_ch observation).
 #: Every resolved triple is stamped into the payload meta
@@ -188,6 +193,7 @@ _PPO_CONTROLLERS: frozenset[str] = frozenset({"residual_lut_fixed", "full_ppo_zt
 _PART2_LEG_DEFAULTS: dict[str, tuple[str, str, str]] = {
     "direct_mcs_rl": ("ppo", "ppo_zt_la_run4.yaml", "residual_lut_fixed"),
     "dqn": ("dqn", "dqn_run5.yaml", "dqn_zt_la_fch"),
+    "dqn_vanilla": ("dqn", "dqn_run5.yaml", "dqn_zt_la"),
     "full_ppo_zt_la_9d": ("ppo", "ppo_zt_la_run4.yaml", "full_ppo_zt_la"),
     "full_ppo_zt_la_fch": ("ppo", "ppo_zt_la_run5.yaml", "full_ppo_zt_la"),
 }
@@ -1229,6 +1235,32 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="DQN checkpoint root. Defaults to results/checkpoints/dqn_zt_la.",
     )
     parser.add_argument(
+        "--emit-urllc-surface",
+        action="store_true",
+        help=(
+            "Sprint R2.3 K8 producer (surface-only mode): re-replay the "
+            "ATTACKED legs of every urllc-traffic cell for "
+            "--urllc-surface-controllers, pool the per-packet deadline "
+            "columns, and write <output>/urllc_packet_surface.json for "
+            "scripts/10 --fig-urllc-cdf. Reads the release only; NEVER "
+            "touches resilient_la_metrics.json, emit_summary.json, or the "
+            "_cells checkpoints, so a completed canonical run is preserved "
+            "byte-exactly. Roughly (n_urllc_cells / n_cells) x "
+            "(n_surface_controllers / (2 x n_controllers)) of a full eval's "
+            "replay cost."
+        ),
+    )
+    parser.add_argument(
+        "--urllc-surface-controllers",
+        nargs="+",
+        default=["nominal_no_defense", "hard_guard", "full_ppo_zt_la_fch"],
+        help=(
+            "Controller legs pooled into the K8 surface (default: the "
+            "URLLC_CDF_DEFAULT_CONTROLLERS trio). Part-II alias legs "
+            "resolve through --leg-spec as usual."
+        ),
+    )
+    parser.add_argument(
         "--kpi-source-controller",
         type=str,
         default="full_ppo_zt_la_fch",
@@ -1478,7 +1510,7 @@ def main(argv: list[str] | None = None) -> int:
     theta_trust = _load_theta_trust(vcalib)
     decode_model = SigmoidDecodeModel()
     bundles, part2_legs = _resolve_controllers(
-        args.controllers,
+        args.urllc_surface_controllers if args.emit_urllc_surface else args.controllers,
         config_dir=config_dir,
         ppo_cfg=ppo_cfg,
         rue_params=rue_params,
@@ -1545,6 +1577,73 @@ def main(argv: list[str] | None = None) -> int:
             decode_model=decode_model,
             seed=seed,
         )
+
+    # ---- Sprint R2.3 K8 producer: surface-only mode -----------------------
+    # Re-replays ONLY the attacked legs of urllc-traffic cells for the
+    # surface controllers and writes urllc_packet_surface.json. Early
+    # return: the canonical metrics/emit_summary/_cells artifacts of a
+    # completed run are never touched.
+    if args.emit_urllc_surface:
+        from attacks.impact.defense_artifacts import (
+            build_urllc_packet_surface,
+            write_urllc_packet_surface,
+        )
+
+        surface_legs: dict[str, dict[str, list[dict[str, list[bool]]]]] = {}
+        n_scoped = 0
+        for cell_key in sorted(cells):
+            stratum = cells[cell_key]["stratum"]
+            if not str(stratum.get("traffic_profile", "")).startswith("urllc"):
+                continue
+            n_scoped += 1
+            coords = cells[cell_key]["coords"]
+            legs = _iter_paired_legs_with_tier(
+                release,
+                channel=str(coords["channel"]),
+                attack=str(coords["attack"]),
+                baseline=str(coords["baseline"]),
+                tier=None,
+                null_attack="null",
+                strength_value=coords["strength_value"],
+            )
+            if args.max_scenarios_per_cell > 0:
+                legs = legs[: args.max_scenarios_per_cell]
+            channel = str(coords["channel"])
+            for seed, _null_cols, atk_cols in legs:
+                for bundle in bundles:
+                    atk_id = f"{cell_key}|seed={seed}|leg=attacked"
+                    cols = _leg_columns(bundle, atk_cols, atk_id, int(seed))
+                    surface_legs.setdefault(channel, {}).setdefault(bundle.name, []).append(
+                        {
+                            key: [bool(v) for v in np.asarray(cols[key]).tolist()]
+                            for key in ("urllc_packet_present", "urllc_deadline_met", "decoded")
+                        }
+                    )
+            if n_scoped % 50 == 0:
+                print(f"  [urllc surface] {n_scoped} urllc cells replayed...", flush=True)
+        surface = build_urllc_packet_surface(
+            surface_legs,
+            deadline_window_slots=1,
+            meta={
+                "git_commit": _git_commit_hash(),
+                "dataset_short_sha": args.dataset_short_sha,
+                "config": str(Path(args.config).resolve()),
+                "controllers": [b.name for b in bundles],
+                "part2_legs": part2_legs,
+                "scope": (
+                    "attacked legs only; urllc traffic-profile cells; all "
+                    "channels/families/strengths/baselines in the release"
+                ),
+                "n_urllc_cells_pooled": int(n_scoped),
+                "oracle_mediated": bool(scorer.oracle_mediated),
+            },
+        )
+        surface_path = write_urllc_packet_surface(surface, output_dir=output_dir)
+        print(
+            f"wrote {surface_path} (K8 per-packet surface; {n_scoped} urllc cells x "
+            f"{len(bundles)} controllers; canonical metrics artifacts untouched)"
+        )
+        return 0
 
     emitted_cells: dict[str, Any] = {}
     for cell_key in sorted(cells):

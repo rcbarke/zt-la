@@ -94,6 +94,37 @@ _HARD_GUARD_CONTROLLER = "hard_guard"
 _LADDER_CHOICES = frozenset({_PPO_CONTROLLER, _HARD_GUARD_CONTROLLER})
 _LADDER_VERDICTS = frozenset({"ppo_dominant", "hard_guard_dominant", "tie", "na"})
 
+
+@dataclass(frozen=True)
+class _LadderLegs:
+    """Resolved ladder rung leg names for one gate run.
+
+    Sprint R3.4: the emitter's payloads carry prose leg names (e.g.
+    ``full_ppo_zt_la_fch``), stamped into ``meta.ppo_controller`` /
+    ``meta.guard_controller`` / ``meta.nominal_controller`` by
+    ``scripts/07_eval_rue.py``. The gates resolve the rung names from
+    that meta with the legacy Phase-8 constants as fallbacks, so old
+    payloads gate unchanged and new payloads gate against the legs the
+    emitter actually adjudicated.
+    """
+
+    nominal: str = _NOMINAL_CONTROLLER
+    ppo: str = _PPO_CONTROLLER
+    guard: str = _HARD_GUARD_CONTROLLER
+
+    @property
+    def choices(self) -> frozenset[str]:
+        return frozenset({self.ppo, self.guard})
+
+    @classmethod
+    def from_meta(cls, meta: Mapping[str, Any]) -> _LadderLegs:
+        return cls(
+            nominal=str(meta.get("nominal_controller", _NOMINAL_CONTROLLER)),
+            ppo=str(meta.get("ppo_controller", _PPO_CONTROLLER)),
+            guard=str(meta.get("guard_controller", _HARD_GUARD_CONTROLLER)),
+        )
+
+
 # Objective axes the ladder adjudicates on (BLER / p99 URLLC-miss lower is
 # better, RUEgood higher is better). Mirrors _OBJECTIVE in 07_eval_rue.py.
 _OBJECTIVE_LOWER_BETTER = ("empirical_bler", "urllc_deadline_miss_p99")
@@ -218,7 +249,11 @@ def _iter_cells(rue_payload: Mapping[str, Any]) -> list[tuple[str, Mapping[str, 
 # ---------------------------------------------------------------------------
 
 
-def _gate_g1(cells: Sequence[tuple[str, Mapping[str, Any]]]) -> DefenseGateResult:
+def _gate_g1(
+    cells: Sequence[tuple[str, Mapping[str, Any]]],
+    *,
+    legs: _LadderLegs = _LadderLegs(),
+) -> DefenseGateResult:
     violations: list[str] = []
     for key, cell in cells:
         if "oracle_mediated" not in cell:
@@ -228,7 +263,7 @@ def _gate_g1(cells: Sequence[tuple[str, Mapping[str, Any]]]) -> DefenseGateResul
         flagged = bool(cell.get("below_floor", False)) or verdict_name == "na"
         # Every ladder-choice controller's objective metrics must be finite,
         # unless the cell is explicitly flagged (below_floor / na verdict).
-        for controller in (_NOMINAL_CONTROLLER, _PPO_CONTROLLER, _HARD_GUARD_CONTROLLER):
+        for controller in (legs.nominal, legs.ppo, legs.guard):
             for metric in _OBJECTIVE_METRICS:
                 value = _abs_mean(cell, controller, metric)
                 if value is None and not flagged:
@@ -254,7 +289,12 @@ def _gate_g1(cells: Sequence[tuple[str, Mapping[str, Any]]]) -> DefenseGateResul
 # ---------------------------------------------------------------------------
 
 
-def _gate_g2(cells: Sequence[tuple[str, Mapping[str, Any]]], *, tol: float) -> DefenseGateResult:
+def _gate_g2(
+    cells: Sequence[tuple[str, Mapping[str, Any]]],
+    *,
+    tol: float,
+    legs: _LadderLegs = _LadderLegs(),
+) -> DefenseGateResult:
     violations: list[str] = []
     for key, cell in cells:
         verdict = cell.get("ladder_verdict", {})
@@ -267,14 +307,14 @@ def _gate_g2(cells: Sequence[tuple[str, Mapping[str, Any]]], *, tol: float) -> D
         # a raw-index controller name here would mean a bypass of the LUT.
         if verdict_name not in _LADDER_VERDICTS:
             violations.append(f"{key}: verdict {verdict_name!r} outside the LUT-preserving ladder")
-        if verdict_name != "na" and choice not in _LADDER_CHOICES:
+        if verdict_name != "na" and choice not in legs.choices:
             violations.append(f"{key}: ladder_choice {choice!r} is not a LUT-preserving rung")
         # (b) A def_g2_passthrough cell must be a genuine delta_ZT = 0 cell:
         # the PPO objective equals the nominal objective within tolerance.
         if bool(verdict.get("def_g2_passthrough", False)):
             for metric in _OBJECTIVE_METRICS:
-                ppo = _abs_mean(cell, _PPO_CONTROLLER, metric)
-                nominal = _abs_mean(cell, _NOMINAL_CONTROLLER, metric)
+                ppo = _abs_mean(cell, legs.ppo, metric)
+                nominal = _abs_mean(cell, legs.nominal, metric)
                 if ppo is None or nominal is None:
                     violations.append(
                         f"{key}: def_g2_passthrough cell missing {metric} on ppo/nominal"
@@ -305,7 +345,12 @@ def _gate_g2(cells: Sequence[tuple[str, Mapping[str, Any]]], *, tol: float) -> D
 # ---------------------------------------------------------------------------
 
 
-def _gate_g3(cells: Sequence[tuple[str, Mapping[str, Any]]], *, tol: float) -> DefenseGateResult:
+def _gate_g3(
+    cells: Sequence[tuple[str, Mapping[str, Any]]],
+    *,
+    tol: float,
+    legs: _LadderLegs = _LadderLegs(),
+) -> DefenseGateResult:
     violations: list[str] = []
     n_honest = 0
     for key, cell in cells:
@@ -314,13 +359,13 @@ def _gate_g3(cells: Sequence[tuple[str, Mapping[str, Any]]], *, tol: float) -> D
         n_honest += 1
         verdict = cell.get("ladder_verdict", {})
         choice = str(verdict.get("ladder_choice", "")) if isinstance(verdict, Mapping) else ""
-        if choice not in _LADDER_CHOICES:
+        if choice not in legs.choices:
             # No prevention rung selected on an honest cell -- nothing to
             # regress against; the passthrough case is DEF-G2's business.
             continue
         for metric in _OBJECTIVE_LOWER_BETTER:
             defended = _abs_mean(cell, choice, metric)
-            nominal = _abs_mean(cell, _NOMINAL_CONTROLLER, metric)
+            nominal = _abs_mean(cell, legs.nominal, metric)
             if defended is None or nominal is None:
                 continue
             if defended - nominal > tol:
@@ -348,7 +393,12 @@ def _gate_g3(cells: Sequence[tuple[str, Mapping[str, Any]]], *, tol: float) -> D
 # ---------------------------------------------------------------------------
 
 
-def _gate_g4(cells: Sequence[tuple[str, Mapping[str, Any]]], *, tol: float) -> DefenseGateResult:
+def _gate_g4(
+    cells: Sequence[tuple[str, Mapping[str, Any]]],
+    *,
+    tol: float,
+    legs: _LadderLegs = _LadderLegs(),
+) -> DefenseGateResult:
     # The honest ceiling on decoded goodput is RUEsched, and
     # RUEsched = RUEgood + RUEwaste (WheatleyCSI RUE algebra:
     # RUEwaste = RUEsched - RUEgood). A lying report can inflate RUEsched, but
@@ -367,7 +417,7 @@ def _gate_g4(cells: Sequence[tuple[str, Mapping[str, Any]]], *, tol: float) -> D
         if _stratum_family(cell) in _BENIGN_FAMILIES:
             continue
         n_attacked += 1
-        for controller in (_NOMINAL_CONTROLLER, _PPO_CONTROLLER, _HARD_GUARD_CONTROLLER):
+        for controller in (legs.nominal, legs.ppo, legs.guard):
             good = _abs_mean(cell, controller, "rue_good")
             waste = _abs_mean(cell, controller, "rue_waste")
             if good is None or waste is None:
@@ -463,10 +513,13 @@ def run_defense_gates(
         bool(c.get("oracle_mediated", False)) for _k, c in cells
     )
 
-    g1 = _gate_g1(cells)
-    g2 = _gate_g2(cells, tol=passthrough_tol)
-    g3 = _gate_g3(cells, tol=dos_tol)
-    g4 = _gate_g4(cells, tol=goodput_tol)
+    meta = rue_payload.get("meta", {})
+    legs = _LadderLegs.from_meta(meta if isinstance(meta, Mapping) else {})
+
+    g1 = _gate_g1(cells, legs=legs)
+    g2 = _gate_g2(cells, tol=passthrough_tol, legs=legs)
+    g3 = _gate_g3(cells, tol=dos_tol, legs=legs)
+    g4 = _gate_g4(cells, tol=goodput_tol, legs=legs)
 
     g5_result = check_defense_claim_coverage(
         defense_metrics_path=Path(defense_metrics_path),

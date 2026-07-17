@@ -467,6 +467,8 @@ def defended_rue_cell(
     nominal_controller: str = _NOMINAL_CONTROLLER,
     dominance_tol: float = 0.0,
     precision: int = _METRIC_PRECISION,
+    ppo_controller: str = _PPO_CONTROLLER,
+    guard_controller: str = _HARD_GUARD_CONTROLLER,
 ) -> dict[str, Any]:
     """Build one Sprint 8.2 defended-RUE cell from a Sprint 8.1 source cell.
 
@@ -526,7 +528,13 @@ def defended_rue_cell(
             ),
         }
 
-    verdict = ladder_verdict(controllers, tol=float(dominance_tol))
+    verdict = ladder_verdict(
+        controllers,
+        tol=float(dominance_tol),
+        ppo_controller=ppo_controller,
+        guard_controller=guard_controller,
+        nominal_controller=nominal_controller,
+    )
 
     return {
         "stratum": dict(source_cell.get("stratum", {})),
@@ -629,6 +637,24 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Defended controllers to contrast vs nominal. Defaults to hard_guard full_ppo_zt_la.",
     )
     parser.add_argument(
+        "--ppo-controller",
+        type=str,
+        default=_PPO_CONTROLLER,
+        help=(
+            "Leg name of the learned-residual rung the per-cell ladder verdict "
+            "adjudicates (default full_ppo_zt_la, the Phase-8 payload name; "
+            "Sprint R3.4 prose-named payloads pass full_ppo_zt_la_fch). "
+            "Stamped into meta.ppo_controller so the DEF gates resolve the "
+            "same rung."
+        ),
+    )
+    parser.add_argument(
+        "--guard-controller",
+        type=str,
+        default=_HARD_GUARD_CONTROLLER,
+        help="Leg name of the quarantine rung (default hard_guard); stamped into meta.",
+    )
+    parser.add_argument(
         "--dominance-tol",
         type=float,
         default=0.0,
@@ -726,6 +752,8 @@ def main(argv: list[str] | None = None) -> int:
             defended_controllers=args.defended_controllers,
             nominal_controller=args.nominal_controller,
             dominance_tol=float(args.dominance_tol),
+            ppo_controller=args.ppo_controller,
+            guard_controller=args.guard_controller,
         )
         any_oracle = any_oracle or bool(cell["oracle_mediated"])
         emitted_cells[cell_key] = cell
@@ -741,6 +769,8 @@ def main(argv: list[str] | None = None) -> int:
             "source": str(args.source),
             "source_sprint": str(source_meta.get("sprint", "unknown")),
             "nominal_controller": args.nominal_controller,
+            "ppo_controller": args.ppo_controller,
+            "guard_controller": args.guard_controller,
             "defended_controllers": list(args.defended_controllers),
             "dominance_tol": _round(float(args.dominance_tol)),
             "objective": [m for m, _d in _OBJECTIVE],

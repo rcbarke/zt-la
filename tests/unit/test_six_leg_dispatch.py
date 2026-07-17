@@ -133,12 +133,20 @@ def test_frozen_dqn_policy_missing_checkpoint_fails_loud(tmp_path: Path) -> None
 
 def test_leg_spec_defaults_pin_part2_reading(tmp_path: Path) -> None:
     specs = _DRIVER._parse_leg_specs([], config_dir=tmp_path)
-    assert set(specs) == {"direct_mcs_rl", "dqn", "full_ppo_zt_la_9d", "full_ppo_zt_la_fch"}
+    assert set(specs) == {
+        "direct_mcs_rl",
+        "dqn",
+        "dqn_vanilla",
+        "full_ppo_zt_la_9d",
+        "full_ppo_zt_la_fch",
+    }
     assert specs["direct_mcs_rl"].learner == "ppo"
     assert specs["direct_mcs_rl"].rung == "residual_lut_fixed"
     assert specs["direct_mcs_rl"].config_path.name == "ppo_zt_la_run4.yaml"
     assert specs["dqn"].learner == "dqn"
     assert specs["dqn"].rung == "dqn_zt_la_fch"
+    assert specs["dqn_vanilla"].learner == "dqn"
+    assert specs["dqn_vanilla"].rung == "dqn_zt_la"
     assert specs["full_ppo_zt_la_9d"].config_path.name == "ppo_zt_la_run4.yaml"
     assert specs["full_ppo_zt_la_fch"].config_path.name == "ppo_zt_la_run5.yaml"
 
@@ -227,6 +235,11 @@ def _fake_experiment_tree(tmp_path: Path) -> tuple[Path, Path, Path]:
         dqn_root / "dqn_zt_la_fch" / "dqn_run5__dqn_zt_la_fch__seed0.pt",
         obs_dim=_OBS_DIM_FCH,
         variant="dqn_zt_la_fch",
+    )
+    _write_dqn_checkpoint(
+        dqn_root / "dqn_zt_la" / "dqn_run5__dqn_zt_la__seed0.pt",
+        obs_dim=_OBS_DIM_9D,
+        variant="dqn_zt_la",
     )
 
     # loaders keyed by config filename; env/reward loads return sentinels
@@ -370,6 +383,41 @@ def _bundle(name: str, tau: float | None) -> SimpleNamespace:
     return SimpleNamespace(name=name, is_ppo=reward is not None, reward=reward)
 
 
+_SEVEN = (
+    "nominal_no_defense",
+    "hard_guard",
+    "direct_mcs_rl",
+    "dqn",
+    "dqn_vanilla",
+    "full_ppo_zt_la_9d",
+    "full_ppo_zt_la_fch",
+)
+
+
+def test_resolve_controllers_seven_legs_one_dispatch(six_leg_env) -> None:
+    """Both DQN rungs ride one dispatch as distinct legs (no artifact split)."""
+    cfg_dir, dqn_root, run5 = six_leg_env
+    bundles, prov = _DRIVER._resolve_controllers(
+        list(_SEVEN),
+        config_dir=cfg_dir,
+        ppo_cfg=run5,
+        rue_params=None,
+        leg_specs=_DRIVER._parse_leg_specs([], config_dir=cfg_dir),
+        dqn_checkpoint_root=dqn_root,
+    )
+    assert [b.name for b in bundles] == list(_SEVEN)
+    assert "dqn_run5__dqn_zt_la_fch" in prov["dqn"]["checkpoint"]
+    assert "dqn_run5__dqn_zt_la__seed0" in prov["dqn_vanilla"]["checkpoint"]
+    assert prov["dqn"]["checkpoint"] != prov["dqn_vanilla"]["checkpoint"]
+    by_name = {b.name: b for b in bundles}
+    # each DQN leg carries its own rung's env pin and obs width
+    assert by_name["dqn"].env_config.env_yaml == "env_fch.yaml"
+    assert by_name["dqn_vanilla"].env_config.env_yaml == "env.yaml"
+    assert by_name["dqn"].policy.obs_dim == _OBS_DIM_FCH
+    assert by_name["dqn_vanilla"].policy.obs_dim == _OBS_DIM_9D
+    assert isinstance(by_name["dqn_vanilla"].policy, FrozenDQNPolicy)
+
+
 def test_kpi_preference_beats_list_order() -> None:
     bundles = [
         _bundle("nominal_no_defense", None),
@@ -385,3 +433,50 @@ def test_kpi_preference_absent_falls_back_to_first_ppo() -> None:
     bundles = [_bundle("nominal_no_defense", None), _bundle("direct_mcs_rl", 0.2)]
     assert _DRIVER._resolve_tau(bundles, preferred="full_ppo_zt_la_fch") == pytest.approx(0.2)
     assert _DRIVER._resolve_tau(bundles) == pytest.approx(0.2)  # legacy unchanged
+
+
+# ---------------------------------------------------------------------------
+# Sprint R2.3 wiring: surface-mode collector feeds the pure K8 builder
+# ---------------------------------------------------------------------------
+
+
+def test_urllc_surface_collector_shape_feeds_builder() -> None:
+    """The 06 collector's per-leg dict satisfies build_urllc_packet_surface."""
+    from attacks.impact.defense_artifacts import build_urllc_packet_surface
+
+    leg = {
+        "urllc_packet_present": [True, False, True, True],
+        "urllc_deadline_met": [True, False, False, True],
+        "decoded": [True, True, False, True],
+    }
+    surface = build_urllc_packet_surface(
+        {"tdl_c": {"full_ppo_zt_la_fch": [leg, leg]}}, deadline_window_slots=1
+    )
+    block = surface["packets"]["tdl_c"]["full_ppo_zt_la_fch"]
+    assert block["n_packets"] == 6  # 3 packets per leg x 2 legs
+    assert block["n_met"] + block["n_missed"] + block["n_censored"] == 6
+    assert len(block["slack_slots"]) == 6
+    assert surface["meta"]["kpi"] == "K8"
+
+
+def test_surface_mode_cli_flags_parse() -> None:
+    argv = [
+        "--manifest",
+        "m.json",
+        "--dataset-short-sha",
+        "x",
+        "--emit-urllc-surface",
+        "--urllc-surface-controllers",
+        "nominal_no_defense",
+        "dqn_vanilla",
+    ]
+    args = _DRIVER._parse_args(argv)
+    assert args.emit_urllc_surface is True
+    assert args.urllc_surface_controllers == ["nominal_no_defense", "dqn_vanilla"]
+    default = _DRIVER._parse_args(["--manifest", "m.json", "--dataset-short-sha", "x"])
+    assert default.emit_urllc_surface is False
+    assert default.urllc_surface_controllers == [
+        "nominal_no_defense",
+        "hard_guard",
+        "full_ppo_zt_la_fch",
+    ]

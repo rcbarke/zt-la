@@ -1,0 +1,15 @@
+\begin{table}[t]
+\centering
+\small
+\caption{Training diagnostics (Part II K5/K6). K5 is the diagonal-Gaussian policy differential entropy at the selected checkpoint (nats); epsilon-greedy learners report the exploration-schedule endpoint as the analog. K6 is the first feasible deterministic-eval iteration (convergence) and the iteration-normalized AUC of the eval-objective learning curve (stability proxy). Characterization KPIs; no pass/fail threshold.}
+\label{tab:training-diagnostics}
+\begin{tabular}{llllllllll}
+\toprule
+Learner & Run & Variant & Seed & K5 entropy (nats) & K5 analog eps\_final & K6 conv. iter & K6 AUC (LC) & Iterations & Evals \\
+\midrule
+dqn & dqn\_run5 & dqn\_zt\_la & 0 & -- & 0.050 & not converged & 0.140 & 680 & 34 \\
+dqn & dqn\_run5 & dqn\_zt\_la\_fch & 0 & -- & 0.050 & not converged & 0.138 & 1000 & 50 \\
+ppo & ppo\_zt\_la\_run5 & full\_ppo\_zt\_la & 0 & 4.246 & -- & not converged & 0.145 & 2500 & 125 \\
+\bottomrule
+\end{tabular}
+\end{table}

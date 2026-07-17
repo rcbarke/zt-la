@@ -176,10 +176,19 @@ _FIG_CONTROLLER_COLORS: dict[str, str] = {
     HARD_GUARD_CONTROLLER: "#1f77b4",
     PPO_CONTROLLER: "#d62728",
 }
+#: Paper-clean legend labels (Sprint R3.5). One concise, code-style label
+#: per leg, mirrored pairs across learners: base vs ``_fch`` for both DQN
+#: and PPO-ZT-LA. ``full_ppo_zt_la_9d`` IS the plain ``ppo_zt_la`` (the
+#: manuscript's PPO-ZT-LA under the Run-4 base observation); the legacy
+#: Phase-8 leg name maps to the same label, and the two never co-plot
+#: (legacy payloads carry no 9d leg and vice versa). The unbounded
+#: LOLLA-style contrast is labeled ``lolla_residual`` -- NOT ``ppo_zt_la``
+#: -- because the manuscript reserves PPO-ZT-LA for the bounded-authority
+#: design and the wide-authority rung is precisely its negation.
 _FIG_CONTROLLER_LABELS: dict[str, str] = {
-    NOMINAL_CONTROLLER: "nominal (no defense)",
-    HARD_GUARD_CONTROLLER: "hard guard (quarantine)",
-    PPO_CONTROLLER: "PPO-ZT-LA (learned residual)",
+    NOMINAL_CONTROLLER: "no_defense",
+    HARD_GUARD_CONTROLLER: "hard_guard",
+    PPO_CONTROLLER: "ppo_zt_la",
 }
 
 #: Figure metric rows, top to bottom. Each entry is
@@ -290,13 +299,15 @@ _URLLC_CONTROLLER_COLORS: dict[str, str] = {
     "full_ppo_zt_la_9d": "#9467bd",
     "direct_mcs_rl": "#ff7f0e",
     "dqn": "#2ca02c",
+    "dqn_vanilla": "#98df8a",
 }
 _URLLC_CONTROLLER_LABELS: dict[str, str] = {
     **_FIG_CONTROLLER_LABELS,
-    "full_ppo_zt_la_fch": "PPO-ZT-LA (f_ch residual)",
-    "full_ppo_zt_la_9d": "PPO-ZT-LA (9d, no f_ch)",
-    "direct_mcs_rl": "direct-MCS RL (LOLLA-style)",
-    "dqn": "DQN (discrete MCS)",
+    "full_ppo_zt_la_fch": "ppo_zt_la_fch",
+    "full_ppo_zt_la_9d": "ppo_zt_la",
+    "direct_mcs_rl": "lolla_residual",
+    "dqn": "dqn_zt_la_fch",
+    "dqn_vanilla": "dqn_zt_la",
 }
 _URLLC_CONTROLLER_LINESTYLES: dict[str, str] = {
     NOMINAL_CONTROLLER: ":",

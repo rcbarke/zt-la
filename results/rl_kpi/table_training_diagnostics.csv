@@ -1,0 +1,4 @@
+Learner,Run,Variant,Seed,K5 entropy (nats),K5 analog eps_final,K6 conv. iter,K6 AUC (LC),Iterations,Evals
+dqn,dqn_run5,dqn_zt_la,0,--,0.050,not converged,0.140,680,34
+dqn,dqn_run5,dqn_zt_la_fch,0,--,0.050,not converged,0.138,1000,50
+ppo,ppo_zt_la_run5,full_ppo_zt_la,0,4.246,--,not converged,0.145,2500,125

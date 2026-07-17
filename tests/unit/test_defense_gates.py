@@ -473,3 +473,48 @@ def test_oracle_mediation_from_cells_when_meta_absent(tmp_path: Path) -> None:
         enforce_bands=False,
     )
     assert report.oracle_mediated is True
+
+
+# ---------------------------------------------------------------------------
+# Sprint R3.4: prose-named ladder legs resolve from payload meta
+# ---------------------------------------------------------------------------
+
+
+def test_ladder_legs_from_meta_prose_names() -> None:
+    from validation.defense_gates import _LadderLegs
+
+    legs = _LadderLegs.from_meta(
+        {
+            "nominal_controller": "nominal_no_defense",
+            "ppo_controller": "full_ppo_zt_la_fch",
+            "guard_controller": "hard_guard",
+        }
+    )
+    assert legs.ppo == "full_ppo_zt_la_fch"
+    assert legs.choices == frozenset({"full_ppo_zt_la_fch", "hard_guard"})
+
+
+def test_ladder_legs_from_meta_defaults_to_legacy() -> None:
+    from validation.defense_gates import _LadderLegs
+
+    legs = _LadderLegs.from_meta({})
+    assert legs.ppo == "full_ppo_zt_la"
+    assert legs.choices == frozenset({"full_ppo_zt_la", "hard_guard"})
+
+
+def test_gate_g2_accepts_prose_ladder_choice() -> None:
+    from validation.defense_gates import _gate_g2, _LadderLegs
+
+    legs = _LadderLegs(ppo="full_ppo_zt_la_fch")
+    cell = {
+        "ladder_verdict": {
+            "verdict": "ppo_dominant",
+            "ladder_choice": "full_ppo_zt_la_fch",
+            "def_g2_passthrough": False,
+        }
+    }
+    result = _gate_g2([("cell_a", cell)], tol=0.0, legs=legs)
+    assert result.passed, result.violations
+    # and the same choice FAILS under legacy legs (the pre-R3.4 defect)
+    legacy = _gate_g2([("cell_a", cell)], tol=0.0)
+    assert not legacy.passed
