@@ -694,6 +694,33 @@ def main(argv: list[str] | None = None) -> int:
                         f"(flagged, never dropped): {rd['below_floor_strata']}"
                     )
 
+        if bool(getattr(args, "fig_fch_delta", False)):
+            from attacks.impact.defense_artifacts import (
+                DefenseArtifactError,
+                make_fig_fch_delta,
+            )
+
+            try:
+                rf = make_fig_fch_delta(
+                    metrics_path=_REPO_ROOT / "results" / "rq3" / "resilient_la_metrics.json",
+                    output_dir=output_dir,
+                    formats=formats,
+                )
+            except DefenseArtifactError as exc:
+                print(
+                    f"[10_make_paper_figures] f_ch delta figure failed: {exc}",
+                    file=sys.stderr,
+                )
+                return 2
+            figures_record["fig_fch_delta"] = {
+                fmt: {"filename": rf["paths"][fmt].name} for fmt in rf["paths"]
+            }
+            if not args.quiet:
+                print(
+                    f"[10_make_paper_figures] f_ch delta figure emitted "
+                    f"({rf['n_channels']} channels; sidecar {Path(rf['metrics']).name}) -> {output_dir}"
+                )
+
         if fig_urllc_cdf:
             from attacks.impact.defense_artifacts import DefenseArtifactError
 

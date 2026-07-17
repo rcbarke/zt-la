@@ -1345,6 +1345,114 @@ def _urllc_curve_summary(pooled: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def make_fig_fch_delta(
+    *,
+    metrics_path: Path,
+    output_dir: Path,
+    formats: tuple[str, ...] = ("svg", "pdf", "png"),  # canonical saver emits all three
+    base_leg: str = "full_ppo_zt_la_9d",
+    fch_leg: str = "full_ppo_zt_la_fch",
+    stem: str = "fig_fch_delta",
+) -> dict[str, Any]:
+    """Sprint R3.5: per-cell fch-minus-base paired deltas, three axes.
+
+    The f_ch attribution result is a null; a grouped bar chart hides a
+    null as invisibly-similar bars, so this figure shows the deltas
+    themselves: one panel per objective axis, per-cell paired deltas
+    sorted per channel with a zero line, so the reader sees the mass on
+    zero and the sign of every excursion. Emits a byte-stable
+    ``fig_fch_delta_metrics.json`` sidecar (median / IQR / worst per
+    channel per axis) for the prose to cite.
+    """
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    from attacks.impact.figures import (
+        configure_matplotlib_for_reproducibility,
+        save_figure_canonically,
+    )
+
+    configure_matplotlib_for_reproducibility()
+    payload = _load_defense_json(
+        Path(metrics_path),
+        required_keys=("cells", "meta"),
+        producer_hint="scripts/06_eval_resilient_la.py",
+    )
+    axes_spec = (
+        ("empirical_bler", "Empirical BLER delta"),
+        ("urllc_deadline_miss_p99", "p99 URLLC miss delta"),
+        ("rue_good", "RUE goodput delta"),
+    )
+    per_channel: dict[str, dict[str, list[float]]] = {}
+    for cell in payload["cells"].values():
+        legs = cell.get("controllers", {})
+        a, b = legs.get(base_leg), legs.get(fch_leg)
+        if not isinstance(a, Mapping) or not isinstance(b, Mapping):
+            continue
+        channel = str(cell.get("stratum", {}).get("channel", "?"))
+        for metric, _label in axes_spec:
+            va = a.get(metric, {}).get("mean")
+            vb = b.get(metric, {}).get("mean")
+            if not (
+                isinstance(va, (int | float))
+                and isinstance(vb, (int | float))
+                and math.isfinite(va)
+                and math.isfinite(vb)
+            ):
+                continue
+            per_channel.setdefault(channel, {}).setdefault(metric, []).append(float(vb - va))
+    if not per_channel:
+        raise DefenseArtifactError(
+            f"{metrics_path}: no cells carry both {base_leg!r} and {fch_leg!r}."
+        )
+
+    channels = [c for c in _CHANNEL_ORDER if c in per_channel] + sorted(
+        c for c in per_channel if c not in _CHANNEL_ORDER
+    )
+    fig, ax_row = plt.subplots(1, len(axes_spec), figsize=(12.5, 3.4), sharex=True)
+    sidecar: dict[str, Any] = {}
+    for ax, (metric, label) in zip(ax_row, axes_spec, strict=True):
+        offset = 0
+        ticks, tick_labels = [], []
+        for channel in channels:
+            deltas = sorted(per_channel[channel].get(metric, []))
+            if not deltas:
+                continue
+            xs = np.arange(len(deltas)) + offset
+            ax.plot(xs, deltas, ".", markersize=2.5, color=_urllc_controller_color(fch_leg))
+            med = float(np.median(deltas))
+            ax.hlines(med, xs[0], xs[-1], color="black", linewidth=1.2)
+            ticks.append(offset + len(deltas) / 2)
+            tick_labels.append(_channel_label(channel))
+            sidecar.setdefault(metric, {})[channel] = {
+                "n": len(deltas),
+                "median": _round(med),
+                "q1": _round(float(np.percentile(deltas, 25))),
+                "q3": _round(float(np.percentile(deltas, 75))),
+                "worst": _round(float(max(deltas, key=abs))),
+            }
+            offset += len(deltas) + 6
+        ax.axhline(0.0, color="#7f7f7f", linewidth=0.8, linestyle="--")
+        ax.set_title(label, fontsize=9)
+        ax.set_xticks(ticks)
+        ax.set_xticklabels(tick_labels, rotation=30, ha="right", fontsize=7)
+        ax.grid(True, axis="y", alpha=0.25)
+    fig.suptitle(
+        f"f_ch attribution: per-cell paired deltas ({_URLLC_CONTROLLER_LABELS.get(fch_leg, fch_leg)}"
+        f" minus {_URLLC_CONTROLLER_LABELS.get(base_leg, base_leg)}); black bar = channel median",
+        fontsize=10,
+    )
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    paths = save_figure_canonically(fig, out / stem)
+    plt.close(fig)
+    metrics_out = _write_json(
+        out / f"{stem}_metrics.json", {"deltas": sidecar, "base_leg": base_leg, "fch_leg": fch_leg}
+    )
+    return {"paths": paths, "metrics": str(metrics_out), "n_channels": len(channels)}
+
+
 def make_fig_urllc_cdf(
     *,
     urllc_source: Path,
