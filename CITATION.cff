@@ -1,0 +1,46 @@
+# This CITATION.cff is anonymized for double-blind peer review.
+# Author, affiliation, and repository-identity fields will be restored
+# upon acceptance and de-anonymization.
+cff-version: 1.2.0
+message: >-
+  If you use this software or the Wheatley-CSI dataset, please cite the
+  associated paper (currently under double-blind review; see
+  preferred-citation). Author identities are withheld pending review.
+title: "Closing the Loop: Zero-Trust Link Adaptation under Adversarial CSI"
+type: software
+authors:
+  - name: "Anonymous Authors (double-blind submission)"
+abstract: >-
+  Zero-Trust framework for trustworthy 5G NR link adaptation under
+  adversarial CSI feedback. Pairs a Mixture-of-Experts CSI verifier with
+  a PPO-Lagrangian bounded-residual controller (PPO-ZT-LA) that limits
+  MCS/rank authority when CQI/RI/PMI reports are tampered. Includes the
+  Wheatley-CSI adversarial-CSI dataset and generation pipeline built on
+  NVIDIA Sionna and Sionna RT, evaluated against OLLA, vanilla SALAD, and
+  SALAD-with-CQI baselines using URLLC tail-risk and Radio Resource
+  Utilization Efficiency (RUE) metrics.
+keywords:
+  - 5G/6G
+  - link adaptation
+  - zero-trust
+  - physical layer security
+  - adversarial CSI
+  - URLLC
+  - O-RAN
+  - reinforcement learning
+version: "1.0.0"
+date-released: "2026-07-17"
+preferred-citation:
+  type: conference-paper
+  status: submitted
+  title: >-
+    Closing the Loop: Trustworthy Link Adaptation under Adversarial CSI
+    for URLLC Zero-Trust RAN
+  authors:
+    - name: "Anonymous Authors (double-blind submission)"
+  conference:
+    name: "IEEE International Conference on Computer Communications (INFOCOM 2027)"
+  year: 2027
+  notes: >-
+    Submitted to IEEE INFOCOM 2027; under double-blind review. Citation
+    metadata will be finalized upon acceptance.
