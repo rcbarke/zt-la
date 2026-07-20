@@ -321,7 +321,3 @@ If you use this code or the Wheatley-CSI dataset, please cite the INFOCOM 2027 p
 ## License
 
 See `LICENSE`. Third-party submodules under `third_party/` retain their upstream licenses.
-
-## Acknowledgments
-
-This work was supported, in part, at Clemson University by the State of South Carolina through funding for the Battelle Savannah River Alliance Workforce Development Program. It is also funded by the National Science Foundation under Grant Numbers CNS-2202972, CNS-2318726, and CNS-2232048.
