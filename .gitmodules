@@ -10,3 +10,6 @@
 [submodule "third_party/aerial-cuda-accelerated-ran"]
 	path = third_party/aerial-cuda-accelerated-ran
 	url = https://github.com/NVIDIA/aerial-cuda-accelerated-ran
+[submodule "third_party/aerial-framework"]
+	path = third_party/aerial-framework
+	url = https://github.com/NVIDIA/aerial-framework
