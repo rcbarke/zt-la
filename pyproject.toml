@@ -15,15 +15,6 @@ description = "Trustworthy 5G NR link adaptation under adversarial CSI feedback 
 readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
-authors = [
-    { name = "Ryan Barker", email = "rcbarke@clemson.edu" },
-    { name = "Julia Boone", email = "jcboone@clemson.edu" },
-    { name = "Alireza Ebrahimi Dorcheh", email = "alireze@clemson.edu" },
-    { name = "Tolunay Seyfi", email = "tseyfi@clemson.edu" },
-    { name = "Caroline Scott", email = "cas9@clemson.edu" },
-    { name = "Joseph Boccuzzi", email = "jboccuzzi@nvidia.com" },
-    { name = "Fatemeh Afghah", email = "fafghah@clemson.edu" },
-]
 keywords = [
     "5g", "6g", "open-ran", "zero-trust",
     "link-adaptation", "olla", "salad", "csi-tampering",
