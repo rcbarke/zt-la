@@ -2,7 +2,7 @@
 
 Each sub-directory in `third_party/` is a **git submodule** — a pointer
 to a separate upstream repository at a specific commit. They are not
-files committed into the Closing the Loop repository. The pointers live
+files committed into the VIGIL repository. The pointers live
 in `.gitmodules` and the parent repo's tree.
 
 ## Directory map
@@ -19,7 +19,7 @@ in `.gitmodules` and the parent repo's tree.
 
 **On a fresh clone**, ask git to fetch submodules at clone time:
 
-    git clone --recurse-submodules <closing-the-loop URL>
+    git clone --recurse-submodules <vigil URL>
 
 **On an existing clone** that did not initialize submodules:
 
@@ -61,7 +61,7 @@ parent repo records the new SHA.
 
 - **Imports.** SALAD's source uses bare top-level imports
   (`from algos import …`, `from utils import …`), which would clobber
-  the global `sys.path` if added unconditionally. All Closing the Loop
+  the global `sys.path` if added unconditionally. All VIGIL
   code reaches SALAD through `ctl._third_party.import_salad()`, which
   injects the submodule path lazily and idempotently. No other
   submodule is imported at runtime; `sionna-rk/`,

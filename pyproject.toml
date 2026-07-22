@@ -1,5 +1,5 @@
 # =============================================================================
-# Closing the Loop — Python project configuration
+# Vigil — Python project configuration
 # =============================================================================
 
 [build-system]
@@ -10,7 +10,7 @@ build-backend = "setuptools.build_meta"
 # Project metadata
 # -----------------------------------------------------------------------------
 [project]
-name = "closing-the-loop"
+name = "vigil"
 description = "Trustworthy 5G NR link adaptation under adversarial CSI feedback (INFOCOM 2027)."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -37,9 +37,9 @@ classifiers = [
 dynamic = ["version", "dependencies"]
 
 [project.urls]
-Homepage     = "https://github.com/rcbarke/closing-the-loop"
-Issues       = "https://github.com/rcbarke/closing-the-loop/issues"
-Paper        = "https://github.com/rcbarke/closing-the-loop/tree/main/docs/paper"
+Homepage     = "https://github.com/rcbarke/vigil"
+Issues       = "https://github.com/rcbarke/vigil/issues"
+Paper        = "https://github.com/rcbarke/vigil/tree/main/docs/paper"
 
 # -----------------------------------------------------------------------------
 # Optional dependency groups
@@ -73,7 +73,7 @@ viz = [
 
 # Convenience meta-extra
 all = [
-    "closing-the-loop[dev,notebooks,viz]",
+    "vigil[dev,notebooks,viz]",
 ]
 
 # -----------------------------------------------------------------------------

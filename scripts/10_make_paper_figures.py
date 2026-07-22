@@ -316,6 +316,64 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--fig-ladder-adjudication",
+        action="store_true",
+        help=(
+            "Sprint R3.6: emit the publication-optimized manuscript Fig. 6 "
+            "(fig_ladder_adjudication): panel (a) the per-stratum ladder "
+            "adjudication map filled by the PINNED ladder_verdict and "
+            "annotated with the best learned rung's RUEgood recovery above "
+            "quarantine, panel (b) the PPO-vs-DQN learner-independence "
+            "scatter. Authored at the printed 7.16 in textwidth so the "
+            "manuscript includes it at width=\\textwidth with no rescale. "
+            "Reads the same results/rq4/defended_rue_metrics.json as "
+            "--fig-defense; the Sprint-8.4 grid is NOT modified. OPT-IN."
+        ),
+    )
+    parser.add_argument(
+        "--fig-action-class-boundary",
+        action="store_true",
+        help=(
+            "Sprint R3.6: emit the publication-optimized manuscript Fig. 7 "
+            "(fig_action_class_boundary): panel (a) the f_ch attribution "
+            "null as per-channel paired-delta forest rows, panel (b) the "
+            "per-regime URLLC deadline-miss crossing. Reads "
+            "results/rq3/resilient_la_metrics.json and "
+            "results/rq3/urllc_packet_surface.json. Supersedes "
+            "--fig-fch-delta / --fig-urllc-cdf in the manuscript; both of "
+            "those builders remain available and unmodified. OPT-IN."
+        ),
+    )
+    parser.add_argument(
+        "--compact-fch-base-leg",
+        type=str,
+        default="full_ppo_zt_la_9d",
+        help=(
+            "Base (no-f_ch) PPO leg for the Fig. 7(a) paired deltas. "
+            "Default is the Run-4 base observation residual."
+        ),
+    )
+    parser.add_argument(
+        "--compact-ppo-leg",
+        type=str,
+        default="full_ppo_zt_la_fch",
+        help=(
+            "PPO leg used for the Fig. 6(b) scatter, the Fig. 7(a) f_ch "
+            "arm, and the Fig. 7(b) miss-rate curve. Pass full_ppo_zt_la "
+            "to render a Run-4-era surface."
+        ),
+    )
+    parser.add_argument(
+        "--compact-dqn-leg",
+        type=str,
+        default="dqn",
+        help=(
+            "Discrete-learner leg for the Fig. 6(b) learner-independence "
+            "scatter. The builder fails loudly listing the legs present "
+            "when this leg is absent from every selected cell."
+        ),
+    )
+    parser.add_argument(
         "--urllc-controllers",
         type=str,
         default="nominal_no_defense,hard_guard,full_ppo_zt_la_fch",
@@ -562,6 +620,11 @@ def main(argv: list[str] | None = None) -> int:
     urllc_controllers = tuple(
         tok.strip() for tok in str(args.urllc_controllers).split(",") if tok.strip()
     )
+    fig_ladder_adj = bool(args.fig_ladder_adjudication)
+    fig_action_boundary = bool(args.fig_action_class_boundary)
+    compact_ppo_leg = str(args.compact_ppo_leg).strip()
+    compact_dqn_leg = str(args.compact_dqn_leg).strip()
+    compact_fch_base_leg = str(args.compact_fch_base_leg).strip()
 
     any_rq1_fig = not (skip_fig_1 and skip_fig_2 and skip_fig_3 and skip_fig_4)
     if any_rq1_fig and not input_dir.is_dir():
@@ -765,6 +828,73 @@ def main(argv: list[str] | None = None) -> int:
                     f"regimes={ru['regimes']}) -> {output_dir}"
                 )
 
+        if fig_ladder_adj:
+            from attacks.impact.defense_artifacts import DefenseArtifactError
+            from attacks.impact.defense_figures_compact import (
+                make_fig_ladder_adjudication,
+            )
+
+            try:
+                rl = make_fig_ladder_adjudication(
+                    defense_source=defense_source,
+                    anchor_map=urllc_anchor_map,
+                    output_dir=output_dir,
+                    formats=formats,
+                    baseline_controller=str(args.defense_baseline),
+                    strength_value=float(args.defense_strength),
+                    traffic_profile=args.defense_traffic,
+                    ppo_leg=compact_ppo_leg,
+                    dqn_leg=compact_dqn_leg,
+                )
+            except DefenseArtifactError as exc:
+                print(
+                    f"[10_make_paper_figures] ladder adjudication figure failed: {exc}",
+                    file=sys.stderr,
+                )
+                return 2
+            figures_record["fig_ladder_adjudication"] = {
+                fmt: {"filename": rl["paths"][fmt].name} for fmt in rl["paths"]
+            }
+            if not args.quiet:
+                print(
+                    f"[10_make_paper_figures] ladder adjudication figure emitted "
+                    f"({rl['n_panels']} panels, {rl['n_marks']} marks; "
+                    f"verdicts={rl['verdict_counts']}) -> {output_dir}"
+                )
+
+        if fig_action_boundary:
+            from attacks.impact.defense_artifacts import DefenseArtifactError
+            from attacks.impact.defense_figures_compact import (
+                make_fig_action_class_boundary,
+            )
+
+            try:
+                rb = make_fig_action_class_boundary(
+                    metrics_path=(_REPO_ROOT / "results" / "rq3" / "resilient_la_metrics.json"),
+                    urllc_source=urllc_source,
+                    anchor_map=urllc_anchor_map,
+                    output_dir=output_dir,
+                    formats=formats,
+                    base_leg=compact_fch_base_leg,
+                    fch_leg=compact_ppo_leg,
+                    miss_controllers=urllc_controllers,
+                )
+            except DefenseArtifactError as exc:
+                print(
+                    f"[10_make_paper_figures] action-class boundary figure failed: {exc}",
+                    file=sys.stderr,
+                )
+                return 2
+            figures_record["fig_action_class_boundary"] = {
+                fmt: {"filename": rb["paths"][fmt].name} for fmt in rb["paths"]
+            }
+            if not args.quiet:
+                print(
+                    f"[10_make_paper_figures] action-class boundary figure emitted "
+                    f"({rb['n_panels']} panels; "
+                    f"miss_rate={rb['deadline_miss_rate']}) -> {output_dir}"
+                )
+
         # Emit a non-crypto provenance manifest next to the figures.
         from attacks.impact.figures import emit_fig_metadata
 
@@ -797,6 +927,23 @@ def main(argv: list[str] | None = None) -> int:
                 "emitted from urllc_packet_surface.json; per-packet slack "
                 "pooled strictly within the regime-membership set pinned in "
                 "claim_anchor_map.yaml (urllc_cdf_regimes)."
+            )
+        if fig_ladder_adj:
+            notes.append(
+                "Sprint R3.6: fig_ladder_adjudication (manuscript Fig. 6) "
+                "emitted from defended_rue_metrics.json. Reads the pinned "
+                "ladder_verdict per stratum; never re-adjudicates. Channel "
+                "axis grouped by the urllc_cdf_regimes membership pinned in "
+                "claim_anchor_map.yaml. Authored at printed size; include at "
+                "width=\\textwidth."
+            )
+        if fig_action_boundary:
+            notes.append(
+                "Sprint R3.6: fig_action_class_boundary (manuscript Fig. 7) "
+                "emitted from resilient_la_metrics.json + "
+                "urllc_packet_surface.json. Deadline-miss rates pooled "
+                "strictly within the pinned regime membership; no metric "
+                "crosses the ladder boundary. Authored at printed size."
             )
         notes.append(
             "Sprint 11: SHA-256 crypto stamping removed from results/ "

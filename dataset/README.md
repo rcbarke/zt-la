@@ -1,6 +1,6 @@
 # `dataset/`
 
-Wheatley-CSI dataset root. Closing the Loop's offline corpus and the input every downstream phase (4 attack-impact, 5–6 verifier, 7–8 PPO-ZT-LA, 9 SRK online) trains and evaluates against. **Phase 3 produced the frozen v1 dataset, and every downstream phase — Phase 4 / Phase ASR (RQ1), Phases 5–6 (RQ2 verifier), and Phases 7–8 (RQ3–RQ5 PPO-ZT-LA defense) — has now closed against the v1.2 release archive**, so this README documents the v1.2 release and the thirteen acceptance gates that produced it.
+Wheatley-CSI dataset root. VIGIL's offline corpus and the input every downstream phase (4 attack-impact, 5–6 verifier, 7–8 PPO-ZT-LA, 9 SRK online) trains and evaluates against. **Phase 3 produced the frozen v1 dataset, and every downstream phase — Phase 4 / Phase ASR (RQ1), Phases 5–6 (RQ2 verifier), and Phases 7–8 (RQ3–RQ5 PPO-ZT-LA defense) — has now closed against the v1.2 release archive**, so this README documents the v1.2 release and the thirteen acceptance gates that produced it.
 
 > **Wheatley-CSI** — *Wireless Heterogeneous Evidence for Adversarial Trust in Link-adaptation Evaluation.*
 > The acronym is the headline contribution of the dataset: every shard records both the channel-grounded state `x_t` and the scheduler-reported state `x̂_t`, side-by-side, on the same channel realization, so the `x_t ≠ x̂_t` gap exposed by adversarial feedback can be studied as a counterfactual rather than as natural channel noise.

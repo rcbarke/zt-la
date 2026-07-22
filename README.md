@@ -1,8 +1,8 @@
-# Closing the Loop: Trustworthy Link Adaptation under Adversarial CSI
+# VIGIL: Verifying Inputs and Gating Influence for Zero-Trust Link Adaptation under Adversarial CSI
 
 Zero-Trust framework for trustworthy 5G NR link adaptation under adversarial CSI feedback. Pairs an AI-based CSI verifier with a PPO actor-critic controller (PPO-ZT-LA) that bounds MCS/rank decisions when CQI/RI/PMI reports are tampered. Evaluated on NVIDIA Sionna, Sionna RT, and the Sionna Research Kit (SRK) against OLLA, vanilla SALAD, and SALAD-with-CQI baselines using URLLC tail-risk and Radio-resource Utilization Efficiency (RUE) metrics.
 
-This repository implements the evaluation pipeline described in the INFOCOM 2027 submission *Closing the Loop: Trustworthy Link Adaptation under Adversarial CSI for URLLC Zero-Trust RAN*.
+This repository implements the evaluation pipeline described in the INFOCOM 2027 submission *VIGIL: Verifying Inputs and Gating Influence for Zero-Trust Link Adaptation under Adversarial CSI*.
 
 ---
 
@@ -20,7 +20,7 @@ This repository implements the evaluation pipeline described in the INFOCOM 2027
 | 7 | PPO-ZT-LA training (PPO-Lagrangian actor-critic over the verifier-aware Gymnasium env; LUT-preserving bounded residual; ladder rungs) | ✅ Complete |
 | 8 | Defended offline evaluation — per-stratum Pareto adjudication, defended RUE, compute envelope, §V figure/table/algorithm, DEF-G1–G5 gates | ✅ Complete |
 
-**The Closing the Loop offline scope is closed.** Phases 1–8 (RQ1–RQ5) are complete against the frozen Wheatley-CSI v1.2 release archive `dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__57942482e4f4.json` (schema 1.4, **28,695 scenarios** across two tiers and six materializer blocks, all 13 dataset acceptance gates a–m green). The Phase-4 / Phase-ASR closes ran through `validate_v1.sh --mode close-phase-4` / `--mode close-phase-asr` (G1–G11 + ASR-G1–G5); the defense close runs through the Sprint-8.5 composite
+**The VIGIL offline scope is closed.** Phases 1–8 (RQ1–RQ5) are complete against the frozen Wheatley-CSI v1.2 release archive `dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__57942482e4f4.json` (schema 1.4, **28,695 scenarios** across two tiers and six materializer blocks, all 13 dataset acceptance gates a–m green). The Phase-4 / Phase-ASR closes ran through `validate_v1.sh --mode close-phase-4` / `--mode close-phase-asr` (G1–G11 + ASR-G1–G5); the defense close runs through the Sprint-8.5 composite
 
 ```bash
 bash scripts/infra/validate_v1.sh --mode close-defense
@@ -35,7 +35,7 @@ which chains `validate_asr.sh --mode accept` (unchanged) with `validate_defense.
 ## Repository Layout
 
 ```
-closing-the-loop/
+vigil/
 ├── README.md                            # This file
 ├── DEVELOPMENT.md                       # Full phase/sprint history (auth. status of record)
 ├── OFFLINE_DEFENSE.md                   # Executed Phase 5–8 defense spec (§8.1-OUTCOME, §12 stance)
@@ -46,7 +46,7 @@ closing-the-loop/
 ├── environment.yml                      # Conda env for CUDA/Sionna stack
 │
 ├── docs/
-│   ├── architecture.md                  # Closing the Loop control-loop diagram + narrative
+│   ├── architecture.md                  # VIGIL control-loop diagram + narrative
 │   ├── architecture.svg                 # Source SVG for the §IV control-model figure
 │   ├── threat_model.md                  # Five attack classes (4 CSI + 1 HARQ) formalized
 │   ├── metrics.md                       # BLER, outage, deadline-miss, RUE; Phase 4 metric/table schemas
@@ -66,7 +66,7 @@ closing-the-loop/
 │   └── srk/                             # Reserved (online follow-on; empty by design — see FORESIGHT_ACAR_ONLINE.md)
 │
 ├── src/
-│   ├── ctl/                             # Top-level "closing the loop" package + version + third-party loader
+│   ├── ctl/                             # Top-level project package + version + third-party loader
 │   │
 │   ├── channel/                         # Stage 1: channel-grounded state x_t
 │   │   ├── sionna_models.py             # Sionna PHY: AWGN, TDL-A/C/D, CDL-A/B/C/D
