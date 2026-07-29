@@ -1,5 +1,5 @@
 # =============================================================================
-# Closing the Loop — conda alternative to the venv path
+# ZT-LA — conda alternative to the venv path
 # =============================================================================
 # The primary install path is `bash scripts/00_build_environment.sh`, which
 # uses python -m venv to create a venv named `wheatley-csi`.

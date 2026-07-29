@@ -1,5 +1,5 @@
 # =============================================================================
-# Vigil — Python project configuration
+# ZT-LA — Python project configuration
 # =============================================================================
 
 [build-system]
@@ -10,7 +10,7 @@ build-backend = "setuptools.build_meta"
 # Project metadata
 # -----------------------------------------------------------------------------
 [project]
-name = "vigil"
+name = "zt-la"
 description = "Trustworthy 5G NR link adaptation under adversarial CSI feedback (INFOCOM 2027)."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -37,9 +37,9 @@ classifiers = [
 dynamic = ["version", "dependencies"]
 
 [project.urls]
-Homepage     = "https://github.com/rcbarke/vigil"
-Issues       = "https://github.com/rcbarke/vigil/issues"
-Paper        = "https://github.com/rcbarke/vigil/tree/main/docs/paper"
+Homepage     = "https://github.com/rcbarke/zt-la"
+Issues       = "https://github.com/rcbarke/zt-la/issues"
+Paper        = "https://github.com/rcbarke/zt-la/tree/main/docs/paper"
 
 # -----------------------------------------------------------------------------
 # Optional dependency groups
@@ -73,7 +73,7 @@ viz = [
 
 # Convenience meta-extra
 all = [
-    "vigil[dev,notebooks,viz]",
+    "zt-la[dev,notebooks,viz]",
 ]
 
 # -----------------------------------------------------------------------------

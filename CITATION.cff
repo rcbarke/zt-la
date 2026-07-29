@@ -6,7 +6,7 @@ message: >-
   If you use this software or the Wheatley-CSI dataset, please cite the
   associated paper (currently under double-blind review; see
   preferred-citation). Author identities are withheld pending review.
-title: "VIGIL: Verifying Inputs and Gating Influence for Zero-Trust Link Adaptation under Adversarial CSI"
+title: "ZT-LA: Verifying Feedback Before Scheduling - Zero-Trust Link Adaptation under Adversarial CSI"
 type: software
 authors:
   - name: "Anonymous Authors (double-blind submission)"
@@ -34,7 +34,8 @@ preferred-citation:
   type: conference-paper
   status: submitted
   title: >-
-    VIGIL: Verifying Inputs and Gating Influence for Zero-Trust Link Adaptation under Adversarial CSI
+    Verifying Feedback Before Scheduling: Zero-Trust Link Adaptation under
+    Adversarial CSI
   authors:
     - name: "Anonymous Authors (double-blind submission)"
   conference:

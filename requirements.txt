@@ -1,5 +1,5 @@
 # =============================================================================
-# Closing the Loop — wheatley-csi venv production dependencies
+# ZT-LA — wheatley-csi venv production dependencies
 # =============================================================================
 # Pinned for reproducibility. Install via:
 #     bash scripts/00_build_environment.sh

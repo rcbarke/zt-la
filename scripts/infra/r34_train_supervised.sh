@@ -33,7 +33,7 @@
 # =============================================================================
 set -uo pipefail
 
-REPO="/home/ryan/closing-the-loop"
+REPO="/home/ryan/zt-la"
 WHICH="${1:-}"
 MAX_ATTEMPTS="${2:-8}"
 BAD_CORES="${BAD_CORES:-8}"

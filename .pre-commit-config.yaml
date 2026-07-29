@@ -1,5 +1,5 @@
 # =============================================================================
-# Closing the Loop — pre-commit hooks
+# ZT-LA — pre-commit hooks
 # =============================================================================
 # Install with: pre-commit install
 # Run on all files: pre-commit run --all-files

@@ -1,6 +1,6 @@
 # `src/ctl/`
 
-Top-level `ctl` package (the historical acronym is retained as the import name; the project is VIGIL). Carries the canonical project version, the pipeline stage registry, and the controlled import seam for vendored third-party source trees. Tiny by design (~170 lines total) — every other package under `src/` is independently importable through the src-layout, so `ctl` exists for project-wide metadata and the SALAD vendor-tree shim, not as a re-export hub.
+Top-level `ctl` package (the historical acronym is retained as the import name; the project is ZT-LA). Carries the canonical project version, the pipeline stage registry, and the controlled import seam for vendored third-party source trees. Tiny by design (~170 lines total) — every other package under `src/` is independently importable through the src-layout, so `ctl` exists for project-wide metadata and the SALAD vendor-tree shim, not as a re-export hub.
 
 | Module | Lines | Status | Purpose |
 |---|---|---|---|

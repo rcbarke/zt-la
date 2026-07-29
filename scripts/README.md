@@ -1,6 +1,6 @@
 # `scripts/`
 
-CLI entry points for VIGIL. Numbered to match the development phases (`DEVELOPMENT.md`) and the research questions in §VI of the paper. Implementation status as of the **Phase-8 defense close** — every offline entry point is wired and closed; only the online follow-on stub remains:
+CLI entry points for ZT-LA. Numbered to match the development phases (`DEVELOPMENT.md`) and the research questions in §VI of the paper. Implementation status as of the **Phase-8 defense close** — every offline entry point is wired and closed; only the online follow-on stub remains:
 
 | Script | Phase | RQ | Status | Purpose |
 |---|---|---|---|---|

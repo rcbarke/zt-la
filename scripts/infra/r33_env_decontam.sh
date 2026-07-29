@@ -24,7 +24,7 @@
 # =============================================================================
 set -euo pipefail
 
-REPO="/home/ryan/closing-the-loop"
+REPO="/home/ryan/zt-la"
 PYENV_TREE="${HOME}/.pyenv/versions/3.11.10"
 
 cd "${REPO}"

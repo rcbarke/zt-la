@@ -36,7 +36,7 @@
 # =============================================================================
 set -u
 
-REPO="/home/ryan/closing-the-loop"
+REPO="/home/ryan/zt-la"
 SESSION="r33"
 MANIFEST="${REPO}/dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__cd0bf4a889c0.json"
 SHA="cd0bf4a889c0"
