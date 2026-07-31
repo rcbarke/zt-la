@@ -103,7 +103,9 @@ __all__ = [
     "DEFAULT_CHANNEL_COLORS",
     "DEFAULT_CHANNEL_LABELS",
     "DEFAULT_TIER_B_CHANNELS",
+    "FIG_1_CANVAS_IN",
     "FIG_1_FILENAME_STEM",
+    "FIG_1_TYPOGRAPHY",
     "FIG_2_CHANNELS",
     "FIG_2_CSI_ATTACK_FAMILIES",
     "FIG_2_CSI_FAMILY_LABELS",
@@ -113,6 +115,7 @@ __all__ = [
     "FIG_2_URBAN_CANYON_ALLOCATOR",
     "FIG_2_X_AXIS_LABELS",
     "FIG_3_BOCCUZZI_GATE_BAND",
+    "FIG_3_CANVAS_IN",
     "FIG_3_FILENAME_STEM",
     "FIG_3_HEADLINE_STRENGTHS",
     "FIG_3_PANEL_A_CHANNELS",
@@ -122,6 +125,7 @@ __all__ = [
     "FIG_3_PANEL_C_REFERENCE_CHANNEL",
     "FIG_3_PANEL_D_CHANNEL",
     "FIG_3_PANEL_D_FAMILIES",
+    "FIG_3_TYPOGRAPHY",
     "FIG_4_ALLOCATORS",
     "FIG_4_FILENAME_STEM",
     "FIG_4_GATE_E_BAND",
@@ -130,6 +134,7 @@ __all__ = [
     "FIG_4_PANEL_D_N_UES",
     "FIG_METADATA_FILENAME",
     "FIG_PANEL_1_AXES",
+    "IEEE_COLUMN_WIDTH_IN",
     "MATPLOTLIB_HASHSALT",
     "SPRINT_10_PHASE_B_SEED",
     "FigureMetadata",
@@ -252,7 +257,7 @@ DEFAULT_ATTACK_METRIC: dict[str, str] = {
 #: universality evidence moves to Tables 1 and 3 in Phase C.
 FIG_PANEL_1_AXES: dict[str, dict[str, Any]] = {
     "a": {
-        "title": "(a) CQI/SINR bias: BLER cliff",
+        "title": "(a) over-report bias",
         "family": "cqi_sinr_bias",
         "attack": "over_report",
         "channel": "awgn",
@@ -262,11 +267,11 @@ FIG_PANEL_1_AXES: dict[str, dict[str, Any]] = {
         "metric_per_seed": "bler_per_seed",
         "strength_field": "strength_db",
         "y_label": "BLER",
-        "x_label": "report-bias strength (dB)",
+        "x_label": "bias strength (dB)",
         "source": "per_attack_metrics",
     },
     "b": {
-        "title": "(b) Oscillatory: MCS-variance jitter at fixed BLER",
+        "title": "(b) oscillatory",
         "family": "oscillatory",
         "attack": "oscillatory",
         "channel": "awgn",
@@ -279,11 +284,11 @@ FIG_PANEL_1_AXES: dict[str, dict[str, Any]] = {
         "metric_per_seed": None,
         "strength_field": "amplitude_db",
         "y_label": "MCS variance",
-        "x_label": "oscillation amplitude (dB)",
+        "x_label": "amplitude (dB)",
         "source": "per_attack_metrics",
     },
     "c": {
-        "title": "(c) HARQ tampering: OLLA recovery time",
+        "title": "(c) HARQ tampering",
         "family": "spatial_harq",
         "attack": "harq_tamper",
         "channel": "awgn",
@@ -294,12 +299,12 @@ FIG_PANEL_1_AXES: dict[str, dict[str, Any]] = {
         "metric_ci_upper": None,
         "metric_per_seed": "recovery_time_slots_per_seed",
         "strength_field": "p_flip",
-        "y_label": "recovery time (slots)",
-        "x_label": "HARQ tamper p_flip",
+        "y_label": "recovery (slots)",
+        "x_label": "tamper p_flip",
         "source": "per_attack_metrics",
     },
     "d": {
-        "title": "(d) Spatial RI inflation: multi-UE Jain collapse",
+        "title": "(d) RI inflation",
         "family": "spatial_harq",
         "attack": "ri_inflate",
         "channel": "urban_canyon_multiue_mimo",
@@ -312,8 +317,8 @@ FIG_PANEL_1_AXES: dict[str, dict[str, Any]] = {
         "metric_ci_upper": None,
         "metric_per_seed": None,
         "strength_field": "strength",
-        "y_label": "throughput Jain index",
-        "x_label": "RI inflation strength",
+        "y_label": "throughput Jain",
+        "x_label": "inflation strength",
         "source": "jain_fairness",
     },
 }
@@ -516,6 +521,38 @@ SPRINT_10_PHASE_B_SEED: int = 18
 #: future paper restructuring does not require code edits.
 FIG_1_FILENAME_STEM: str = "fig_1"
 
+#: IEEEtran single-column print width (in) both column figures are
+#: placed at in the paper. Used only in the typography derivations
+#: documented on :data:`FIG_1_TYPOGRAPHY` / :data:`FIG_3_TYPOGRAPHY`;
+#: the canvases themselves keep their native sizes so panel layout
+#: is unchanged.
+IEEE_COLUMN_WIDTH_IN: float = 3.49
+
+#: Print-legibility typography for Fig. 1 (paper Fig. 4, the
+#: controller-signature 2x2). The figure is placed at \columnwidth
+#: (3.49 in); with the 7.6 in canvas the print scale is
+#: 3.49 / 7.6 ~= 0.459, so the sizes below render on the page at:
+#: title/label 20 -> ~9.2 pt, tick/legend 18 -> ~8.3 pt,
+#: annotation 16 -> ~7.3 pt. Line weights scale identically:
+#: 2.4 pt internal ~= 1.1 pt printed (>= the 0.75 pt floor from the
+#: figure-redesign review). Values are internal (canvas) points.
+#: Locked Fig. 1 canvas (in). Approved proportions for the paper's
+#: single-column placement; changing this changes every printed
+#: font/line size derivation in :data:`FIG_1_TYPOGRAPHY` and
+#: requires a deliberate re-pin of the geometry lock test.
+FIG_1_CANVAS_IN: tuple[float, float] = (7.6, 6.4)
+
+FIG_1_TYPOGRAPHY: dict[str, float] = {
+    "title": 20.0,
+    "label": 20.0,
+    "tick": 18.0,
+    "legend": 18.0,
+    "annotation": 16.0,
+    "linewidth": 2.4,
+    "markersize": 8.0,
+    "gridwidth": 1.0,
+}
+
 #: Default file stem for the Sprint 6.1 redesign of Fig. 2 -- a
 #: 3 controllers x 4 CSI-only attack families grid where each panel
 #: plots BLER vs strength with one colored line per channel. Replaces
@@ -533,6 +570,42 @@ FIG_2_FILENAME_STEM: str = "fig_2"
 #: shared MIMO surface, vanilla-SALAD displaced HARQ surface).
 #: See :func:`make_fig_3` for the per-panel claim-to-cell map.
 FIG_3_FILENAME_STEM: str = "fig_3"
+
+#: Print-legibility typography for Fig. 3 (paper Fig. 5, the RUE
+#: 2x2). The pre-redesign 11.5 x 7.2 in canvas printed at
+#: \columnwidth with a 3.49 / 11.5 ~= 0.30 scale, rendering 8 pt
+#: internal text at ~2.4 pt on the page. The canvas is therefore
+#: reduced to :data:`FIG_3_CANVAS_IN` (print scale ~0.44) and the
+#: sizes below render at: label 19 -> ~8.3 pt, title 18 -> ~7.9 pt,
+#: numeric tick 17 -> ~7.4 pt, categorical tick / legend /
+#: annotation 15 -> ~6.5 pt. "cattick" exists because the
+#: four-channel categorical axes physically cannot hold 17 pt
+#: labels at half-column panel width; 15 pt is the collision-free
+#: ceiling measured on the real-data render. Values are internal
+#: (canvas) points.
+FIG_3_TYPOGRAPHY: dict[str, float] = {
+    "title": 18.0,
+    "label": 19.0,
+    "tick": 17.0,
+    "cattick": 15.0,
+    "legend": 15.0,
+    "annotation": 15.0,
+    "cell": 14.0,
+    "linewidth": 1.6,
+    "baredge": 0.8,
+    "gridwidth": 1.0,
+}
+
+#: Post-redesign Fig. 3 canvas (in). Chosen so the printed
+#: column-width scale is 3.49 / 8.0 ~= 0.44 (see
+#: :data:`FIG_3_TYPOGRAPHY`) while keeping the 2x2 grid; the
+#: printed float lands at ~3.0 in tall, spent from the page
+#: headroom the Fig. 1-3 front-end simplification recovers. The
+#: real-data render at 7.15 in wide showed categorical tick and
+#: title collisions; 8.0 in is the measured collision-free width.
+#: LOCKED: these are the approved paper proportions; changing them
+#: requires a deliberate re-pin of the geometry lock test.
+FIG_3_CANVAS_IN: tuple[float, float] = (8.0, 6.8)
 
 #: Phase ASR Analysis RUE-sprint headline-strength point-evaluations.
 #: Each entry is the canonical strength the paper Section VI prose
@@ -1742,8 +1815,8 @@ def _plot_fig_1_panel_per_attack(
             ys,
             color=color,
             marker=marker,
-            markersize=4.0,
-            linewidth=1.2,
+            markersize=FIG_1_TYPOGRAPHY["markersize"],
+            linewidth=FIG_1_TYPOGRAPHY["linewidth"],
             label=label,
         )
         # Prefer a bootstrap-CI ribbon when the metric exposes one
@@ -1761,10 +1834,15 @@ def _plot_fig_1_panel_per_attack(
         # zero-tick spacer.
         left_anchor = min(panel_min_strength, 0.0)
         ax.set_xlim(left_anchor, panel_max_strength + right_pad)
-    ax.set_xlabel(axes_record["x_label"], fontsize=8)
-    ax.set_ylabel(axes_record["y_label"], fontsize=9)
-    ax.set_title(axes_record["title"], fontsize=9)
-    ax.grid(True, alpha=0.3, linewidth=0.5)
+    ax.set_xlabel(axes_record["x_label"], fontsize=FIG_1_TYPOGRAPHY["label"])
+    ax.set_ylabel(axes_record["y_label"], fontsize=FIG_1_TYPOGRAPHY["label"])
+    ax.set_title(axes_record["title"], fontsize=FIG_1_TYPOGRAPHY["title"])
+    ax.tick_params(labelsize=FIG_1_TYPOGRAPHY["tick"])
+    # steps=[1, 3, 5, 10] forbids the x.5 tick grids (2.5-step on the
+    # 0-12 dB amplitude axis) whose labels collide at 18 pt.
+    ax.locator_params(axis="x", nbins=5, steps=[1, 3, 5, 10])
+    ax.locator_params(axis="y", nbins=6)
+    ax.grid(True, alpha=0.3, linewidth=FIG_1_TYPOGRAPHY["gridwidth"])
     return n_curves_attempted
 
 
@@ -1820,8 +1898,8 @@ def _plot_fig_1_panel_jain(
                 ys,
                 color=color,
                 marker=marker,
-                markersize=4.0,
-                linewidth=1.2,
+                markersize=FIG_1_TYPOGRAPHY["markersize"],
+                linewidth=FIG_1_TYPOGRAPHY["linewidth"],
                 linestyle=linestyle,
                 label=label,
             )
@@ -1829,30 +1907,36 @@ def _plot_fig_1_panel_jain(
         right_pad = max(panel_max_strength * 0.05, 0.05)
         left_anchor = min(panel_min_strength, 0.0)
         ax.set_xlim(left_anchor, panel_max_strength + right_pad)
-    ax.set_xlabel(axes_record["x_label"], fontsize=8)
-    ax.set_ylabel(axes_record["y_label"], fontsize=9)
-    ax.set_title(axes_record["title"], fontsize=9)
+    ax.set_xlabel(axes_record["x_label"], fontsize=FIG_1_TYPOGRAPHY["label"])
+    ax.set_ylabel(axes_record["y_label"], fontsize=FIG_1_TYPOGRAPHY["label"])
+    ax.set_title(axes_record["title"], fontsize=FIG_1_TYPOGRAPHY["title"])
+    ax.tick_params(labelsize=FIG_1_TYPOGRAPHY["tick"])
+    ax.locator_params(axis="x", nbins=5)
     # Jain index is bounded in [0, 1]; pin the y axis so the collapse
     # from ~1.0 to ~0.72 is visually proportional to its real range.
     ax.set_ylim(0.0, 1.05)
-    ax.grid(True, alpha=0.3, linewidth=0.5)
+    ax.grid(True, alpha=0.3, linewidth=FIG_1_TYPOGRAPHY["gridwidth"])
     # Allocator-linestyle legend, in-panel, top-right corner so it
     # does not collide with the curve collapse near the bottom. Using
     # axis fraction coordinates keeps the placement byte-stable
     # against any future x-axis range change.
+    # Lower-right placement: the Jain curves occupy the upper band
+    # (1.0 at strength 0, ~0.72-0.78 beyond), so a top-right box
+    # overlaps them at print typography sizes; the region below
+    # y ~= 0.5 is structurally empty (ylim pins 0-1.05).
     ax.text(
         0.97,
-        0.97,
+        0.06,
         "solid: PF\ndashed: round-robin",
         transform=ax.transAxes,
-        fontsize=7,
+        fontsize=FIG_1_TYPOGRAPHY["annotation"],
         ha="right",
-        va="top",
+        va="bottom",
         bbox={
             "boxstyle": "round,pad=0.25",
             "facecolor": "white",
             "edgecolor": "#888888",
-            "linewidth": 0.5,
+            "linewidth": 1.0,
             "alpha": 0.9,
         },
     )
@@ -1949,7 +2033,7 @@ def make_fig_1(
     fig, axes = plt.subplots(
         nrows=2,
         ncols=2,
-        figsize=(7.6, 6.4),
+        figsize=FIG_1_CANVAS_IN,
         sharex=False,
         sharey=False,
     )
@@ -2010,17 +2094,15 @@ def make_fig_1(
             sorted_labels,
             loc="lower center",
             ncol=min(3, len(sorted_handles)),
-            fontsize=7,
-            bbox_to_anchor=(0.5, -0.04),
+            fontsize=FIG_1_TYPOGRAPHY["legend"],
+            bbox_to_anchor=(0.5, -0.005),
             frameon=False,
         )
 
-    fig.suptitle(
-        "Fig. 1 -- Attack-success signature catalog",
-        fontsize=10,
-        y=1.00,
-    )
-    fig.tight_layout(rect=(0.0, 0.05, 1.0, 0.98))
+    # No suptitle: per the Fig. 1-3 redesign standard, the LaTeX
+    # caption supplies the figure title; internal figure titles cost
+    # print height without adding information.
+    fig.tight_layout(rect=(0.0, 0.06, 1.0, 1.0))
 
     out_stem = output_dir / FIG_1_FILENAME_STEM
     paths = save_figure_canonically(fig, out_stem, formats=formats)
@@ -2535,22 +2617,20 @@ def _render_fig_3_panel_a(
     bias_strength = FIG_3_PANEL_A_OVER_REPORT_STRENGTH
     n_bars = 0
 
-    # Acceptance band shaded first so the bars overlay it.
+    # Acceptance band shaded first so the bars overlay it. Per the
+    # Fig. 1-3 redesign standard the band explanation (Boccuzzi gate
+    # [lo, hi]) moves to the LaTeX caption; only the band itself
+    # remains in the artwork.
     lo, hi = FIG_3_BOCCUZZI_GATE_BAND
     ax.axhspan(lo, hi, color="#888888", alpha=0.15, zorder=0)
-    # The Boccuzzi annotation sits centered above the band so it
-    # does not collide with the (always-present) "X% waste" labels
-    # the over-reporting bars stack above their tops; one bar group
-    # can sit anywhere along the channel x-axis, so a band-centered
-    # label is the most robust placement.
-    ax.text(
-        (len(channels) - 1) / 2.0,
-        hi + 0.045,
-        f"Boccuzzi gate [{lo:.2f}, {hi:.2f}]  (acceptance gate (a))",
-        fontsize=7,
+    # Bar-pairing key lives in the (otherwise empty) xlabel row so it
+    # cannot collide with the legend or the "% waste" labels -- the
+    # real-data render showed a top-left in-axes note overlapping
+    # both at print typography sizes.
+    ax.set_xlabel(
+        f"null (left) | {bias_strength:.0f} dB (right)",
+        fontsize=FIG_3_TYPOGRAPHY["annotation"],
         color="#555555",
-        ha="center",
-        va="bottom",
     )
 
     x_positions = list(range(len(channels)))
@@ -2581,8 +2661,8 @@ def _render_fig_3_panel_a(
             bar_w,
             color="#2c8a3a",
             edgecolor="black",
-            linewidth=0.4,
-            label="goodput RUE" if x == 0 else None,
+            linewidth=FIG_3_TYPOGRAPHY["baredge"],
+            label="goodput" if x == 0 else None,
         )
         ax.bar(
             x - bar_w / 2,
@@ -2591,8 +2671,8 @@ def _render_fig_3_panel_a(
             bottom=float(null["rue_good_mean"]),
             color="#c44e52",
             edgecolor="black",
-            linewidth=0.4,
-            label="waste RUE" if x == 0 else None,
+            linewidth=FIG_3_TYPOGRAPHY["baredge"],
+            label="waste" if x == 0 else None,
         )
         # Attacked leg (right-of-center bar).
         ax.bar(
@@ -2601,7 +2681,7 @@ def _render_fig_3_panel_a(
             bar_w,
             color="#2c8a3a",
             edgecolor="black",
-            linewidth=0.4,
+            linewidth=FIG_3_TYPOGRAPHY["baredge"],
         )
         ax.bar(
             x + bar_w / 2,
@@ -2610,21 +2690,21 @@ def _render_fig_3_panel_a(
             bottom=float(atk["rue_good_mean"]),
             color="#c44e52",
             edgecolor="black",
-            linewidth=0.4,
+            linewidth=FIG_3_TYPOGRAPHY["baredge"],
         )
-        # Waste-share annotation above the attacked bar, hoisted to
-        # sit clear of the Boccuzzi band shading so the red text is
-        # legible regardless of where the bar top lands inside the
-        # band.
+        # Waste-share annotation directly above its attacked bar. The
+        # pre-redesign hoist to a common band-top row collides with
+        # the upper-right legend at print typography sizes; bold red
+        # on the light band shading remains legible.
         total = float(atk["rue_good_mean"]) + float(atk["rue_waste_mean"])
         share_pct = (float(atk["rue_waste_mean"]) / total * 100.0) if total > 0 else 0.0
-        label_y = max(total + 0.015, hi + 0.025)
+        label_y = total + 0.015
         ax.text(
             x + bar_w / 2,
             label_y,
-            f"{share_pct:.0f}% waste",
+            f"{share_pct:.0f}%",
             ha="center",
-            fontsize=7,
+            fontsize=FIG_3_TYPOGRAPHY["annotation"],
             color="#c44e52",
             fontweight="bold",
         )
@@ -2638,26 +2718,38 @@ def _render_fig_3_panel_a(
         "cdl_a": "CDL-A",
     }
     ax.set_xticklabels(
-        [f"{chan_labels.get(c, c)}\nnull  {bias_strength:.0f} dB" for c in channels],
-        fontsize=7.5,
+        [chan_labels.get(c, c) for c in channels],
+        fontsize=FIG_3_TYPOGRAPHY["cattick"],
     )
-    ax.set_ylabel("RUE (per Eqs. 1-3)", fontsize=8)
-    ax.set_ylim(0.0, 0.60)
+    ax.tick_params(axis="y", labelsize=FIG_3_TYPOGRAPHY["tick"])
+    # Equation reference moved to the caption per the redesign
+    # standard (no equation numbers baked into artwork).
+    ax.set_ylabel("RUE", fontsize=FIG_3_TYPOGRAPHY["label"])
+    # Headroom above the band holds only the two-row legend; the
+    # per-group "% " labels sit on their own bar tops below it.
+    ax.set_ylim(0.0, 0.70)
+    # Long claim-bearing title moved to the LaTeX caption. Kept
+    # under ~22 characters so adjacent 2x2 titles cannot touch at
+    # print typography sizes.
     ax.set_title(
-        "(a) Saturated over-report: scheduling persists, OLLA goodput collapses (100% waste on CDL-A)",
-        fontsize=9,
+        f"(a) over-report, {bias_strength:.0f} dB",
+        fontsize=FIG_3_TYPOGRAPHY["title"],
     )
-    # Legend is anchored above the bottom of the axis where neither
-    # the null nor the attacked bars reach (per-channel bar tops sit
-    # at 0.31-0.41 and the attacked OLLA goodput is 0.14-0.17), so
-    # the legend never overlaps a "X% waste" annotation.
+    # Single-row compact legend pinned to the top strip above the
+    # band (0.50): at print typography the default two-row legend
+    # box reaches down into the band and the bar-top "% " labels.
     ax.legend(
         loc="upper right",
-        bbox_to_anchor=(1.0, 0.30),
+        ncol=2,
         framealpha=0.95,
-        fontsize=7.5,
+        fontsize=FIG_3_TYPOGRAPHY["legend"],
+        handlelength=1.0,
+        handletextpad=0.4,
+        columnspacing=0.8,
+        borderpad=0.25,
+        borderaxespad=0.15,
     )
-    ax.grid(axis="y", alpha=0.25, linewidth=0.5)
+    ax.grid(axis="y", alpha=0.25, linewidth=FIG_3_TYPOGRAPHY["gridwidth"])
     return n_bars
 
 
@@ -2710,11 +2802,11 @@ def _render_fig_3_panel_b(
                 bar_w,
                 color=DEFAULT_BASELINE_COLORS.get(baseline, "#000000"),
                 edgecolor="black",
-                linewidth=0.4,
+                linewidth=FIG_3_TYPOGRAPHY["baredge"],
                 label=DEFAULT_BASELINE_LABELS.get(baseline, baseline),
             )
 
-    ax.axhline(0.0, color="black", linewidth=0.8)
+    ax.axhline(0.0, color="black", linewidth=FIG_3_TYPOGRAPHY["linewidth"])
     ax.set_xticks(list(range(len(channels))))
     chan_labels = {
         "awgn": "AWGN",
@@ -2722,15 +2814,41 @@ def _render_fig_3_panel_b(
         "tdl_d": "TDL-D",
         "cdl_a": "CDL-A",
     }
-    ax.set_xticklabels([chan_labels.get(c, c) for c in channels], fontsize=8)
-    ax.set_ylabel(r"$\Delta$ RUE$^{good}$  (null - attacked)", fontsize=8)
-    ax.set_ylim(-0.02, 0.30)
-    ax.set_title(
-        f"(b) OLLA collapses, SALAD-with-CQI bounded, vanilla SALAD immune (over_report {bias_strength:.0f} dB)",
-        fontsize=9,
+    ax.set_xticklabels(
+        [chan_labels.get(c, c) for c in channels],
+        fontsize=FIG_3_TYPOGRAPHY["cattick"],
     )
-    ax.legend(loc="upper right", framealpha=0.95, fontsize=7.5)
-    ax.grid(axis="y", alpha=0.25, linewidth=0.5)
+    ax.tick_params(axis="y", labelsize=FIG_3_TYPOGRAPHY["tick"])
+    # Paper Sec. IV-B convention: L_RUE = RUE^good_honest -
+    # RUE^good_attacked (attack loss). The pre-v29 Delta-RUE^good
+    # name is retired from the artwork; the underlying
+    # ``delta_rue_good_mean`` field is unchanged.
+    ax.set_ylabel(r"$L_{\mathrm{RUE}}$", fontsize=FIG_3_TYPOGRAPHY["label"])
+    # 0.42 headroom keeps the enlarged three-entry legend clear of
+    # the tallest OLLA bar (0.227 on CDL-A) -- at print typography
+    # the legend spans most of the panel width, so its lower edge
+    # must clear every group.
+    ax.set_ylim(-0.02, 0.42)
+    # Long claim-bearing title moved to the LaTeX caption.
+    ax.set_title(
+        "(b) controller split",
+        fontsize=FIG_3_TYPOGRAPHY["title"],
+    )
+    # Upper LEFT: the tallest bar (OLLA 0.227 on CDL-A) is in the
+    # rightmost group, so an upper-right legend overlaps it on real
+    # data; the left groups top out at ~0.107. Compact chrome keeps
+    # the box clear of every group at print typography sizes.
+    ax.legend(
+        loc="upper left",
+        framealpha=0.95,
+        fontsize=FIG_3_TYPOGRAPHY["legend"],
+        handlelength=1.0,
+        handletextpad=0.4,
+        labelspacing=0.3,
+        borderpad=0.25,
+        borderaxespad=0.15,
+    )
+    ax.grid(axis="y", alpha=0.25, linewidth=FIG_3_TYPOGRAPHY["gridwidth"])
     return n_bars
 
 
@@ -2761,10 +2879,19 @@ def _render_fig_3_panel_c(
     strength = FIG_3_HEADLINE_STRENGTHS["ri_inflate"]
     n_bars = 0
     x_positions = [0, 1, 2]
+    # Antenna-geometry / multi-UE detail moved to the LaTeX caption;
+    # long two-line tick labels are print-illegible at column width.
+    # The reference-channel token is mapped to its display form
+    # (cdl_a -> CDL-A) rather than .upper()'d, which leaked the
+    # dataset underscore into the artwork.
+    ref_display = {"cdl_a": "CDL-A"}.get(
+        FIG_3_PANEL_C_REFERENCE_CHANNEL,
+        FIG_3_PANEL_C_REFERENCE_CHANNEL.upper(),
+    )
     x_labels = [
-        f"{FIG_3_PANEL_C_REFERENCE_CHANNEL.upper()}\n(2x4 MIMO, single-UE)",
-        "urban-canyon MIMO\n(2x4, multi-UE, PF)",
-        "urban-canyon MIMO\n(2x4, multi-UE, round-robin)",
+        f"{ref_display}\nSISO",
+        "UC-MU\nPF",
+        "UC-MU\nRR",
     ]
 
     for j, baseline in enumerate(baselines):
@@ -2820,30 +2947,35 @@ def _render_fig_3_panel_c(
                 bar_w,
                 color=DEFAULT_BASELINE_COLORS.get(baseline, "#000000"),
                 edgecolor="black",
-                linewidth=0.4,
+                linewidth=FIG_3_TYPOGRAPHY["baredge"],
                 label=DEFAULT_BASELINE_LABELS.get(baseline, baseline),
             )
-            for o, s in finite:
-                ax.text(o, s + 1.5, f"{s:.0f}%", ha="center", fontsize=7)
+            # Per-bar "% " labels dropped for print: at the enlarged
+            # typography the 0.26-unit bar pitch cannot hold them
+            # without collisions, and the values are carried by the
+            # y axis, Table VII, and the Section VI prose.
             n_bars += len(finite)
 
     ax.set_xticks(x_positions)
-    ax.set_xticklabels(x_labels, fontsize=8)
-    ax.set_ylabel(r"waste share = RUE$^{waste}$ / RUE$^{sched}$  (%)", fontsize=8)
-    ax.set_ylim(0.0, 120.0)
+    ax.set_xticklabels(x_labels, fontsize=FIG_3_TYPOGRAPHY["cattick"])
+    ax.tick_params(axis="y", labelsize=FIG_3_TYPOGRAPHY["tick"])
+    # Waste-share definition moved to the caption; the axis keeps
+    # the short name only.
+    ax.set_ylabel("waste share (%)", fontsize=FIG_3_TYPOGRAPHY["label"])
+    ax.set_ylim(0.0, 105.0)
     ax.set_title(
-        "(c) RI inflation (2x4 MIMO, rank-2): PF amplifies, RR limits",
-        fontsize=9,
+        "(c) RI-inflation waste",
+        fontsize=FIG_3_TYPOGRAPHY["title"],
     )
     # Legend anchored in the gap above the round-robin column where
     # the bars top out near ~25-37% -- the upper half of the panel
     # is empty over RR, so the legend never overlaps a bar.
-    ax.legend(
-        loc="upper right",
-        framealpha=0.95,
-        fontsize=7.5,
-    )
-    ax.grid(axis="y", alpha=0.25, linewidth=0.5)
+    # No panel-local legend: the controller color key is shared
+    # figure-wide and carried once by panel (b) (one shared
+    # controller legend per multi-panel figure, per the redesign
+    # standard). A legend here overlapped the 95% PF stacks on the
+    # real-data render.
+    ax.grid(axis="y", alpha=0.25, linewidth=FIG_3_TYPOGRAPHY["gridwidth"])
     return n_bars
 
 
@@ -2889,25 +3021,43 @@ def _render_fig_3_panel_d(
 
     im = ax.imshow(M, aspect="auto", cmap="Reds", vmin=0.0, vmax=0.25)
     ax.set_xticks(list(range(len(baselines))))
+    # Short controller names: the full DEFAULT_BASELINE_LABELS forms
+    # ("SALAD-with-CQI") collide across the three columns at print
+    # width; the legend of panels (b)/(c) carries the long forms.
+    short_baseline = {
+        "olla": "OLLA",
+        "salad_cqi": "SALAD-CQI",
+        "salad": "SALAD",
+    }
     ax.set_xticklabels(
-        [DEFAULT_BASELINE_LABELS.get(b, b) for b in baselines],
-        fontsize=8,
+        [short_baseline.get(b, b) for b in baselines],
+        fontsize=FIG_3_TYPOGRAPHY["cattick"],
+        rotation=45,
+        ha="right",
+        rotation_mode="anchor",
     )
     family_titles = {
-        "over_report": "over-report (bias)",
+        "over_report": "over-report",
         "under_report": "under-report",
         "oscillatory": "oscillatory",
         "targeted_tail": "targeted-tail",
         "harq_tamper": "HARQ tamper",
     }
     ax.set_yticks(list(range(len(families))))
-    ax.set_yticklabels([family_titles.get(f, f) for f in families], fontsize=8)
-    ax.set_title(
-        f"(d) Vanilla-SALAD displaced surface ({channel.upper()} " r"$\Delta$RUE$^{good}$)",
-        fontsize=9,
+    ax.set_yticklabels(
+        [family_titles.get(f, f) for f in families],
+        fontsize=FIG_3_TYPOGRAPHY["cattick"],
     )
-    ax.set_xlabel("baseline / link-adaptation controller", fontsize=8)
-    ax.set_ylabel("attack family", fontsize=8)
+    # Short title: the metric name is carried by the colorbar label,
+    # and adjacent 2x2 titles touch above ~22 characters at print
+    # typography sizes.
+    ax.set_title(
+        f"(d) {channel.upper()} loss map",
+        fontsize=FIG_3_TYPOGRAPHY["title"],
+    )
+    # Axis titles dropped: the tick labels are self-describing and
+    # the redundant "attack family" / "controller" labels cost the
+    # inter-column gap the enlarged tick text needs.
     for i in range(len(families)):
         for j in range(len(baselines)):
             v = M[i, j]
@@ -2921,10 +3071,12 @@ def _render_fig_3_panel_d(
                 ha="center",
                 va="center",
                 color=txt_color,
-                fontsize=8,
+                fontsize=FIG_3_TYPOGRAPHY["cell"],
             )
     cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
-    cbar.set_label(r"$\Delta$ RUE$^{good}$", fontsize=8)
+    # Same L_RUE attack-loss convention as panel (b).
+    cbar.set_label(r"$L_{\mathrm{RUE}}$", fontsize=FIG_3_TYPOGRAPHY["legend"])
+    cbar.ax.tick_params(labelsize=FIG_3_TYPOGRAPHY["cell"])
     return int(len(families) * len(baselines))
 
 
@@ -2990,16 +3142,16 @@ def make_fig_3(
     rue_table = load_rue_table(input_dir / "rue_table.json")
     by_cell = rue_table["by_cell"]
 
-    fig = plt.figure(figsize=(11.5, 7.2))
+    fig = plt.figure(figsize=FIG_3_CANVAS_IN)
     gs = fig.add_gridspec(
         2,
         2,
-        hspace=0.50,
-        wspace=0.30,
-        left=0.07,
-        right=0.97,
-        top=0.92,
-        bottom=0.10,
+        hspace=0.62,
+        wspace=0.60,
+        left=0.105,
+        right=0.965,
+        top=0.955,
+        bottom=0.095,
     )
     ax_a = fig.add_subplot(gs[0, 0])
     ax_b = fig.add_subplot(gs[0, 1])
@@ -3012,11 +3164,9 @@ def make_fig_3(
     n_curves += _render_fig_3_panel_c(ax_c, by_cell)
     n_curves += _render_fig_3_panel_d(ax_d, fig, by_cell)
 
-    fig.suptitle(
-        "Fig. 3 -- Radio-resource waste across threat vectors (Wheatley-CSI v1)",
-        fontsize=10.5,
-        y=0.985,
-    )
+    # No suptitle: per the Fig. 1-3 redesign standard, the LaTeX
+    # caption supplies the figure title; internal figure titles cost
+    # print height without adding information.
 
     out_stem = output_dir / FIG_3_FILENAME_STEM
     paths = save_figure_canonically(fig, out_stem, formats=formats)
@@ -3354,7 +3504,7 @@ def _render_fig_4_panel_d(
     Jain, RR spared-only Jain. The cell-wide bars sit near
     ``0.78-0.81`` (harm spreads) and the spared-only bars sit near
     ``0.96-0.998`` (containment holds). Two text annotations carry
-    the §VI containment claim: a gray "spared UEs >= 0.96" box at
+    the Sec. VI containment claim: a gray "spared UEs >= 0.96" box at
     the top and a red "cell-wide 0.78-0.81 (harm spreads)" box on
     the cell-wide bars. Anchors Section VI claim (6).
 
