@@ -1,6 +1,6 @@
 # ZT-LA: Verifying Feedback Before Scheduling: Zero-Trust Link Adaptation under Adversarial CSI
 
-Zero-Trust framework for trustworthy 5G NR link adaptation under adversarial CSI and retransmission feedback. Separates a multi-evidence CSI verifier from mitigation via a thresholded hard guard or a distrust-scaled bounded residual controller (PPO-ZT-LA). Evaluated in an offline harness built on NVIDIA Sionna and Sionna RT against OLLA, vanilla SALAD, and SALAD-with-CQI baselines using reliability, URLLC tail-risk, Radio-resource Utilization Efficiency (RUE), stability, and fairness metrics. SRK integration remains a follow-on.
+Zero-Trust framework for trustworthy 5G NR link adaptation under adversarial CSI and retransmission feedback. Separates a multi-evidence CSI verifier from mitigation via a thresholded hard guard or a distrust-scaled bounded residual controller (PPO-ZT-LA). Evaluated in an offline harness built on NVIDIA Sionna and Sionna RT against OLLA, vanilla SALAD, and SALAD-with-CQI baselines using reliability, URLLC tail-risk, Radio-resource Utilization Efficiency (RUE), stability, and fairness metrics.
 
 **Accepted to IEEE INFOCOM 2027.** This repository implements the evaluation pipeline described in *Verifying Feedback Before Scheduling: Zero-Trust Link Adaptation under Adversarial CSI*.
 
