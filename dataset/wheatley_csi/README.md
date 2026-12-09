@@ -2,13 +2,15 @@
 
 Output and helper-stub directory for the **Wheatley-CSI** dataset (*Wireless Heterogeneous Evidence for Adversarial Trust in Link-adaptation Evaluation*). This is the consumer-facing layout: a `pip install` of the dataset wheel surfaces the manifest tree, the loaders, and the splits modules from this directory.
 
+**Public dataset:** [Wheatley-CSI v1 on Kaggle](https://www.kaggle.com/datasets/rcbarke/wheatley-csi-v1-cd0bf4a889c0/data) (5.02 GB, 28,695 scenarios, schema v1.5, release `cd0bf4a889c0`). Git LFS pointers in the repository are not usable JSON or HDF5 data. Restore the Kaggle files according to the [top-level instructions](../../README.md#wheatley-csi-dataset) before loading traces. Please cite the [accepted INFOCOM 2027 paper](../../README.md#citation) in research using this dataset.
+
 For the broader v1 release narrative (28,695-scenario cardinality, the thirteen acceptance gates, tier rationale, release lineage), see `../README.md`.
 
 ---
 
 ## 1. Canonical artifacts
 
-* **Schema** — canonical at `src/harness/schema.py`. Defines `WheatleyCSIRecord`, `SCHEMA_VERSION`, `ATTACK_LABEL_REGISTRY`, `CHANNEL_REGISTRY`, `BASELINE_REGISTRY`, `ALLOCATOR_REGISTRY`, `RANK_SELECTION_POLICY_REGISTRY`, plus the `save_trace_hdf5` / `load_trace_hdf5` round-trip. The current schema version is **`1.4`** (Phase 4 Sprint 9.2).
+* **Schema** — canonical at `src/harness/schema.py`. Defines `WheatleyCSIRecord`, `SCHEMA_VERSION`, `ATTACK_LABEL_REGISTRY`, `CHANNEL_REGISTRY`, `BASELINE_REGISTRY`, `ALLOCATOR_REGISTRY`, `RANK_SELECTION_POLICY_REGISTRY`, plus the `save_trace_hdf5` / `load_trace_hdf5` round-trip. The current schema version is **`1.5`** (Revision Phase R0).
 * **Generator** — canonical at `scripts/01_generate_wheatley_csi.py`. Reads `configs/sweep/{smoke,dryrun_tier_a,dryrun_multiue,v1}.yaml`, emits per-scenario HDF5 shards plus per-scenario `provenance.json` files, then aggregates per-shard summaries into `manifests/<sweep>/manifest.json`.
 * **Materializer** — `src/harness/sweep.py`. Turns sweep YAMLs into deterministic `ScenarioSpec` lists. Same YAML at the same git commit produces byte-equal output (gate (g)).
 
@@ -19,17 +21,17 @@ For the broader v1 release narrative (28,695-scenario cardinality, the thirteen 
 Each manifest at `manifests/<sweep>/manifest.json` carries:
 
 * `manifest_format_version` — stable string (`"v1"`); bumped independently of `schema_version` so the manifest cadence and the per-record HDF5 cadence can evolve in isolation.
-* `schema_version` — from `src.harness.schema.SCHEMA_VERSION` (currently `"1.4"`).
+* `schema_version` — from `src.harness.schema.SCHEMA_VERSION` (currently `"1.5"`).
 * `sweep_name`, `git_commit`, `versions`, `n_scenarios`.
 * `scenarios` — sorted list of per-scenario summary dicts. Each entry carries `scenario_id`, `tier`, `shard_path`, `provenance_path`, `n_records`, `slot_count`, `wall_clock_seconds`, `online_eligible`, `shard_sha256` (hex digest of the on-disk HDF5 file), `scenario_tuple` (the full sweep-axis tuple including `num_ues`, `allocator`, `selective_target_ue_id`, mobility profile, and seeds), and `error`.
 
 `scripts/infra/check_dataset.py` reads this manifest and runs thirteen acceptance gates (a–m): Boccuzzi RUE regression, paired-bootstrap directional CSI signature, multi-rank coverage under RI inflation, strength-monotonic HARQ-tamper divergence on vanilla SALAD, multi-UE Jain-fairness sanity, manifest-checksum integrity, byte-equality regression, scenario-id uniqueness, MIMO rank coverage, OLLA NACK transition, urban-canyon multi-UE null threshold, per-UE differentiated separation, and three-way separation on multi-rank channels. On green, `scripts/infra/freeze_v1_release.py` stamps `frozen=true` / `frozen_at` / `manifest_sha256` and writes a release archive at `manifests/v1/release/wheatley_csi_v1__<short-sha>.json`.
 
-The release archive — not the manifest itself — is the input every downstream run binds to; the closed Phase 5–8 verifier and PPO-ZT-LA results all pin to the v1.2 anchor `wheatley_csi_v1__57942482e4f4.json`. Its filename carries the short git SHA so a reviewer can map any reported number back to the exact code that produced it.
+The frozen release archive is the downstream replay anchor. The current public release is `manifests/v1/release/wheatley_csi_v1__cd0bf4a889c0.json` (schema v1.5), superseding the earlier v1.2 anchor `wheatley_csi_v1__57942482e4f4.json`. Use checkpoints and traces with matching release fingerprints.
 
 ---
 
-## 3. Schema fields (v1.4)
+## 3. Schema fields (v1.5)
 
 The per-slot record has the following columns, all stored as 1-D HDF5 datasets of length `N_records` under the root group. Each scheduling slot contributes one record per UE; for single-UE scenarios `ue_id == 0` and `allocator_id == 0` ("none"). For multi-UE Tier-A scenarios `ue_id ∈ [0, num_ues)` and `allocator_id ∈ {1: pf, 2: round_robin}`.
 
@@ -41,6 +43,7 @@ The per-slot record has the following columns, all stored as 1-D HDF5 datasets o
 | **gNB evidence** | (Phase 5 features will be derived from existing channel + HARQ columns; no separate SRS/DMRS columns yet) |
 | **HARQ / decoding** | `harq_feedback`, `harq_tampered` (v1.1+, distinct from `harq_feedback`), `bler_predicted`, `bler_observed` |
 | **Four-stage scheduler** (v1.4+) | `scheduled_rank`, `precoder_mismatch_db`, `per_layer_sinr_db_str`, `n_useful_layers`, `rank_selection_policy_id` |
+| **Channel selectivity (`f_ch`, v1.5+)** | `sinr_selectivity_std_db`, `sinr_deep_fade_p10_db`, `sinr_freq_spread_db`, `coherence_slot_corr`, `sinr_time_delta_db`, `n_deep_fade_subcarriers` |
 | **Scheduler action** | `mcs`, `num_allocated_re`, `baseline_id`, `allocator_id` (v1.3+) |
 | **Controller state** | `olla_offset_db`, `salad_sinr_estimate_db`, `salad_bias_score` |
 | **Attack labels** | `attack_label_id`, `attack_strength`, `is_attacked` |
@@ -60,6 +63,7 @@ The root group also carries `schema_version`, `attack_label_registry`, `channel_
 | `1.2` | Phase 3 Sprint 3 | `ue_id` column for multi-UE runner; single-UE writers default `ue_id` to `0` and remain bit-equivalent in every other column |
 | `1.3` | Phase 3 Sprint 8 | `allocator_id` column for multi-UE PF / round-robin / "none"; `pf` / `round_robin` added to `BASELINE_REGISTRY` (reserved); `ALLOCATOR_REGISTRY` introduced |
 | `1.4` | Phase 4 Sprint 9.2 | Four-stage scheduler columns (`scheduled_rank`, `precoder_mismatch_db`, `per_layer_sinr_db_str`, `n_useful_layers`, `rank_selection_policy_id`); `RANK_SELECTION_POLICY_REGISTRY` introduced; `urban_canyon_multiue_mimo` channel-registry slot (6) added in Sprint 9.5/9.8 |
+| `1.5` | Revision Phase R0 | Six additive channel-selectivity (`f_ch`) fields; pre-v1.5 shards receive sentinel values when loaded by the v1.5 reader. |
 
 Legacy v1.3 shards read under the v1.4 reader see the four-stage-scheduler columns synthesized to their sentinel values (`scheduled_rank=1`, `precoder_mismatch_db=0.0`, `per_layer_sinr_db_str="0.0"`, `n_useful_layers=1`, `rank_selection_policy_id=0`), so legacy readers round-trip cleanly.
 

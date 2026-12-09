@@ -1,21 +1,38 @@
-# This CITATION.cff is anonymized for double-blind peer review.
-# Author, affiliation, and repository-identity fields will be restored
-# upon acceptance and de-anonymization.
 cff-version: 1.2.0
 message: >-
   If you use this software or the Wheatley-CSI dataset, please cite the
-  associated paper (currently under double-blind review; see
-  preferred-citation). Author identities are withheld pending review.
+  associated paper accepted to IEEE INFOCOM 2027 (see preferred-citation).
 title: "ZT-LA: Verifying Feedback Before Scheduling - Zero-Trust Link Adaptation under Adversarial CSI"
 type: software
+repository-code: "https://github.com/rcbarke/zt-la"
 authors:
-  - name: "Anonymous Authors (double-blind submission)"
+  - family-names: "Barker"
+    given-names: "Ryan"
+    affiliation: "Clemson University"
+  - family-names: "Ebrahimi Dorcheh"
+    given-names: "Alireza"
+    affiliation: "Clemson University"
+  - family-names: "Afghah"
+    given-names: "Fatemeh"
+    affiliation: "Clemson University"
+  - family-names: "Robinson"
+    given-names: "Clifton Paul"
+    affiliation: "Wentworth Institute of Technology"
+  - family-names: "Seyfi"
+    given-names: "Tolunay"
+    affiliation: "Clemson University"
+  - family-names: "Boone"
+    given-names: "Julia"
+    affiliation: "Clemson University"
+  - family-names: "Boccuzzi"
+    given-names: "Joseph"
+    affiliation: "NVIDIA Corporation"
 abstract: >-
   Zero-Trust framework for trustworthy 5G NR link adaptation under
   adversarial CSI feedback. Pairs a Mixture-of-Experts CSI verifier with
   a PPO-Lagrangian bounded-residual controller (PPO-ZT-LA) that limits
   MCS/rank authority when CQI/RI/PMI reports are tampered. Includes the
-  Wheatley-CSI adversarial-CSI dataset and generation pipeline built on
+  Wheatley-CSI adversarial-CSI dataset generation pipeline built on
   NVIDIA Sionna and Sionna RT, evaluated against OLLA, vanilla SALAD, and
   SALAD-with-CQI baselines using URLLC tail-risk and Radio Resource
   Utilization Efficiency (RUE) metrics.
@@ -32,15 +49,33 @@ version: "1.0.0"
 date-released: "2026-07-17"
 preferred-citation:
   type: conference-paper
-  status: submitted
   title: >-
     Verifying Feedback Before Scheduling: Zero-Trust Link Adaptation under
     Adversarial CSI
   authors:
-    - name: "Anonymous Authors (double-blind submission)"
+    - family-names: "Barker"
+      given-names: "Ryan"
+      affiliation: "Clemson University"
+    - family-names: "Ebrahimi Dorcheh"
+      given-names: "Alireza"
+      affiliation: "Clemson University"
+    - family-names: "Afghah"
+      given-names: "Fatemeh"
+      affiliation: "Clemson University"
+    - family-names: "Robinson"
+      given-names: "Clifton Paul"
+      affiliation: "Wentworth Institute of Technology"
+    - family-names: "Seyfi"
+      given-names: "Tolunay"
+      affiliation: "Clemson University"
+    - family-names: "Boone"
+      given-names: "Julia"
+      affiliation: "Clemson University"
+    - family-names: "Boccuzzi"
+      given-names: "Joseph"
+      affiliation: "NVIDIA Corporation"
   conference:
     name: "IEEE International Conference on Computer Communications (INFOCOM 2027)"
   year: 2027
   notes: >-
-    Submitted to IEEE INFOCOM 2027; under double-blind review. Citation
-    metadata will be finalized upon acceptance.
+    Accepted to IEEE INFOCOM 2027. DOI and pagination are pending.

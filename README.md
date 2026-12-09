@@ -1,8 +1,38 @@
 # ZT-LA: Verifying Feedback Before Scheduling: Zero-Trust Link Adaptation under Adversarial CSI
 
-Zero-Trust framework for trustworthy 5G NR link adaptation under adversarial CSI feedback. Pairs an AI-based CSI verifier with a PPO actor-critic controller (PPO-ZT-LA) that bounds MCS/rank decisions when CQI/RI/PMI reports are tampered. Evaluated on NVIDIA Sionna, Sionna RT, and the Sionna Research Kit (SRK) against OLLA, vanilla SALAD, and SALAD-with-CQI baselines using URLLC tail-risk and Radio-resource Utilization Efficiency (RUE) metrics.
+Zero-Trust framework for trustworthy 5G NR link adaptation under adversarial CSI and retransmission feedback. Separates a multi-evidence CSI verifier from mitigation via a thresholded hard guard or a distrust-scaled bounded residual controller (PPO-ZT-LA). Evaluated in an offline harness built on NVIDIA Sionna and Sionna RT against OLLA, vanilla SALAD, and SALAD-with-CQI baselines using reliability, URLLC tail-risk, Radio-resource Utilization Efficiency (RUE), stability, and fairness metrics. SRK integration remains a follow-on.
 
-This repository implements the evaluation pipeline described in the INFOCOM 2027 submission *Verifying Feedback Before Scheduling: Zero-Trust Link Adaptation under Adversarial CSI*.
+**Accepted to IEEE INFOCOM 2027.** This repository implements the evaluation pipeline described in *Verifying Feedback Before Scheduling: Zero-Trust Link Adaptation under Adversarial CSI*.
+
+**Authors (paper order):**
+
+- Ryan Barker — Clemson University
+- Alireza Ebrahimi Dorcheh — Clemson University
+- Fatemeh Afghah — Clemson University
+- Clifton Paul Robinson — Wentworth Institute of Technology
+- Tolunay Seyfi — Clemson University
+- Julia Boone — Clemson University
+- Joseph Boccuzzi — NVIDIA Corporation
+
+If you use, extend, or build upon this work in research, please [cite the accepted paper](#citation).
+
+---
+
+## Wheatley-CSI Dataset
+
+**[Download the complete Wheatley-CSI v1 dataset on Kaggle](https://www.kaggle.com/datasets/rcbarke/wheatley-csi-v1-cd0bf4a889c0/data)** (5.02 GB; 28,695 scenarios, schema v1.5, release `cd0bf4a889c0`). Wheatley-CSI stands for *Wireless Heterogeneous Evidence for Adversarial Trust in Link-adaptation Evaluation*. The dataset includes paired honest and attacked traces, per-scenario provenance, and the frozen manifest.
+
+The GitHub repository is the code distribution; committed dataset metadata is stored as Git LFS pointers, and the full HDF5 corpus is not included in a standard repository ZIP or pointer-only checkout. Use Kaggle for the complete dataset rather than treating LFS pointer files as data. To use the repository's loaders and replay scripts:
+
+1. Download and extract the full Kaggle dataset.
+2. Place its HDF5 shards, provenance JSON files, `manifest.json`, and `release/` directory under `dataset/wheatley_csi/manifests/v1/`, preserving their relative paths and replacing any LFS pointers with the actual files. Avoid an extra nested `v1/` directory.
+3. From the repository root, validate the restored inventory and shard checksums:
+
+   ```bash
+   python validate_wheatley_csi.py --checksums
+   ```
+
+The expected inventory is 28,695 manifest-matched HDF5/provenance pairs. The frozen release archive is `dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__cd0bf4a889c0.json`. See [dataset/README.md](dataset/README.md) for the dataset layout and release history. Please [cite the paper](#citation) when using the dataset or code.
 
 ---
 
@@ -20,7 +50,7 @@ This repository implements the evaluation pipeline described in the INFOCOM 2027
 | 7 | PPO-ZT-LA training (PPO-Lagrangian actor-critic over the verifier-aware Gymnasium env; LUT-preserving bounded residual; ladder rungs) | ✅ Complete |
 | 8 | Defended offline evaluation — per-stratum Pareto adjudication, defended RUE, compute envelope, §V figure/table/algorithm, DEF-G1–G5 gates | ✅ Complete |
 
-**The ZT-LA offline scope is closed.** Phases 1–8 (RQ1–RQ5) are complete against the frozen Wheatley-CSI v1.5 release archive `dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__57942482e4f4.json` (schema 1.4, **28,695 scenarios** across two tiers and six materializer blocks, all 13 dataset acceptance gates a–m green). The Phase-4 / Phase-ASR closes ran through `validate_v1.sh --mode close-phase-4` / `--mode close-phase-asr` (G1–G11 + ASR-G1–G5); the defense close runs through the Sprint-8.5 composite
+**The ZT-LA offline scope is closed.** The public paper release is the frozen Wheatley-CSI v1.5 archive `dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__cd0bf4a889c0.json` (schema 1.5, **28,695 scenarios** across two tiers and six materializer blocks). The earlier development-phase closures (Phases 1–8, RQ1–RQ5) are documented here for historical context. The Phase-4 / Phase-ASR closes ran through `validate_v1.sh --mode close-phase-4` / `--mode close-phase-asr` (G1–G11 + ASR-G1–G5); the defense close runs through the Sprint-8.5 composite
 
 ```bash
 bash scripts/infra/validate_v1.sh --mode close-defense
@@ -28,7 +58,9 @@ bash scripts/infra/validate_v1.sh --mode close-defense
 
 which chains `validate_asr.sh --mode accept` (unchanged) with `validate_defense.sh --mode accept` — the RQ2 detection gates (RQ2-G1 finiteness, RQ2-G2 ablation monotonicity, RQ2-G3 targeted-tail integrity, RQ2-G4 oracle provenance) plus the RQ3/RQ4/RQ5 defense gates (DEF-G1 finiteness+provenance, DEF-G2 LUT-preservation attestation with bit-exact `δ_ZT=0` passthrough, DEF-G3 no self-inflicted DoS, DEF-G4 goodput non-fabrication, DEF-G5 claim coverage pinned to the adjudicated §V bands). Whole-emit byte-equality re-runs for Phase 6/8 are advisory (report-only) because the materializer blocks were regenerated during RL/AD tuning; within-emit determinism and the DEF-G2 per-trace byte-identity remain enforced. See `DEVELOPMENT.md` for the full sprint history, `HARNESS_BUGS.md` for the v1.1→v1.5 root-cause record, `OFFLINE_DEFENSE.md` for the executed defense spec (§8.1-OUTCOME, §12 stance), and `results/rq3/RL_OPTIMIZATION.md` / `RL_TRAINING.md` for the PPO Run 1–4 record.
 
-**The committed result is a verifier-gated hybrid prevention ladder, not a single learned policy.** The Zero-Trust CSI verifier (RQ2, the load-bearing detection novelty) reaches FAR median 0.000 / FRR median 0.000 / targeted-tail miss median **and worst** 0.000 under full fusion at the frozen θ_trust ≈ 0.47 (blocked K-fold, 5 seeds, stratified — never pooled). On `z_t ≥ θ_trust`, prevention is resolved per stratum: across the 78 stratified (channel × family × baseline) cells at 9 dB, the Pareto verdict on (BLER, p99 URLLC miss, RUEgood) selects the learned residual `full_ppo_zt_la` in 20 cells (recovering +0.02 to +0.21 RUEgood above the quarantine ceiling at equal-or-better BLER, concentrated on AWGN / urban-canyon and SALAD-hosted legs), the verifier-gated `hard_guard` in 36 cells (worst-cell BLER 0.256), and ties in 22 (18 of them bit-exact DEF-G2 passthrough). The residual's fading limitation is a characterized dataset-scope boundary — the frozen v1 release stores effective SINR as a per-slot scalar and cannot supply the channel-geometry features (LOLLA `f_ch`) that frequency-selective adaptation requires (`results/rq3/RL_OPTIMIZATION.md` §4, `OFFLINE_DEFENSE.md` §11) — and lifting it is the entry point of the `FORESIGHT_ACAR_ONLINE.md` follow-on. RQ5 is reported as a compute envelope only (feature extraction 19.2 µs median, verifier forward 1.2 µs, policy actor 135.9 µs on the eval host); live sub-500 µs closed-loop timing is cited to LOLLA on ACAR.
+**Accepted-paper findings.** The verifier is separated from mitigation, and the hard guard and bounded residual are evaluated as independent wrappers in an offline, oracle-mediated harness; the offline Pareto adjudication is not an online hybrid selector. Full fusion achieves median FAR 0.000 for CQI/SINR bias, oscillation, targeted-tail and RI manipulation, aggregate median FRR 0.000, and zero median and worst targeted-tail miss. PMI/HARQ and isolated honest-cell tails remain. Across 978 evaluable configurations, a post-hoc envelope over five learned candidates Pareto-dominates both unprotected link adaptation and the hard guard in 505 cells; bounded-residual versus guard adjudication assigns 273 cells to the residual and 705 to the guard. Residual-dominant cells recover up to 0.209 RUEgood over the guard. Schema v1.5 adds six channel-selectivity features (`f_ch`), but their inclusion does not resolve the empirical wideband-action limitation under frequency-selective fading; RB/PRG-indexed control remains future work. Oracle and post-outcome features make the reported results upper bounds on deployable performance. Forward-compute measurements are host-specific and do not establish end-to-end real-time operation.
+
+The phase/sprint descriptions below preserve implementation history; refer to the accepted paper for the final experimental protocol and claims.
 
 ---
 
@@ -52,7 +84,7 @@ zt-la/
 │   ├── metrics.md                       # BLER, outage, deadline-miss, RUE; Phase 4 metric/table schemas
 │   ├── srk_notes.md                     # SRK/OAI/RFSim limitations and CIR translation notes
 │   ├── reproducing_results.md           # End-to-end replication instructions
-│   └── paper/                           # Source for the INFOCOM submission
+│   └── paper/                           # Source for the INFOCOM paper
 │
 ├── configs/                             # Hydra YAML configs (sweep materializer reads these)
 │   ├── channels/                        # awgn, tdl_c, tdl_d, cdl_a, cdl_a_rt, urban_canyon_multiue(_mimo)
@@ -146,7 +178,7 @@ zt-la/
 │   │   └── defense_claims.py            # DEF-G5 banded defense-claim coverage (Sprint 8.5)
 │   │
 │   ├── harness/                         # Experiment orchestration
-│   │   ├── schema.py                    # WheatleyCSIRecord, HDF5 r/w, integer-ID registries (v1.4; legacy shards round-trip cleanly)
+│   │   ├── schema.py                    # WheatleyCSIRecord, HDF5 r/w, integer-ID registries (v1.5; legacy shards round-trip cleanly)
 │   │   ├── mcs_tables.py                # 3GPP TS 38.214 MCS Table 5.1.3.1-2
 │   │   ├── offline_runner.py            # run_offline + run_offline_multiue + four-stage step() (Stage 4d Option B per-layer split, HARNESS_BUGS.md Bug 2)
 │   │   ├── paired_experiment.py         # Honest-vs-attacked paired-trace harness
@@ -161,7 +193,7 @@ zt-la/
 ├── dataset/                             # Wheatley-CSI generation
 │   ├── README.md                        # Wheatley-CSI v1 overview, cardinality, 13 gates
 │   ├── wheatley_csi/
-│   │   ├── README.md                    # Schema/manifest contract (schema v1.4); loaders + splits
+│   │   ├── README.md                    # Schema/manifest contract (schema v1.5); loaders + splits
 │   │   ├── manifests/                   # Released-trace manifests + checksums + release archives
 │   │   ├── loaders.py                   # Verifier/PPO data surface: HDF5 + vignette-preview loaders → FeatureBundle (Sprint 5.3)
 │   │   └── splits.py                    # Blocked K-fold (pair_group) + OOD-by-attack-family splits (Sprint 5.3)
@@ -238,17 +270,17 @@ The directory layout mirrors the paper's evaluation pipeline. Each stage is a se
 
 **`src/attacks/` — Adversarial Feedback Operators (§III, Table I).** Nine reproducible operators implementing four threat families: CQI/SINR bias (`over_report`, `under_report`), oscillatory tampering (`oscillatory`), targeted-tail (`targeted_tail`), and spatial/HARQ-coupled (`ri_inflate`, `ri_deflate`, `pmi_randomize`, `harq_tamper`, plus the `composite` chaining operator). The `injector.py` hook is the MAC/scheduler-input injection path; PUCCH-path injection is reserved for future work. **`src/attacks/impact/`** is the Phase 4 RQ1 analysis package: it replays the frozen v1.5 release archive and emits the per-attack metric cube, RUE telemetry, three-way controller separation, multi-UE Jain fairness, the flat-cell verdict attestation, and the paper figures, tables, dataset description, and discussion-metrics log. The Phase-ASR `vignette_*` modules (Sprints A–C) extend the package with the run-level mechanism-vignette pipeline.
 
-**`src/link_adaptation/` — Scheduler Baselines + Quarantine Rung (§II, §IV, §V).** Three attack-study baselines wired behind a common `LinkAdapter.select_mcs(...)` Protocol: nominal OLLA (slow-to-compensate report-consuming controller), vanilla SALAD (CQI-agnostic, ACK/NACK-driven, structurally CSI-immune at the MCS layer), and SALAD-with-CQI (consumes the report as a `γ_rep + γ̃` offset and adaptively cancels constant report bias). Sprint 9.2 added the four-stage scheduler layer (`rank_selector.py`, `codebook.py`, `precoder.py`, plus `compute_per_layer_sinr_db` in `bler_curves.py`) so attacker-reported RI/PMI propagate to scheduler-visible BLER; the v1.5 regen restored the Stage 4d controller-input wiring (Option B per-layer split of the attacker-perturbed report — `HARNESS_BUGS.md` Bug 2). OLLA's `delta_up` is pinned to `1.0` dB (`HARNESS_BUGS.md` Bug 1). Sprint 7.5 shipped `hard_guard.py::HardGuardLinkAdapter` — the verifier-gated quarantine controller that clamps to the most conservative MCS/rank on `z_t ≥ θ_trust`. It entered Phase 8 as the ablation floor and exited as a **first-class rung of the hybrid ladder**: it is the non-dominated defended controller in 36 of the 78 stratified cells, including every frequency-selective fading × dynamic-attack stratum.
+**`src/link_adaptation/` — Scheduler Baselines + Quarantine Rung (§II, §IV, §V).** Three attack-study baselines wired behind a common `LinkAdapter.select_mcs(...)` Protocol: nominal OLLA (slow-to-compensate report-consuming controller), vanilla SALAD (CQI-agnostic, ACK/NACK-driven, structurally CSI-immune at the MCS layer), and SALAD-with-CQI (consumes the report as a `γ_rep + γ̃` offset and adaptively cancels constant report bias). Sprint 9.2 added the four-stage scheduler layer (`rank_selector.py`, `codebook.py`, `precoder.py`, plus `compute_per_layer_sinr_db` in `bler_curves.py`) so attacker-reported RI/PMI propagate to scheduler-visible BLER; the v1.5 regen restored the Stage 4d controller-input wiring (Option B per-layer split of the attacker-perturbed report — `HARNESS_BUGS.md` Bug 2). OLLA's `delta_up` is pinned to `1.0` dB (`HARNESS_BUGS.md` Bug 1). Sprint 7.5 shipped `hard_guard.py::HardGuardLinkAdapter` — the verifier-gated quarantine controller that clamps to the most conservative MCS/rank on `z_t ≥ θ_trust`. It entered Phase 8 as the ablation floor and exited as a **conservative mitigation candidate**; the accepted paper assigns the guard in 705 of 978 evaluable cells through offline adjudication (including ties and incomparable cells).
 
-**`src/verifier/` — ZT-LA Intrusion Detection (§IV; Phases 5–6, complete).** Implements the trust score `z_t = V(x̂_t, x_t^gNB, h_t, o_t)`. The central novelty is a Mixture-of-Experts anomaly-detection ensemble whose five shallow experts consume disjoint evidence streams (reported, HARQ/BLER, channel-reference oracle, four-stage spatial, controller state) behind a gating network, trained across six feature-fusion ablations on blocked K-fold and OOD-by-attack-family splits. Calibration froze a per-ablation θ_trust ≈ 0.47 for full fusion. Phase-6 stratified eval (never pooled) closed RQ2-G1–G4 green: full-fusion FAR median 0.000 (worst cell 0.882, `harq_tamper`), FRR median 0.000, targeted-tail miss median and worst 0.000 on event-window slots. Channel-reference evidence is oracle-mediated on v1 and flagged `oracle_mediated: true` in every dependent metric — the concrete diff target for the Foresight cuSense DMRS swap.
+**`src/verifier/` — ZT-LA Intrusion Detection (§IV; Phases 5–6, complete).** Implements the trust score `z_t = V(x̂_t, x_t^gNB, h_t, o_t)`. The central novelty is a Mixture-of-Experts anomaly-detection ensemble whose five shallow experts consume disjoint evidence streams (reported, HARQ/BLER, channel-reference oracle, four-stage spatial, controller state) behind a gating network, trained across six feature-fusion ablations on blocked K-fold and OOD-by-attack-family splits. The accepted evaluation freezes per-seed full-fusion thresholds (median 0.52; seed-0 replay 0.53). Full fusion achieves median FAR 0.000 on four attack surfaces, aggregate median FRR 0.000, and targeted-tail miss median and worst 0.000 on event-window slots; remaining PMI/HARQ tails are material. Channel-reference evidence is oracle-mediated on v1 and flagged `oracle_mediated: true` in every dependent metric — the concrete diff target for the Foresight cuSense DMRS swap.
 
-**`src/ppo_zt_la/` — ZT-LA Intrusion Prevention (§IV; Phases 7–8, complete).** PPO-Lagrangian actor-critic emitting a bounded, LUT-preserving residual: the final MCS is always `LUT(γ̂_auth + δ_ZT)` with `δ_ZT ∈ [−δ↓(z_t), δ↑(z_t)]` under a monotone-nonincreasing `z_t`-dependent authority budget, never a raw MCS index (LOLLA residual formulation; Table III direct-MCS collapse is the cited LUT-bypass-unsafety evidence). The reward is the §III Lagrangian over RUEgood/RUEwaste with dual ascent on BLER, URLLC-tail, false-reject, and oscillation constraints; goodput non-fabrication is unit-proven (a lying report can inflate RUEsched, never decoded goodput). `policy_runtime.py::BoundedZTLAAdapter` (Sprint 7.5) satisfies the `LinkAdapter` Protocol and drops into the same offline runner the ASR study used, with the DEF-G2 invariant machine-attested: `δ_ZT=0` legs are byte-identical to the nominal host controller. Training ran as Runs 1–4 (`results/rq3/RL_TRAINING.md`); Run 4's channel-stratified pools established the fading-observability boundary as structural, not tuning (`RL_OPTIMIZATION.md`).
+**`src/ppo_zt_la/` — ZT-LA Intrusion Prevention (§IV; Phases 7–8, complete).** PPO-Lagrangian actor-critic emitting a bounded, LUT-preserving residual: the final MCS is always `LUT(γ̂_auth + δ_ZT)` with `δ_ZT ∈ [−δ↓(z_t), δ↑(z_t)]` under a monotone-nonincreasing `z_t`-dependent authority budget, never a raw MCS index (LOLLA residual formulation; Table III direct-MCS collapse is the cited LUT-bypass-unsafety evidence). The reward is the §III Lagrangian over RUEgood/RUEwaste with dual ascent on BLER, URLLC-tail, false-reject, and oscillation constraints; goodput non-fabrication is unit-proven (a lying report can inflate RUEsched, never decoded goodput). `policy_runtime.py::BoundedZTLAAdapter` (Sprint 7.5) satisfies the `LinkAdapter` Protocol and drops into the same offline runner the ASR study used, with the DEF-G2 invariant machine-attested: `δ_ZT=0` legs are byte-identical to the nominal host controller. Training ran as Runs 1–4 (`results/rq3/RL_TRAINING.md`); The accepted revision evaluates the bounded residual with and without `f_ch`, an unbounded residual, and DQN with and without `f_ch`; the observed fading limitation is consistent with insufficient wideband action granularity.
 
 **`src/validation/` — Cross-cutting validation gates.** `claim_coverage.py` is the Phase 4 G11 gate; `vignette_coverage.py` the Phase-ASR Sprint-D gate (the two compose orthogonally with a Step-0b delegation rule). Phase 6 added `detection_gates.py` (RQ2-G1 finiteness, RQ2-G2 directional ablation monotonicity, RQ2-G3 event-window targeted-tail integrity, RQ2-G4 oracle provenance). Sprint 8.5 added `defense_gates.py` (DEF-G1 finiteness+provenance, DEF-G2 LUT-preservation + bit-exact passthrough attestation, DEF-G3 no-self-inflicted-DoS directional bootstrap on honest legs, DEF-G4 goodput non-fabrication) and `defense_claims.py` (DEF-G5 banded claim coverage against `results/defense/defense_metrics.json`, exact-pinned to the adjudicated ladder verdict counts).
 
 **`src/metrics/` — Telemetry (§VI).** All KPIs reported in the paper, including the windowed RUE family from Eqs. 5–7, p50/p95/p99 URLLC tail metrics, per-UE Jain fairness, and the reusable `paired_bootstrap.py` CI primitive. `detection.py` (Sprint 6.1) carries the Phase-6 detection KPIs with manuscript-§VI FA/FR definitions encoded verbatim in the docstrings; `timing.py` (Sprint 8.3) carries the RQ5 compute-envelope measurements (feature-extraction, verifier, and policy latency) with the no-wall-clock-slot-fidelity disclaimers.
 
-**`src/harness/` — Experiment Orchestration (§V, §VI).** `offline_runner.py` drives the differentiable Sionna pipeline through the Sprint 9.2 four-stage scheduler; `run_offline_multiue` is the multi-UE branch. `paired_experiment.py` enforces the honest-vs-attacked paired-trace methodology that holds `x_t` fixed across conditions — preserved inside PPO rollouts by `ZTLAEnv.reset`. `sweep.py` is the Hydra sweep materializer; `schema.py` is the canonical Wheatley-CSI per-slot record schema (v1.4). `srk_runner.py` remains an online-follow-on stub.
+**`src/harness/` — Experiment Orchestration (§V, §VI).** `offline_runner.py` drives the differentiable Sionna pipeline through the Sprint 9.2 four-stage scheduler; `run_offline_multiue` is the multi-UE branch. `paired_experiment.py` enforces the honest-vs-attacked paired-trace methodology that holds `x_t` fixed across conditions — preserved inside PPO rollouts by `ZTLAEnv.reset`. `sweep.py` is the Hydra sweep materializer; `schema.py` is the canonical Wheatley-CSI per-slot record schema (v1.5). `srk_runner.py` remains an online-follow-on stub.
 
 **`src/srk_integration/` — SRK/OAI Bindings.** Online integration is an explicit non-goal of the offline MVP (`OFFLINE_DEFENSE.md` §11) and the subject of the `FORESIGHT_ACAR_ONLINE.md` follow-on; the stubs and `docs/srk_notes.md` document the constraints that shaped the Tier-B design.
 
@@ -262,6 +294,8 @@ The directory layout mirrors the paper's evaluation pipeline. Each stage is a se
 
 ## Quickstart
 
+Restore and validate the full Kaggle dataset as described above before running replay. The following commands retain the phase-oriented development workflow; they are not a complete camera-ready reproduction recipe. Dataset regeneration is optional when the frozen Kaggle release is already available. Some drivers retain earlier release defaults; pass the current release and `--dataset-short-sha cd0bf4a889c0` explicitly where supported.
+
 ```bash
 # 1. Environment (creates wheatley-csi env and pulls submodules by default)
 bash scripts/00_build_environment.sh
@@ -271,12 +305,12 @@ python scripts/infra/verify_environment.py
 # 2. Smoke gate (12 scenarios; ~30 s on RTX 4090)
 python scripts/01_generate_wheatley_csi.py --smoke
 
-# 3. Full Wheatley-CSI v1 build (~hours on RTX 4090; idempotent, --resume aware)
-bash scripts/infra/validate_v1.sh
+# 3. Optional full rebuild instead of downloading the frozen Kaggle release
+# bash scripts/infra/validate_v1.sh
 
 # 4. Phase 4 — RQ1 attack-impact analysis on frozen v1.5 (replay-only, CPU-bound)
 python scripts/02_run_attack_impact.py \
-    --manifest dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__57942482e4f4.json \
+    --manifest dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__cd0bf4a889c0.json \
     --emit all
 python scripts/10_make_paper_figures.py     # Fig. 1, Fig. 2 (3x4 grid), Fig. 3, Fig. 4
 python scripts/11_make_paper_artifacts.py   # Tables 1-3, dataset description, discussion log
@@ -286,22 +320,23 @@ python scripts/12_make_vignette_figures.py --emit-data-samples
 
 # 6. Phase 5 — train the Zero-Trust CSI verifier (six ablations, 5 seeds)
 python scripts/03_train_verifier.py \
-    --manifest dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__57942482e4f4.json \
-    --ablation all --seeds 5
+    --manifest dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__cd0bf4a889c0.json \
+    --dataset-short-sha cd0bf4a889c0 --ablation all --seeds 5
 
 # 7. Phase 6 — stratified detection eval (RQ2)
 python scripts/04_eval_detection.py \
-    --manifest dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__57942482e4f4.json
+    --manifest dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__cd0bf4a889c0.json \
+    --dataset-short-sha cd0bf4a889c0
 
 # 8. Phase 7 — PPO-ZT-LA + ladder rungs (frozen verifier; deterministic, resumable)
 python scripts/05_train_ppo_zt_la.py \
-    --manifest dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__57942482e4f4.json \
-    --config configs/ppo/ppo_zt_la_run4.yaml
+    --manifest dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__cd0bf4a889c0.json \
+    --dataset-short-sha cd0bf4a889c0 --config configs/ppo/ppo_zt_la_run4.yaml
 
 # 9. Phase 8 — defended eval, defended RUE, compute envelope, §V artifacts (RQ3/RQ4/RQ5)
-python scripts/06_eval_resilient_la.py
-python scripts/07_eval_rue.py
-python scripts/08_eval_timing_compute.py
+python scripts/06_eval_resilient_la.py --manifest dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__cd0bf4a889c0.json --dataset-short-sha cd0bf4a889c0
+python scripts/07_eval_rue.py --dataset-short-sha cd0bf4a889c0
+python scripts/08_eval_timing_compute.py --manifest dataset/wheatley_csi/manifests/v1/release/wheatley_csi_v1__cd0bf4a889c0.json --dataset-short-sha cd0bf4a889c0
 python scripts/10_make_paper_figures.py     # + defense figure
 python scripts/11_make_paper_artifacts.py   # + Table 4, defense_metrics.json, §V snippets
 
@@ -310,13 +345,27 @@ bash scripts/infra/validate_v1.sh --mode close-phase-asr   # G1-G11 + ASR-G1-G5
 bash scripts/infra/validate_v1.sh --mode close-defense     # + RQ2-G1..G4 + DEF-G1..G5
 ```
 
-`validate_v1.sh` is the canonical Phase 3 entry point. It is idempotent and auto-detects which workflow to run based on whether `dataset/wheatley_csi/manifests/v1/manifest.json` is already on disk: a fresh clone runs the full build (lint → tests → smoke → dryruns → preflight → v1 sweep → gates → freeze), and any subsequent run revalidates the existing build (lint → tests → smoke anchor → stale + corrupt scan → `--resume` backfill → gates → freeze). `--mode close-phase-asr` chains the dataset acceptance leg (gates a–m), the paper-artifact leg (G8–G11), and the vignette leg (ASR-G1–G5). `--mode close-defense` (Sprint 8.5) chains `validate_asr.sh --mode accept` (unchanged) with `validate_defense.sh --mode accept` and returns exit 0 iff Step-0 sanity and every RQ2/DEF gate pass; the retained whole-emit byte-equality re-run modes are report-only (PASS/DIVERGED) and never affect the exit code, because the materializer blocks regenerated during RL/AD tuning void byte-comparisons against pre-regeneration emits. The predecessor modes are retained for incremental rebuilds.
+`validate_v1.sh` is the canonical Phase 3 entry point. It is idempotent and auto-detects which workflow to run based on whether `dataset/wheatley_csi/manifests/v1/manifest.json` is already on disk: a checkout without a local manifest runs the full build (lint → tests → smoke → dryruns → preflight → v1 sweep → gates → freeze), and any subsequent run with a materialized manifest revalidates the existing build (lint → tests → smoke anchor → stale + corrupt scan → `--resume` backfill → gates → freeze). `--mode close-phase-asr` chains the dataset acceptance leg (gates a–m), the paper-artifact leg (G8–G11), and the vignette leg (ASR-G1–G5). `--mode close-defense` (Sprint 8.5) chains `validate_asr.sh --mode accept` (unchanged) with `validate_defense.sh --mode accept` and returns exit 0 iff Step-0 sanity and every RQ2/DEF gate pass; the retained whole-emit byte-equality re-run modes are report-only (PASS/DIVERGED) and never affect the exit code, because the materializer blocks regenerated during RL/AD tuning void byte-comparisons against pre-regeneration emits. The predecessor modes are retained for incremental rebuilds.
 
 ---
 
 ## Citation
 
-If you use this code or the Wheatley-CSI dataset, please cite the INFOCOM 2027 paper (see `CITATION.cff`).
+If you use this repository, the ZT-LA framework, the Wheatley-CSI dataset, or any derived work in your research, please cite our accepted IEEE INFOCOM 2027 paper. Contributors extending the project are encouraged to retain this citation in derivative research artifacts.
+
+Ryan Barker, Alireza Ebrahimi Dorcheh, Fatemeh Afghah, Clifton Paul Robinson, Tolunay Seyfi, Julia Boone, and Joseph Boccuzzi, “Verifying Feedback Before Scheduling: Zero-Trust Link Adaptation under Adversarial CSI,” accepted to IEEE INFOCOM 2027 – IEEE Conference on Computer Communications, 2027.
+
+```bibtex
+@inproceedings{barker2027verifying,
+  author    = {Barker, Ryan and Ebrahimi Dorcheh, Alireza and Afghah, Fatemeh and Robinson, Clifton Paul and Seyfi, Tolunay and Boone, Julia and Boccuzzi, Joseph},
+  title     = {{Verifying Feedback Before Scheduling: Zero-Trust Link Adaptation under Adversarial CSI}},
+  booktitle = {IEEE INFOCOM 2027 - IEEE Conference on Computer Communications},
+  year      = {2027},
+  note      = {Accepted for publication}
+}
+```
+
+Machine-readable citation metadata is available in [`CITATION.cff`](CITATION.cff). DOI and page numbers will be added when the proceedings metadata is available.
 
 ## License
 

@@ -1,8 +1,8 @@
 # Reproducing Results
 
-End-to-end replication instructions for *Closing the Loop: Trustworthy Link Adaptation under Adversarial CSI for URLLC Zero-Trust RAN*. Following these steps regenerates every figure and table in the paper from scratch on a single workstation, with optional online runs on an SRK-equipped host.
+Development-stage replication instructions for *Verifying Feedback Before Scheduling: Zero-Trust Link Adaptation under Adversarial CSI* (accepted to IEEE INFOCOM 2027). The phase-oriented instructions below predate the accepted revision and are retained as implementation history; they are not a complete camera-ready reproduction recipe.
 
-**Project status.** Phases 1–4 are **closed**. Phase 4 (RQ1 — adversarial attack-impact analysis, replay-only, no defense) closed on commit `ba6f022e` with the composite `validate_v1.sh --mode close-phase-4` gate green: 13 dataset acceptance gates (a–m) plus the Phase-4 gates G1–G11 (G1–G7 figure / metric reproduction, G8–G11 paper-artifact integrity). **Phase 5 is next** — training the Zero-Trust CSI verifier (RQ2), whose central novelty is a Mixture-of-Experts (MoE) anomaly-detection ensemble. The verifier (`src/verifier/`) and PPO controller (`src/ppo_zt_la/`) are designed and stubbed but **not yet trained**; the corresponding stages below (3–9) describe the intended interface, not a runnable pipeline.
+**Current public release.** Use the complete [Wheatley-CSI v1 dataset on Kaggle](https://www.kaggle.com/datasets/rcbarke/wheatley-csi-v1-cd0bf4a889c0/data) (5.02 GB, 28,695 scenarios, schema v1.5, release `cd0bf4a889c0`), not Git LFS pointer files. Restore the dataset using the [top-level instructions](../README.md#wheatley-csi-dataset) and cite the [accepted paper](../README.md#citation) when using it in research. The phase statuses and commands below describe earlier development stages; see the root README and accepted paper for the final evaluation scope.
 
 ---
 
@@ -46,8 +46,8 @@ Exact versions live in `requirements.txt` and `environment.yml`. The reference d
 ## 2. One-Time Setup
 
 ```bash
-git clone --recurse-submodules https://github.com/rcbarke/closing-the-loop.git
-cd closing-the-loop
+git clone --recurse-submodules https://github.com/rcbarke/zt-la.git
+cd zt-la
 
 # Create environment
 conda env create -f environment.yml
@@ -72,6 +72,8 @@ The build script verifies CUDA, Sionna, Sionna RT, PyTorch, and SALAD imports an
 The numbered scripts in `scripts/` correspond to the research questions in §VI of the paper. Run them in order. Stages 1–2 and 10–11 (dataset + RQ1 attack-impact + paper artifacts) are **implemented and closed**. Stages 3–9 are Phase 5+ deliverables: the scripts exist as stubs with a stable CLI surface but do not yet run a real pipeline.
 
 ### 3.1 Stage 1 — Generate the Wheatley-CSI dataset
+
+For published-release replay, download the complete Kaggle dataset and restore it under `dataset/wheatley_csi/manifests/v1/` before running any loaders or evaluation drivers. Run `python validate_wheatley_csi.py --checksums` from the repository root. The generation steps below are optional if the frozen dataset is already available.
 
 The recommended path is the single v1 entry point, which is idempotent and auto-detects whether you are running a fresh build or revalidating an existing manifest. From a clean clone it orchestrates lint + tests + smoke + dryruns + preflight + full v1 build + 13 acceptance gates + freeze. Run it again afterwards and it skips the long build, runs the stale + corrupt scan, dispatches a `--resume` backfill (a no-op if the manifest is already consistent), reruns the gates, and re-freezes:
 
@@ -411,9 +413,9 @@ results/
 
 ## 7. Released Artifacts
 
-When the camera-ready version is published:
+The complete Wheatley-CSI dataset is now released. The remaining artifact paths below are the earlier development-stage release plan, not a guarantee of camera-ready artifact availability.
 
-- **Wheatley-CSI dataset manifests** (with checksums) → `dataset/wheatley_csi/manifests/`
+- **Wheatley-CSI dataset (5.02 GB)** → [Kaggle](https://www.kaggle.com/datasets/rcbarke/wheatley-csi-v1-cd0bf4a889c0/data); restore the actual shards and metadata under `dataset/wheatley_csi/manifests/v1/` (release `cd0bf4a889c0`)
 - **Verifier and PPO checkpoints** → released alongside the manifest as a separate archive
 - **Evaluation logs sufficient to regenerate every paper figure** → `results/logs/v1/`
 
