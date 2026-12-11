@@ -341,7 +341,7 @@ bash scripts/infra/validate_v1.sh --mode close-defense     # + RQ2-G1..G4 + DEF-
 
 ## Citation
 
-If you use this repository, the ZT-LA framework, the Wheatley-CSI dataset, or any derived work in your research, please cite our accepted IEEE INFOCOM 2027 paper. Contributors extending the project are encouraged to retain this citation in derivative research artifacts.
+If you use this repository, the ZT-LA framework, the Wheatley-CSI dataset, or any derived work in your research, please cite our accepted IEEE INFOCOM 2027 paper.
 
 ```bibtex
 @inproceedings{barker2027verifying,
@@ -353,7 +353,7 @@ If you use this repository, the ZT-LA framework, the Wheatley-CSI dataset, or an
 }
 ```
 
-Machine-readable citation metadata is available in [`CITATION.cff`](CITATION.cff). DOI and page numbers will be added when the proceedings metadata is available.
+Machine-readable citation metadata is available in [`CITATION.cff`](CITATION.cff). 
 
 ## License
 
