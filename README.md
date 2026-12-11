@@ -4,16 +4,6 @@ Zero-Trust framework for trustworthy 5G NR link adaptation under adversarial CSI
 
 **Accepted to IEEE INFOCOM 2027.** This repository implements the evaluation pipeline described in *Verifying Feedback Before Scheduling: Zero-Trust Link Adaptation under Adversarial CSI*.
 
-**Authors (paper order):**
-
-- Ryan Barker — Clemson University
-- Alireza Ebrahimi Dorcheh — Clemson University
-- Fatemeh Afghah — Clemson University
-- Clifton Paul Robinson — Wentworth Institute of Technology
-- Tolunay Seyfi — Clemson University
-- Julia Boone — Clemson University
-- Joseph Boccuzzi — NVIDIA Corporation
-
 If you use, extend, or build upon this work in research, please [cite the accepted paper](#citation).
 
 ---
