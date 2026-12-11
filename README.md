@@ -343,8 +343,6 @@ bash scripts/infra/validate_v1.sh --mode close-defense     # + RQ2-G1..G4 + DEF-
 
 If you use this repository, the ZT-LA framework, the Wheatley-CSI dataset, or any derived work in your research, please cite our accepted IEEE INFOCOM 2027 paper. Contributors extending the project are encouraged to retain this citation in derivative research artifacts.
 
-Ryan Barker, Alireza Ebrahimi Dorcheh, Fatemeh Afghah, Clifton Paul Robinson, Tolunay Seyfi, Julia Boone, and Joseph Boccuzzi, “Verifying Feedback Before Scheduling: Zero-Trust Link Adaptation under Adversarial CSI,” accepted to IEEE INFOCOM 2027 – IEEE Conference on Computer Communications, 2027.
-
 ```bibtex
 @inproceedings{barker2027verifying,
   author    = {Barker, Ryan and Ebrahimi Dorcheh, Alireza and Afghah, Fatemeh and Robinson, Clifton Paul and Seyfi, Tolunay and Boone, Julia and Boccuzzi, Joseph},
